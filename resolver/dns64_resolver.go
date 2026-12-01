@@ -217,9 +217,11 @@ func (r *DNS64Resolver) synthesizeFromA(
 
 	// Send A query through next resolver
 	aResponse, err := r.next.Resolve(ctx, &aRequest)
-	// An upstream delivers its SERVFAIL as a response or, depending on the
-	// transport, as an UpstreamServerError: both are handled as the response.
-	if upstreamErr, ok := errors.AsType[*UpstreamServerError](err); ok {
+	// An upstream's SERVFAIL arrives as a response or in an UpstreamServerError. The
+	// error is handled as the response only if it holds the reply to this query, by ID
+	// and question (RFC 5452 §9.1), not that to a bootstrap lookup for the upstream.
+	if upstreamErr, ok := errors.AsType[*UpstreamServerError](err); ok &&
+		upstreamErr.Msg.Id == aReq.Id && responseMatchesRequest(aReq, upstreamErr.Msg) {
 		aResponse = &model.Response{Res: upstreamErr.Msg, RType: model.ResponseTypeRESOLVED, Reason: upstreamErr.Error()}
 		err = nil
 	}
