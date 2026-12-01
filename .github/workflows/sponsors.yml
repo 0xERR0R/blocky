@@ -18,6 +18,8 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # SPONSORS_TOKEN must be a classic PAT with `read:user`, `read:org` and
       # `repo`. `read:org` is required even though every sponsor is a user
