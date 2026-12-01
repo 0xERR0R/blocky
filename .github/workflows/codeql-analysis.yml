@@ -10,6 +10,11 @@ on:
   schedule:
     - cron: "33 15 * * 1"
 
+permissions:
+  security-events: write
+  actions: read
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 

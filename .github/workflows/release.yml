@@ -12,6 +12,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     if: github.repository_owner == '0xERR0R'
+    permissions:
+      # GoReleaser creates the draft release and uploads the archives.
+      # The images are pushed with CR_PAT and DOCKER_TOKEN.
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7

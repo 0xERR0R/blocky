@@ -5,6 +5,10 @@ on:
     branches:
       - main
 
+# The push to Codeberg uses CODEBERG_TOKEN, the job token only reads
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 
