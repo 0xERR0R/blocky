@@ -1498,6 +1498,14 @@ for any name in `resolver.arpa.` (e.g. `_dns.resolver.arpa.`) are answered local
 forwarded upstream. Without this, stub resolvers (notably recent iOS/Android) can pick up a DDR answer from the
 upstream and silently upgrade to that upstream, bypassing blocky.
 
+The locally-served zones `home.arpa.` ([RFC 8375](https://www.rfc-editor.org/rfc/rfc8375)) and `service.arpa.`
+([RFC 9665](https://www.rfc-editor.org/rfc/rfc9665), used by Thread and Matter devices) are answered locally as
+empty zones: NODATA at the zone apex, NXDOMAIN for every name below it. Only DS queries for the zone apex are
+forwarded, so DNSSEC-validating clients receive the parent zone's proof that the zones are unsigned. If a local
+server answers these zones, for example a router or a Thread border router acting as SRP registrar for
+`default.service.arpa.`, map the zone to it with [`conditional`](#conditional-dns-resolution). Conditional mappings
+take precedence over this handling, so the rest of the special-use domain protection stays enabled.
+
 Configuration parameters:
 
 | Parameter                           | Type | Mandatory | Default value | Description                                                                                   |
