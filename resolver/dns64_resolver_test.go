@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -11,6 +12,7 @@ import (
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
 
+	"github.com/hashicorp/go-multierror"
 	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -845,6 +847,61 @@ var _ = Describe("DNS64Resolver", func() {
 			Entry("with the ID of the A query and another question", dns.RcodeRefused, func(otherQuery *dns.Msg) {
 				otherQuery.Question[0].Name = "dns.example.net."
 			}),
+		)
+
+		DescribeTable("searches the joined error of raced upstreams for the SERVFAIL reply to the A query",
+			func(holdsIt bool, join func(own, other error) error) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetRcode(request, dns.RcodeRefused)
+
+				ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}
+
+				m.On("Resolve", mock.Anything).Return(nil, nil)
+				m.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
+					if req.Req.Question[0].Qtype == dns.TypeAAAA {
+						return &model.Response{Res: aaaaResponse}, nil
+					}
+
+					otherQuery := req.Req.Copy()
+					otherLookup(otherQuery)
+
+					own := &UpstreamServerError{Msg: servfailTo(req.Req, ede)}
+					other := &UpstreamServerError{Msg: servfailTo(otherQuery, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited})}
+
+					// ParallelBestResolver joins the errors of two raced upstreams as they arrive
+					return nil, fmt.Errorf("resolution failed: %w", join(
+						fmt.Errorf("upstream failed: %w", own),
+						fmt.Errorf("failed to resolve upstream IPs: %w", other),
+					))
+				}
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.Question).Should(Equal(request.Question))
+				Expect(resp.Res.Id).Should(Equal(request.Id))
+
+				if holdsIt {
+					Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+					Expect(resp.Res.IsEdns0().Option).Should(Equal([]dns.EDNS0{ede}))
+				} else {
+					Expect(resp.Res.Rcode).Should(Equal(dns.RcodeRefused))
+					Expect(resp.Res.IsEdns0()).Should(BeNil())
+				}
+			},
+			Entry("and returns it when it is joined before the reply to another query", true,
+				func(own, other error) error { return errors.Join(own, other) }),
+			Entry("and returns it when it is joined after the reply to another query", true,
+				func(own, other error) error { return errors.Join(other, own) }),
+			// Bootstrap.resolve returns the errors of its A and AAAA lookups as one multierror
+			Entry("and returns it when it is joined after the replies to two bootstrap lookups", true,
+				func(own, other error) error {
+					return errors.Join(fmt.Errorf("failed to resolve: %w", multierror.Append(other, other)), own)
+				}),
+			Entry("and returns the AAAA response when no joined error holds it", false,
+				func(_, other error) error { return errors.Join(other, other) }),
 		)
 	})
 

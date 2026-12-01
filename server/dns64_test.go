@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"sync/atomic"
+	"time"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
@@ -87,16 +88,22 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 	const (
 		upstreamFails  = "upstream-fails.example.org."
 		bootstrapFails = "bootstrap-fails.example.org."
+		// both fail, in this order
+		bootstrapThenUpstream = "bootstrap-then-upstream.example.org."
+		upstreamThenBootstrap = "upstream-then-bootstrap.example.org."
+		later                 = 150 * time.Millisecond
 	)
 
 	ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}
 
 	// resolve returns an AAAA query for name and the response of a server to it. The upstream
-	// of the server refuses AAAA queries and answers the A query for upstreamFails with
-	// SERVFAIL. The bootstrap server, which is asked for the upstream's addresses before each
-	// query, answers with SERVFAIL once the upstream has had the AAAA query for bootstrapFails.
-	resolve := func(ctx context.Context, name string) (*dns.Msg, *dns.Msg) {
-		var bootstrapFailing atomic.Bool
+	// of the server refuses AAAA queries and answers the A query for a name that says so with
+	// SERVFAIL. The bootstrap server, which is asked for the upstream's IPv6 address before
+	// each query, answers with SERVFAIL once the upstream has had the AAAA query for a name
+	// that says so. Of two that fail, the second does so later. With raced, the server has
+	// the upstream by its address as well and asks both at once.
+	resolve := func(ctx context.Context, name string, raced bool) (*dns.Msg, *dns.Msg) {
+		var bootstrapFailing, bootstrapLater atomic.Bool
 
 		bootstrap := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
 			m := new(dns.Msg)
@@ -106,6 +113,10 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 			case question.Qtype == dns.TypeA:
 				m.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300}, A: net.IPv4(127, 0, 0, 1)}}
 			case bootstrapFailing.Load():
+				if bootstrapLater.Load() {
+					time.Sleep(later)
+				}
+
 				m.Rcode = dns.RcodeServerFailure
 				m.Answer = []dns.RR{&dns.AAAA{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 300}, AAAA: net.ParseIP("2001:db8::53")}}
 			default:
@@ -122,8 +133,13 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 			switch {
 			case question.Qtype == dns.TypeAAAA:
 				m.Rcode = dns.RcodeRefused
-				bootstrapFailing.Store(question.Name == bootstrapFails)
-			case question.Name == upstreamFails:
+				bootstrapFailing.Store(question.Name != upstreamFails)
+				bootstrapLater.Store(question.Name == upstreamThenBootstrap)
+			case question.Name == upstreamFails, question.Name == bootstrapThenUpstream, question.Name == upstreamThenBootstrap:
+				if question.Name == bootstrapThenUpstream {
+					time.Sleep(later)
+				}
+
 				m.Rcode = dns.RcodeServerFailure
 				m.SetEdns0(1232, false)
 				m.IsEdns0().Option = []dns.EDNS0{ede}
@@ -133,7 +149,8 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 
 			return m
 		})
-		byName := upstream.Start()
+		byAddress := upstream.Start()
+		byName := byAddress
 		byName.Host = "dns.example.net"
 
 		var cfg config.Config
@@ -142,6 +159,9 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 		cfg.DNS64.Enable = true
 		cfg.BootstrapDNS = config.BootstrapDNS{{Upstream: bootstrap.Start()}}
 		cfg.Upstreams.Groups = map[string][]config.Upstream{"default": {byName}}
+		if raced {
+			cfg.Upstreams.Groups["default"] = []config.Upstream{byAddress, byName}
+		}
 		srv, err := NewServer(ctx, &cfg)
 		Expect(err).Should(Succeed())
 		DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
@@ -155,7 +175,7 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 	}
 
 	It("returns the SERVFAIL that the upstream answers the A query with", func(ctx context.Context) {
-		q, r := resolve(ctx, upstreamFails)
+		q, r := resolve(ctx, upstreamFails, false)
 		Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
 		Expect(r.Question).Should(Equal(q.Question))
 		Expect(r.Id).Should(Equal(q.Id))
@@ -163,10 +183,23 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 	})
 
 	It("returns the AAAA response when the bootstrap lookup for the A query gets SERVFAIL", func(ctx context.Context) {
-		q, r := resolve(ctx, bootstrapFails)
+		q, r := resolve(ctx, bootstrapFails, false)
 		Expect(r.Rcode).Should(Equal(dns.RcodeRefused))
 		Expect(r.Question).Should(Equal(q.Question))
 		Expect(r.Id).Should(Equal(q.Id))
 		Expect(r.Answer).Should(BeEmpty())
 	})
+
+	DescribeTable("returns the SERVFAIL of one raced upstream when the bootstrap lookup of the other gets SERVFAIL",
+		func(ctx context.Context, name string) {
+			q, r := resolve(ctx, name, true)
+			Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
+			Expect(r.Question).Should(Equal(q.Question))
+			Expect(r.Id).Should(Equal(q.Id))
+			Expect(r.Answer).Should(BeEmpty())
+			Expect(r.IsEdns0().Option).Should(ContainElement(ede))
+		},
+		Entry("before the upstream answers", bootstrapThenUpstream),
+		Entry("after the upstream answered", upstreamThenBootstrap),
+	)
 })
