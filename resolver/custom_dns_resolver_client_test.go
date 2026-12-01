@@ -29,6 +29,11 @@ var _ = Describe("CustomDNSResolver clientMapping", func() {
 
 	a := func(ip string) dns.RR { return &dns.A{A: net.ParseIP(ip)} }
 	aaaa := func(ip string) dns.RR { return &dns.AAAA{AAAA: net.ParseIP(ip)} }
+	ptr := func(ip string) string {
+		r, _ := dns.ReverseAddr(ip)
+
+		return r
+	}
 
 	// the default client, outside every clientMapping entry
 	const other = "10.1.1.1"
@@ -93,11 +98,31 @@ var _ = Describe("CustomDNSResolver clientMapping", func() {
 		)
 	}
 
-	It("is enabled by clientMapping alone", func() {
-		cfg.Mapping = nil
-		cfg.Zone = config.ZoneFileDNS{}
+	When("clientMapping is the only configuration", func() {
+		BeforeEach(func() {
+			cfg.Mapping = nil
+			cfg.Zone = config.ZoneFileDNS{}
+		})
 
-		Expect(NewCustomDNSResolver(cfg).IsEnabled()).Should(BeTrue())
+		It("is enabled", func() {
+			Expect(sut.IsEnabled()).Should(BeTrue())
+		})
+
+		It("answers A and PTR queries from the client's entry", func() {
+			Expect(resolve("www.domain.io.", A, "192.168.68.5")).
+				Should(answeredWith("www.domain.io.", A, "192.168.1.77"))
+			Expect(resolve(ptr("192.168.1.77"), PTR, "192.168.68.5")).
+				Should(SatisfyAll(
+					BeDNSRecord(ptr("192.168.1.77"), PTR, "www.domain.io."),
+					HaveResponseType(ResponseTypeCUSTOMDNS),
+				))
+			m.AssertNotCalled(GinkgoT(), "Resolve", mock.Anything)
+		})
+
+		It("leaves clients outside every entry to the next resolver", func() {
+			Expect(resolve("www.domain.io.", A, other)).Should(HaveResponseType(ResponseTypeRESOLVED))
+			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 1)
+		})
 	})
 
 	Describe("choosing the client's entry", func() {
@@ -265,12 +290,6 @@ var _ = Describe("CustomDNSResolver clientMapping", func() {
 	})
 
 	Describe("reverse lookups", func() {
-		ptr := func(ip string) string {
-			r, _ := dns.ReverseAddr(ip)
-
-			return r
-		}
-
 		It("answers the client's own addresses for that client only", func() {
 			Expect(resolve(ptr("192.168.1.75"), PTR, "192.168.69.1")).
 				Should(SatisfyAll(
