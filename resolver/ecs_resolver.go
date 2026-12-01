@@ -135,6 +135,10 @@ func (r *ECSResolver) setSubnet(so *dns.EDNS0_SUBNET, request *model.Request, lo
 
 	var edsOption *dns.EDNS0_SUBNET
 
+	if r.cfg.ClientIPOverride != "" {
+		subIP = net.ParseIP(r.cfg.ClientIPOverride)
+	}
+
 	if ip := subIP.To4(); ip != nil && r.cfg.IPv4Mask > 0 {
 		if mip, err := maskIP(ip, r.cfg.IPv4Mask); err == nil {
 			edsOption = newEdnsSubnetOption(mip, ecsFamilyIPv4, r.cfg.IPv4Mask)

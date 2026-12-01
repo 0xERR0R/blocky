@@ -1556,6 +1556,11 @@
           ],
           "description": "Subnet mask for IPv6 EDNS Client Subnet; adds ECS option when greater than zero (max 128).",
           "default": "0"
+        },
+        "clientIpOverride": {
+          "type": "string",
+          "description": "Override the client IP used when setting ECS",
+          "default": ""
         }
       },
       "additionalProperties": false,

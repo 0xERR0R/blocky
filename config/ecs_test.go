@@ -75,12 +75,13 @@ var _ = Describe("ECS", func() {
 		It("should log configuration", func() {
 			c.LogConfig(logger)
 
-			Expect(hook.Calls).Should(HaveLen(4))
+			Expect(hook.Calls).Should(HaveLen(5))
 			Expect(hook.Messages).Should(ContainElements(
 				ContainSubstring("Use as client"),
 				ContainSubstring("Forward"),
 				ContainSubstring("IPv4 netmask"),
 				ContainSubstring("IPv6 netmask"),
+				ContainSubstring("Client IP Override"),
 			))
 		})
 	})

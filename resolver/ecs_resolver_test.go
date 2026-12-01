@@ -246,6 +246,62 @@ var _ = Describe("EcsResolver", func() {
 							HaveReason("Test")))
 			})
 		})
+
+		When("Override ECS information", func() {
+			Context("IPv4 ECS", func() {
+				BeforeEach(func() {
+					sutConfig.IPv4Mask = 32
+					sutConfig.ClientIPOverride = "5.6.7.8"
+					sutConfig.Forward = true
+				})
+
+				It("should override ECS information with subnet 32", func(ctx context.Context) {
+					request := newRequest("example.com.", A)
+					request.ClientIP = origIP
+
+					m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+						Expect(req.ClientIP).Should(Equal(origIP))
+						Expect(req.Req).Should(HaveEdnsOption(dns.EDNS0SUBNET))
+
+						return respondWith(mockAnswer), nil
+					}
+
+					Expect(sut.Resolve(ctx, request)).
+						Should(
+							SatisfyAll(
+								HaveNoAnswer(),
+								HaveResponseType(ResponseTypeRESOLVED),
+								HaveReturnCode(dns.RcodeSuccess),
+								HaveReason("Test")))
+				})
+			})
+
+			Context("IPv6 ECS", func() {
+				BeforeEach(func() {
+					sutConfig.IPv6Mask = 128
+					sutConfig.ClientIPOverride = "2001:db8::123"
+				})
+				It("should add ECS information with subnet 128", func(ctx context.Context) {
+					request := newRequest("example.com.", AAAA)
+					request.ClientIP = net.ParseIP("2001:db8::68")
+
+					m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+						Expect(req.ClientIP).Should(Equal(net.ParseIP("2001:db8::68")))
+						Expect(req.Req).Should(HaveEdnsOption(dns.EDNS0SUBNET))
+
+						return respondWith(mockAnswer), nil
+					}
+
+					Expect(sut.Resolve(ctx, request)).
+						Should(
+							SatisfyAll(
+								HaveNoAnswer(),
+								HaveResponseType(ResponseTypeRESOLVED),
+								HaveReturnCode(dns.RcodeSuccess),
+								HaveReason("Test")))
+				})
+			})
+		})
 	})
 
 	Context("maskIP", func() {

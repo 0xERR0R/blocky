@@ -52,6 +52,8 @@ type ECS struct {
 	IPv4Mask ECSv4Mask `default:"0" yaml:"ipv4Mask"`
 	// Subnet mask for IPv6 EDNS Client Subnet; adds ECS option when greater than zero (max 128).
 	IPv6Mask ECSv6Mask `default:"0" yaml:"ipv6Mask"`
+	// Override the client IP used when setting ECS
+	ClientIPOverride string `default:"" yaml:"clientIpOverride"`
 }
 
 // IsEnabled returns true if the ECS resolver is enabled
@@ -61,10 +63,11 @@ func (c *ECS) IsEnabled() bool {
 
 // LogConfig logs the configuration
 func (c *ECS) LogConfig(logger *logrus.Entry) {
-	logger.Infof("Use as client = %t", c.UseAsClient)
-	logger.Infof("Forward       = %t", c.Forward)
-	logger.Infof("IPv4 netmask  = %d", c.IPv4Mask)
-	logger.Infof("IPv6 netmask  = %d", c.IPv6Mask)
+	logger.Infof("Use as client      = %t", c.UseAsClient)
+	logger.Infof("Forward            = %t", c.Forward)
+	logger.Infof("IPv4 netmask       = %d", c.IPv4Mask)
+	logger.Infof("IPv6 netmask       = %d", c.IPv6Mask)
+	logger.Infof("Client IP Override = %s", c.ClientIPOverride)
 }
 
 // unmarshalInternal unmarshals the subnet mask from the given text and checks if the value is valid
