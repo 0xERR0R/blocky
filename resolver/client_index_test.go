@@ -46,7 +46,7 @@ var _ = Describe("clientIndex", func() {
 
 	Describe("mostSpecific", func() {
 		DescribeTable("picks one value",
-			func(names []string, ip string, expected string) {
+			func(names []string, ip, expected string) {
 				v, found := idx.mostSpecific(names, net.ParseIP(ip))
 
 				Expect(found).Should(BeTrue())
