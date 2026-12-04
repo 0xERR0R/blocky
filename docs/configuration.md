@@ -1477,7 +1477,8 @@ EDNS Client Subnet (ECS) configuration parameters:
 | ecs.forward          | bool   | no        | false         | Forward ECS option to upstream                                                                |
 | ecs.ipv4Mask         | int    | no        | 0             | Add ECS option for IPv4 requests if mask is greater than zero (max value 32)                  |
 | ecs.ipv6Mask         | int    | no        | 0             | Add ECS option for IPv6 requests if mask is greater than zero (max value 128)                 |
-| ecs.clientIpOverride | string | no        |               | Override the ECS ClientIP                                                                     |
+| ecs.addIPv4Subnet    | string | no        |               | Add a fixed ECS to IPv4 requests, except when forwarding is available and enabled             |
+| ecs.addIPv6Subnet    | string | no        |               | Add a fixed ECS to IPv6 requests, except when forwarding is available and enabled             |
 
 !!! example
 

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"strconv"
 
 	"github.com/sirupsen/logrus"
@@ -42,6 +43,34 @@ func (x *ECSv6Mask) UnmarshalText(text []byte) error {
 	return nil
 }
 
+type ECSSubnet net.IPNet
+
+func MustParseECSSubnet(cidr string) *ECSSubnet {
+	result, err := ParseECSSubnet(cidr)
+	if err != nil {
+		panic(err)
+	}
+	return &result
+}
+
+func ParseECSSubnet(cidr string) (subnet ECSSubnet, err error) {
+	_, net, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return
+	}
+	subnet = ECSSubnet(*net)
+	return
+}
+
+func (x *ECSSubnet) UnmarshalText(text []byte) error {
+	created, err := ParseECSSubnet(string(text))
+	if err != nil {
+		return err
+	}
+	*x = created
+	return nil
+}
+
 // ECS is the configuration of the ECS resolver
 type ECS struct {
 	// Use the ECS client subnet as the client IP when a full-prefix ECS option is present.
@@ -52,22 +81,33 @@ type ECS struct {
 	IPv4Mask ECSv4Mask `default:"0" yaml:"ipv4Mask"`
 	// Subnet mask for IPv6 EDNS Client Subnet; adds ECS option when greater than zero (max 128).
 	IPv6Mask ECSv6Mask `default:"0" yaml:"ipv6Mask"`
-	// Override the client IP used when setting ECS
-	ClientIPOverride string `default:"" yaml:"clientIpOverride"`
+	// Choose the IPv4 client subnet used when setting ECS instead of building or forwarding one
+	AddIPv4Subnet *ECSSubnet `yaml:"addIPv4Subnet"`
+	// Choose the IPv6 client subnet used when setting ECS instead of building or forwarding one
+	AddIPv6Subnet *ECSSubnet `yaml:"addIPv6Subnet"`
 }
 
 // IsEnabled returns true if the ECS resolver is enabled
 func (c *ECS) IsEnabled() bool {
-	return c.UseAsClient || c.Forward || c.IPv4Mask > 0 || c.IPv6Mask > 0
+	return c.UseAsClient || c.Forward || c.HasNetmask() || c.HasAddedSubnet()
+}
+
+func (c *ECS) HasNetmask() bool {
+	return c.IPv4Mask > 0 || c.IPv6Mask > 0
+}
+
+func (c *ECS) HasAddedSubnet() bool {
+	return c.AddIPv4Subnet != nil || c.AddIPv6Subnet != nil
 }
 
 // LogConfig logs the configuration
 func (c *ECS) LogConfig(logger *logrus.Entry) {
-	logger.Infof("Use as client      = %t", c.UseAsClient)
-	logger.Infof("Forward            = %t", c.Forward)
-	logger.Infof("IPv4 netmask       = %d", c.IPv4Mask)
-	logger.Infof("IPv6 netmask       = %d", c.IPv6Mask)
-	logger.Infof("Client IP Override = %s", c.ClientIPOverride)
+	logger.Infof("Use as client = %t", c.UseAsClient)
+	logger.Infof("Forward       = %t", c.Forward)
+	logger.Infof("IPv4 netmask  = %d", c.IPv4Mask)
+	logger.Infof("IPv6 netmask  = %d", c.IPv6Mask)
+	logger.Infof("Add IPv4 subnet = %s", c.AddIPv4Subnet)
+	logger.Infof("Add IPv6 subnet = %s", c.AddIPv6Subnet)
 }
 
 // unmarshalInternal unmarshals the subnet mask from the given text and checks if the value is valid
