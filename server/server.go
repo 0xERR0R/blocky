@@ -1019,7 +1019,7 @@ func (s *Server) resolve(ctx context.Context, request *model.Request) (response 
 
 		response, err = s.queryResolver.Resolve(ctx, request)
 		if err != nil {
-			if upstreamErr, ok := errors.AsType[*resolver.UpstreamServerError](err); ok {
+			if upstreamErr := query.reply(err); upstreamErr != nil {
 				response = &model.Response{Res: upstreamErr.Msg, RType: model.ResponseTypeRESOLVED, Reason: upstreamErr.Error()}
 			} else {
 				return nil, fmt.Errorf("query resolution failed: %w", err)

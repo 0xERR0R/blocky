@@ -2,6 +2,7 @@ package server
 
 import (
 	"github.com/0xERR0R/blocky/model"
+	"github.com/0xERR0R/blocky/resolver"
 	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
 )
@@ -31,9 +32,12 @@ type clientQuery struct {
 	// recursionDesired is the state of the RD bit in the query.
 	recursionDesired bool
 
-	// qType is the QTYPE of the query, which drives the "explicitly requested" exception when
-	// DNSSEC records are stripped. Zero when the query carries no question at all.
-	qType uint16
+	// id is the ID of the query, which the reply to it has (see reply).
+	id uint16
+
+	// question is the question of the query. Its QTYPE drives the "explicitly requested" exception
+	// when DNSSEC records are stripped. The zero value when the query carries no question at all.
+	question dns.Question
 }
 
 func newClientQuery(request *model.Request) clientQuery {
@@ -41,9 +45,9 @@ func newClientQuery(request *model.Request) clientQuery {
 	do := opt != nil && opt.Do()
 
 	// like every other resolver in the chain, only the first question is considered
-	var qType uint16
+	var question dns.Question
 	if len(request.Req.Question) > 0 {
-		qType = request.Req.Question[0].Qtype
+		question = request.Req.Question[0]
 	}
 
 	return clientQuery{
@@ -52,8 +56,16 @@ func newClientQuery(request *model.Request) clientQuery {
 		wantsDNSSEC:      do,
 		wantsAD:          do || request.Req.AuthenticatedData,
 		recursionDesired: request.Req.RecursionDesired,
-		qType:            qType,
+		id:               request.Req.Id,
+		question:         question,
 	}
+}
+
+// reply returns the UpstreamServerError in err, if any, whose message is the reply to the query:
+// it has the query's ID (RFC 1035 §4.1.1) and, unless its question section is empty, the query's
+// question (see resolver.ReplyTo). An error can also hold the reply to a lookup of the chain.
+func (q clientQuery) reply(err error) *resolver.UpstreamServerError {
+	return resolver.ReplyTo(&dns.Msg{Id: q.id, Question: []dns.Question{q.question}}, err)
 }
 
 // normalizeResponse adapts res to the query the client actually sent. It is the last step before
@@ -73,7 +85,7 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 		// are for us to validate with, not for the client to receive. Stub resolvers may reject a
 		// response carrying RRs they never asked for. Runs before Truncate, so stripping them can
 		// keep a signed answer under the client's buffer size instead of truncating it.
-		util.StripDNSSECRecords(res, q.qType)
+		util.StripDNSSECRecords(res, q.question.Qtype)
 	}
 
 	if !q.hadEdns0 {

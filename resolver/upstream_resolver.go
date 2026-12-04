@@ -63,6 +63,27 @@ func (e *UpstreamServerError) Error() string {
 	return "upstream server failed"
 }
 
+// ReplyTo returns the first UpstreamServerError in err if it holds the reply to query: its
+// message has the ID of the query and passes responseMatchesRequest, as the DoT connection pool
+// matches a reply. Failing that, each of joined errors, as those of raced upstreams, is asked.
+func ReplyTo(query *dns.Msg, err error) *UpstreamServerError {
+	if upstreamErr, ok := errors.AsType[*UpstreamServerError](err); ok &&
+		upstreamErr.Msg.Id == query.Id && responseMatchesRequest(query, upstreamErr.Msg) {
+		return upstreamErr
+	}
+
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		for _, memberErr := range joined.Unwrap() {
+			if upstreamErr := ReplyTo(query, memberErr); upstreamErr != nil {
+				return upstreamErr
+			}
+		}
+	}
+
+	return nil
+}
+
 type upstreamConfig struct {
 	config.Upstreams
 	config.Upstream
