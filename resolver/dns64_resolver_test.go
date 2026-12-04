@@ -2,13 +2,17 @@ package resolver
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
 
+	"github.com/hashicorp/go-multierror"
 	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -593,6 +597,312 @@ var _ = Describe("DNS64Resolver", func() {
 			Expect(aResponse.Question).Should(Equal(aRequest.Question))
 			Expect(resp.Res.Answer).Should(BeEmpty())
 		})
+
+		// an AAAA record outside the exclusion set
+		upstreamAAAA := &dns.AAAA{
+			Hdr:  dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 300},
+			AAAA: net.ParseIP("2001:db8::1"),
+		}
+
+		DescribeTable("synthesizes from A when the AAAA response has an error RCODE",
+			func(rcode int, aaaaAnswer ...dns.RR) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetRcode(request, rcode)
+				aaaaResponse.Answer = aaaaAnswer
+
+				aRequest := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA))
+				aResponse := new(dns.Msg)
+				aResponse.SetReply(aRequest)
+				aResponse.Answer = []dns.RR{
+					&dns.A{
+						Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+						A:   net.ParseIP("192.0.2.1"),
+					},
+				}
+
+				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+					return req.Req.Question[0].Qtype == dns.TypeAAAA
+				})).Return(&model.Response{Res: aaaaResponse}, nil)
+
+				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+					return req.Req.Question[0].Qtype == dns.TypeA
+				})).Return(&model.Response{Res: aResponse}, nil)
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				Expect(err).Should(Succeed())
+				Expect(resp.RType).Should(Equal(model.ResponseTypeSYNTHESIZED))
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Res.Answer).Should(HaveLen(1))
+				Expect(resp.Res.Answer[0].(*dns.AAAA).AAAA.String()).Should(Equal("64:ff9b::c000:201"))
+			},
+			Entry("FORMERR", dns.RcodeFormatError),
+			Entry("NOTIMP", dns.RcodeNotImplemented),
+			Entry("REFUSED", dns.RcodeRefused),
+			Entry("FORMERR, with an AAAA record in the answer", dns.RcodeFormatError, upstreamAAAA),
+			Entry("NOTIMP, with an AAAA record in the answer", dns.RcodeNotImplemented, upstreamAAAA),
+			Entry("REFUSED, with an AAAA record in the answer", dns.RcodeRefused, upstreamAAAA),
+		)
+
+		It("returns the AAAA response with its RCODE when there is no A record either", func() {
+			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+			aaaaResponse := new(dns.Msg)
+			aaaaResponse.SetRcode(request, dns.RcodeRefused)
+
+			aRequest := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA))
+			aResponse := new(dns.Msg)
+			aResponse.SetReply(aRequest)
+
+			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+				return req.Req.Question[0].Qtype == dns.TypeAAAA
+			})).Return(&model.Response{Res: aaaaResponse}, nil)
+
+			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+				return req.Req.Question[0].Qtype == dns.TypeA
+			})).Return(&model.Response{Res: aResponse}, nil)
+
+			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+			Expect(err).Should(Succeed())
+			Expect(resp.Res).Should(Equal(aaaaResponse))
+			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 2)
+		})
+
+		It("returns an AAAA-side NXDOMAIN without querying for A", func() {
+			request := util.NewMsgWithQuestion("notexist.com.", dns.Type(dns.TypeAAAA))
+
+			aaaaResponse := new(dns.Msg)
+			aaaaResponse.SetRcode(request, dns.RcodeNameError)
+
+			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+				return req.Req.Question[0].Qtype == dns.TypeAAAA
+			})).Return(&model.Response{Res: aaaaResponse}, nil)
+
+			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+			Expect(err).Should(Succeed())
+			Expect(resp.Res).Should(Equal(aaaaResponse))
+			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 1)
+		})
+
+		It("returns an AAAA validation failure without querying for A", func() {
+			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+			ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeDNSBogus, ExtraText: "no proof"}
+			failure := createServFailResponseDNSSEC(&model.Request{Req: request}, ede.InfoCode, ede.ExtraText)
+
+			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+				return req.Req.Question[0].Qtype == dns.TypeAAAA
+			})).Return(failure, nil)
+
+			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+			Expect(err).Should(Succeed())
+			Expect(resp.RType).Should(Equal(model.ResponseTypeBOGUS))
+			Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+			Expect(resp.Res.IsEdns0().Option).Should(ContainElement(ede))
+			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 1)
+		})
+
+		It("returns an upstream SERVFAIL response without querying for A", func() {
+			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+			// DoH and DoQ upstreams deliver a SERVFAIL as a response, not as an error
+			aaaaResponse := new(dns.Msg)
+			aaaaResponse.SetRcode(request, dns.RcodeServerFailure)
+
+			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+				return req.Req.Question[0].Qtype == dns.TypeAAAA
+			})).Return(&model.Response{Res: aaaaResponse, RType: model.ResponseTypeRESOLVED}, nil)
+
+			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+			Expect(err).Should(Succeed())
+			Expect(resp.RType).Should(Equal(model.ResponseTypeRESOLVED))
+			Expect(resp.Res).Should(Equal(aaaaResponse))
+			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 1)
+		})
+
+		// servfailTo returns an upstream's SERVFAIL reply to query, with an extended DNS error
+		servfailTo := func(query *dns.Msg, ede *dns.EDNS0_EDE) *dns.Msg {
+			reply := new(dns.Msg)
+			reply.SetRcode(query, dns.RcodeServerFailure)
+			reply.SetEdns0(1232, false)
+			reply.IsEdns0().Option = []dns.EDNS0{ede}
+
+			return reply
+		}
+
+		DescribeTable("returns an upstream SERVFAIL of the A query for the original AAAA question",
+			func(aaaaRcode int, asError bool, changes ...func(aResponse *dns.Msg)) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetRcode(request, aaaaRcode)
+
+				ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}
+
+				var (
+					aResponse *dns.Msg
+					aQuestion []dns.Question
+				)
+
+				m.On("Resolve", mock.Anything).Return(nil, nil)
+				m.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
+					if req.Req.Question[0].Qtype == dns.TypeAAAA {
+						return &model.Response{Res: aaaaResponse}, nil
+					}
+
+					aResponse = servfailTo(req.Req, ede)
+					for _, change := range changes {
+						change(aResponse)
+					}
+
+					aQuestion = slices.Clone(aResponse.Question)
+
+					// A UDP, TCP or DoT upstream delivers its SERVFAIL as an error, a DoH or DoQ
+					// upstream as a response. The strict strategy passes no such error on.
+					if asError {
+						return nil, fmt.Errorf("upstream failed: %w", &UpstreamServerError{Msg: aResponse})
+					}
+
+					return &model.Response{Res: aResponse}, nil
+				}
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(resp.Res.Question).Should(Equal(request.Question))
+				Expect(resp.Res.Id).Should(Equal(request.Id))
+				Expect(resp.Res.IsEdns0().Option).Should(ContainElement(ede))
+				Expect(aResponse.Question).Should(Equal(aQuestion))
+			},
+			Entry("delivered as a response, after an empty NOERROR", dns.RcodeSuccess, false),
+			Entry("delivered as an UpstreamServerError, after an empty NOERROR", dns.RcodeSuccess, true),
+			Entry("delivered as a response, after REFUSED", dns.RcodeRefused, false),
+			Entry("delivered as an UpstreamServerError, after REFUSED", dns.RcodeRefused, true),
+			Entry("delivered as an UpstreamServerError, its question in another case", dns.RcodeRefused, true,
+				func(aResponse *dns.Msg) { aResponse.Question[0].Name = "EXAMPLE.COM." }),
+			Entry("delivered as an UpstreamServerError, without a question section", dns.RcodeRefused, true,
+				func(aResponse *dns.Msg) { aResponse.Question = nil }),
+		)
+
+		// otherLookup turns a copy of the A query into a query of its own, as the bootstrap
+		// resolver sends one for the name of an upstream
+		otherLookup := func(otherQuery *dns.Msg) {
+			otherQuery.Id++
+			otherQuery.Question[0].Name = "dns.example.net."
+		}
+
+		DescribeTable("returns the AAAA response when the error of the A query holds the SERVFAIL reply to another query",
+			func(aaaaRcode int, change func(otherQuery *dns.Msg)) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+				aaaaEDE := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited}
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetRcode(request, aaaaRcode)
+				aaaaResponse.SetEdns0(1232, false)
+				aaaaResponse.IsEdns0().Option = []dns.EDNS0{aaaaEDE}
+
+				m.On("Resolve", mock.Anything).Return(nil, nil)
+				m.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
+					if req.Req.Question[0].Qtype == dns.TypeAAAA {
+						return &model.Response{Res: aaaaResponse}, nil
+					}
+
+					otherQuery := req.Req.Copy()
+					change(otherQuery)
+
+					otherResponse := servfailTo(otherQuery, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError})
+					otherResponse.Answer = []dns.RR{
+						&dns.A{
+							Hdr: dns.RR_Header{Name: otherQuery.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+							A:   net.ParseIP("192.0.2.1"),
+						},
+					}
+
+					// UpstreamResolver wraps the error of the bootstrap lookup for its own name like this
+					return nil, fmt.Errorf("failed to resolve upstream IPs: %w", &UpstreamServerError{Msg: otherResponse})
+				}
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.Rcode).Should(Equal(aaaaRcode))
+				Expect(resp.Res.Question).Should(Equal(request.Question))
+				Expect(resp.Res.Id).Should(Equal(request.Id))
+				Expect(resp.Res.Answer).Should(BeEmpty())
+				Expect(resp.Res.IsEdns0().Option).Should(Equal([]dns.EDNS0{aaaaEDE}))
+				m.AssertNumberOfCalls(GinkgoT(), "Resolve", 2)
+			},
+			Entry("with another question and ID, after an empty NOERROR", dns.RcodeSuccess, otherLookup),
+			Entry("with another question and ID, after REFUSED", dns.RcodeRefused, otherLookup),
+			Entry("with the question of the A query and another ID", dns.RcodeRefused, func(otherQuery *dns.Msg) {
+				otherQuery.Id++
+			}),
+			Entry("with the ID of the A query and another question", dns.RcodeRefused, func(otherQuery *dns.Msg) {
+				otherQuery.Question[0].Name = "dns.example.net."
+			}),
+		)
+
+		DescribeTable("searches the joined error of raced upstreams for the SERVFAIL reply to the A query",
+			func(holdsIt bool, join func(own, other error) error) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetRcode(request, dns.RcodeRefused)
+
+				ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}
+
+				m.On("Resolve", mock.Anything).Return(nil, nil)
+				m.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
+					if req.Req.Question[0].Qtype == dns.TypeAAAA {
+						return &model.Response{Res: aaaaResponse}, nil
+					}
+
+					otherQuery := req.Req.Copy()
+					otherLookup(otherQuery)
+
+					own := &UpstreamServerError{Msg: servfailTo(req.Req, ede)}
+					other := &UpstreamServerError{Msg: servfailTo(otherQuery, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited})}
+
+					// ParallelBestResolver joins the errors of two raced upstreams as they arrive
+					return nil, fmt.Errorf("resolution failed: %w", join(
+						fmt.Errorf("upstream failed: %w", own),
+						fmt.Errorf("failed to resolve upstream IPs: %w", other),
+					))
+				}
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.Question).Should(Equal(request.Question))
+				Expect(resp.Res.Id).Should(Equal(request.Id))
+
+				if holdsIt {
+					Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+					Expect(resp.Res.IsEdns0().Option).Should(Equal([]dns.EDNS0{ede}))
+				} else {
+					Expect(resp.Res.Rcode).Should(Equal(dns.RcodeRefused))
+					Expect(resp.Res.IsEdns0()).Should(BeNil())
+				}
+			},
+			Entry("and returns it when it is joined before the reply to another query", true,
+				func(own, other error) error { return errors.Join(own, other) }),
+			Entry("and returns it when it is joined after the reply to another query", true,
+				func(own, other error) error { return errors.Join(other, own) }),
+			// Bootstrap.resolve returns the errors of its A and AAAA lookups as one multierror
+			Entry("and returns it when it is joined after the replies to two bootstrap lookups", true,
+				func(own, other error) error {
+					return errors.Join(fmt.Errorf("failed to resolve: %w", multierror.Append(other, other)), own)
+				}),
+			Entry("and returns the AAAA response when no joined error holds it", false,
+				func(_, other error) error { return errors.Join(other, other) }),
+		)
 	})
 
 	Describe("TTL handling", func() {

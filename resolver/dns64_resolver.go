@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net"
 	"net/netip"
@@ -110,12 +111,16 @@ func (r *DNS64Resolver) Resolve(ctx context.Context, request *model.Request) (*m
 
 	// Pass query to next resolver
 	response, err := r.next.Resolve(ctx, request)
-	if err != nil || response.Res.Rcode != dns.RcodeSuccess {
+	// RFC 6147 §5.1.2: return a name error and treat any other RCODE as an
+	// empty answer. SERVFAIL is returned as well, on purpose: it may be a
+	// validation failure (§5.5), blocky's or the upstream's.
+	if err != nil || response.Res.Rcode == dns.RcodeNameError || response.Res.Rcode == dns.RcodeServerFailure {
 		return response, err
 	}
 
-	// Check if response has AAAA records that are NOT all in exclusion set
-	if r.hasValidAAAARecords(response, logger) {
+	// Check if response has AAAA records that are NOT all in exclusion set.
+	// Only for NOERROR: the answer section of any other RCODE counts as empty.
+	if response.Res.Rcode == dns.RcodeSuccess && r.hasValidAAAARecords(response, logger) {
 		logger.Debug("existing valid AAAA found, skipping synthesis")
 
 		return response, nil
@@ -212,6 +217,14 @@ func (r *DNS64Resolver) synthesizeFromA(
 
 	// Send A query through next resolver
 	aResponse, err := r.next.Resolve(ctx, &aRequest)
+	// An upstream's SERVFAIL arrives as a response or in an UpstreamServerError. The error
+	// is handled as the response if it holds the reply to this query: such an error can
+	// also hold the reply to a bootstrap lookup for the upstream.
+	if upstreamErr := replyTo(aReq, err); upstreamErr != nil {
+		aResponse = &model.Response{Res: upstreamErr.Msg, RType: model.ResponseTypeRESOLVED, Reason: upstreamErr.Error()}
+		err = nil
+	}
+
 	if err != nil {
 		logger.Debugf("A query failed: %v", err)
 
@@ -293,6 +306,27 @@ func (r *DNS64Resolver) synthesizeFromA(
 		RType:  model.ResponseTypeSYNTHESIZED,
 		Reason: "DNS64",
 	}, nil
+}
+
+// replyTo returns the first UpstreamServerError in err if it holds the reply to query: its
+// message has the ID of the query and passes responseMatchesRequest, as the DoT connection pool
+// matches a reply. Failing that, each of joined errors, as those of raced upstreams, is asked.
+func replyTo(query *dns.Msg, err error) *UpstreamServerError {
+	if upstreamErr, ok := errors.AsType[*UpstreamServerError](err); ok &&
+		upstreamErr.Msg.Id == query.Id && responseMatchesRequest(query, upstreamErr.Msg) {
+		return upstreamErr
+	}
+
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		for _, memberErr := range joined.Unwrap() {
+			if upstreamErr := replyTo(query, memberErr); upstreamErr != nil {
+				return upstreamErr
+			}
+		}
+	}
+
+	return nil
 }
 
 // calculateMinimumTTL calculates the minimum TTL across all records in the resolution chain
