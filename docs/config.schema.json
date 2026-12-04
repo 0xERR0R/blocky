@@ -1556,6 +1556,16 @@
           ],
           "description": "Subnet mask for IPv6 EDNS Client Subnet; adds ECS option when greater than zero (max 128).",
           "default": "0"
+        },
+        "addIPv4Subnet": {
+          "type": "string",
+          "description": "Add a fixed ECS to IPv4 requests, except when forwarding is available and enabled",
+          "default": ""
+        },
+        "addIPv6Subnet": {
+          "type": "string",
+          "description": "Add a fixed ECS to IPv6 requests, except when forwarding is available and enabled",
+          "default": ""
         }
       },
       "additionalProperties": false,
