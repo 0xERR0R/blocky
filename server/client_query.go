@@ -1,6 +1,8 @@
 package server
 
 import (
+	"strings"
+
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
@@ -34,6 +36,13 @@ type clientQuery struct {
 	// qType is the QTYPE of the query, which drives the "explicitly requested" exception when
 	// DNSSEC records are stripped. Zero when the query carries no question at all.
 	qType uint16
+
+	// id is the message ID of the client's query. A message the chain produced for a lookup of
+	// its own carries that lookup's ID instead.
+	id uint16
+
+	// question is the question the client asked. Zero when the query carries none.
+	question dns.Question
 }
 
 func newClientQuery(request *model.Request) clientQuery {
@@ -41,9 +50,9 @@ func newClientQuery(request *model.Request) clientQuery {
 	do := opt != nil && opt.Do()
 
 	// like every other resolver in the chain, only the first question is considered
-	var qType uint16
+	var question dns.Question
 	if len(request.Req.Question) > 0 {
-		qType = request.Req.Question[0].Qtype
+		question = request.Req.Question[0]
 	}
 
 	return clientQuery{
@@ -52,8 +61,43 @@ func newClientQuery(request *model.Request) clientQuery {
 		wantsDNSSEC:      do,
 		wantsAD:          do || request.Req.AuthenticatedData,
 		recursionDesired: request.Req.RecursionDesired,
-		qType:            qType,
+		qType:            question.Qtype,
+		id:               request.Req.Id,
+		question:         question,
 	}
+}
+
+// servFailReply returns the message the client gets for a SERVFAIL that reached it as an error.
+//
+// Not every such message answers the query the client asked: the bootstrap lookup for a configured
+// upstream's hostname and the resolution of a customDNS CNAME target are lookups the chain runs for
+// itself, so their replies carry their own ID and question. Handing one of those to the client is
+// worse than a bare SERVFAIL: a client that matches replies by ID discards it and times out over UDP,
+// and reports a mismatch over TCP. Those get a SERVFAIL built from the client's own query.
+func (q clientQuery) servFailReply(msg *dns.Msg) *dns.Msg {
+	if q.answersClient(msg) {
+		return msg
+	}
+
+	reply := new(dns.Msg)
+	reply.SetRcode(&dns.Msg{
+		MsgHdr:   dns.MsgHdr{Id: q.id, RecursionDesired: q.recursionDesired},
+		Question: []dns.Question{q.question},
+	}, dns.RcodeServerFailure)
+
+	return reply
+}
+
+// answersClient reports whether msg carries the ID and the question of the client's query. The name
+// is compared case insensitively, since the chain may have changed its case on the way.
+func (q clientQuery) answersClient(msg *dns.Msg) bool {
+	if msg == nil || msg.Id != q.id || len(msg.Question) != 1 {
+		return false
+	}
+
+	question := msg.Question[0]
+
+	return question.Qtype == q.question.Qtype && strings.EqualFold(question.Name, q.question.Name)
 }
 
 // normalizeResponse adapts res to the query the client actually sent. It is the last step before
