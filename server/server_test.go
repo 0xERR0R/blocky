@@ -115,6 +115,9 @@ var _ = BeforeSuite(func() {
 				"custom.lan": {&dns.A{A: net.ParseIP("192.168.178.55")}},
 				"lan.home":   {&dns.A{A: net.ParseIP("192.168.178.56")}},
 			},
+			ClientMapping: config.CustomDNSClientMapping{
+				"clSplit": {"split.blocky-test.org": {&dns.A{A: net.ParseIP("192.168.178.60")}}},
+			},
 		},
 		Conditional: config.ConditionalUpstream{
 			Mapping: config.ConditionalUpstreamMapping{
@@ -229,6 +232,35 @@ var _ = Describe("Running DNS server", func() {
 							BeDNSRecord("host.lan.home.", A, "192.168.178.56"),
 							HaveTTL(BeNumerically("==", 3600)),
 						))
+			})
+		})
+		Context("Custom DNS entry of one client", func() {
+			It("is answered for that client only, and never through the shared cache", func() {
+				clientNamesResolver, err := resolver.GetFromChainWithType[*resolver.ClientNamesResolver](sut.queryResolver)
+				Expect(err).Should(Succeed())
+
+				asClient := func(name string) {
+					mockClientName.Store(name)
+					clientNamesResolver.FlushCache()
+				}
+
+				query := func() *dns.Msg {
+					return requestServer(ctx, util.NewMsgWithQuestion("split.blocky-test.org.", A))
+				}
+
+				own := BeDNSRecord("split.blocky-test.org.", A, "192.168.178.60")
+				upstream := BeDNSRecord("split.blocky-test.org.", A, "123.124.122.122")
+
+				asClient("clSplit")
+				Expect(query()).Should(own)
+
+				asClient("clOther")
+				Expect(query()).Should(upstream)
+				// from the cache now
+				Expect(query()).Should(upstream)
+
+				asClient("clSplit")
+				Expect(query()).Should(own)
 			})
 		})
 		Context("Conditional upstream", func() {
@@ -552,6 +584,84 @@ var _ = Describe("Running DNS server", func() {
 					Expect(msg.Answer).Should(BeDNSRecord("www.example.com.", A, "123.124.122.122"))
 				})
 			})
+			When("DOH post request is one that the DNS listeners refuse", func() {
+				// records returns n records for the name of the request
+				records := func(n int) []dns.RR {
+					rrs := make([]dns.RR, n)
+					for i := range rrs {
+						rr, err := dns.NewRR(fmt.Sprintf("refused.example. 300 IN A 192.0.2.%d", i+1))
+						Expect(err).Should(Succeed())
+
+						rrs[i] = rr
+					}
+
+					return rrs
+				}
+
+				DescribeTable("should return what the DNS listener returns",
+					func(change func(msg *dns.Msg), rcode int) {
+						msg = util.NewMsgWithQuestion("refused.example.", A)
+						change(msg)
+						rawDNSMessage, err := msg.Pack()
+						Expect(err).Should(Succeed())
+
+						viaDNS := requestServer(ctx, msg)
+						Expect(viaDNS.Rcode).Should(Equal(rcode))
+
+						resp, err = http.Post(queryURL,
+							"application/dns-message", bytes.NewReader(rawDNSMessage))
+						Expect(err).Should(Succeed())
+						DeferCleanup(resp.Body.Close)
+
+						Expect(resp).Should(HaveHTTPStatus(http.StatusOK))
+
+						rawMsg, err := io.ReadAll(resp.Body)
+						Expect(err).Should(Succeed())
+
+						msg = new(dns.Msg)
+						Expect(msg.Unpack(rawMsg)).Should(Succeed())
+						Expect(msg.MsgHdr).Should(Equal(viaDNS.MsgHdr))
+						Expect(msg.Question).Should(BeEmpty())
+						Expect(msg.Answer).Should(BeEmpty())
+						Expect(msg.Ns).Should(BeEmpty())
+						Expect(msg.Extra).Should(BeEmpty())
+					},
+					Entry("two questions", func(msg *dns.Msg) {
+						msg.Question = append(msg.Question,
+							dns.Question{Name: "second.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET})
+					}, dns.RcodeFormatError),
+					Entry("no question", func(msg *dns.Msg) {
+						msg.Question = nil
+					}, dns.RcodeFormatError),
+					Entry("opcode UPDATE", func(msg *dns.Msg) {
+						msg.Opcode = dns.OpcodeUpdate
+					}, dns.RcodeNotImplemented),
+					Entry("two answer records", func(msg *dns.Msg) {
+						msg.Answer = records(2)
+					}, dns.RcodeFormatError),
+					Entry("two authority records", func(msg *dns.Msg) {
+						msg.Ns = records(2)
+					}, dns.RcodeFormatError),
+					Entry("three additional records", func(msg *dns.Msg) {
+						msg.Extra = records(3)
+					}, dns.RcodeFormatError),
+				)
+			})
+			When("DOH post request has the QR flag", func() {
+				It("should return 'Bad Request'", func() {
+					msg = util.NewMsgWithQuestion("refused.example.", A)
+					msg.Response = true
+					rawDNSMessage, err := msg.Pack()
+					Expect(err).Should(Succeed())
+
+					resp, err = http.Post(queryURL,
+						"application/dns-message", bytes.NewReader(rawDNSMessage))
+					Expect(err).Should(Succeed())
+					DeferCleanup(resp.Body.Close)
+
+					Expect(resp).Should(HaveHTTPStatus(http.StatusBadRequest))
+				})
+			})
 			When("POST payload exceeds 512 bytes", func() {
 				It("should return 'Payload Too Large'", func() {
 					largeMessage := []byte(strings.Repeat("t", 513))
@@ -620,6 +730,122 @@ var _ = Describe("Running DNS server", func() {
 					Expect(msg.Rcode).Should(Equal(dns.RcodeServerFailure))
 				})
 			})
+		})
+		Context("DOH request whose header counts more than its message has", func() {
+			const headerLength = 12
+
+			// send passes the octets of a DNS message to the DoH endpoint and returns the DNS response
+			send := func(method string, rawDNSMessage []byte) *dns.Msg {
+				GinkgoHelper()
+
+				var (
+					resp *http.Response
+					err  error
+				)
+
+				if method == http.MethodGet {
+					resp, err = http.Get(queryURL + "?dns=" + base64.RawURLEncoding.EncodeToString(rawDNSMessage))
+				} else {
+					resp, err = http.Post(queryURL, "application/dns-message", bytes.NewReader(rawDNSMessage))
+				}
+
+				Expect(err).Should(Succeed())
+				DeferCleanup(resp.Body.Close)
+
+				Expect(resp).Should(HaveHTTPStatus(http.StatusOK))
+
+				rawMsg, err := io.ReadAll(resp.Body)
+				Expect(err).Should(Succeed())
+
+				msg := new(dns.Msg)
+				Expect(msg.Unpack(rawMsg)).Should(Succeed())
+
+				return msg
+			}
+
+			DescribeTable("should return what the DNS listener returns for two questions in the header and one in the message",
+				func(method string) {
+					one := util.NewMsgWithQuestion("first.example.", A)
+					two := one.Copy()
+					two.Question = append(two.Question,
+						dns.Question{Name: "second.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET})
+
+					complete, err := one.Pack()
+					Expect(err).Should(Succeed())
+
+					rawDNSMessage, err := two.Pack()
+					Expect(err).Should(Succeed())
+
+					// the header of the query for two names, and its first question
+					rawDNSMessage = rawDNSMessage[:len(complete)]
+
+					conn, err := (&net.Dialer{}).DialContext(ctx, "udp", GetHostPort("", dnsBasePort))
+					Expect(err).Should(Succeed())
+					DeferCleanup(conn.Close)
+
+					Expect(conn.SetDeadline(time.Now().Add(2 * time.Second))).Should(Succeed())
+
+					_, err = conn.Write(rawDNSMessage)
+					Expect(err).Should(Succeed())
+
+					out := make([]byte, 1024)
+
+					n, err := conn.Read(out)
+					Expect(err).Should(Succeed())
+
+					viaDNS := new(dns.Msg)
+					Expect(viaDNS.Unpack(out[:n])).Should(Succeed())
+					Expect(viaDNS.Rcode).Should(Equal(dns.RcodeFormatError))
+
+					msg := send(method, rawDNSMessage)
+					Expect(msg.MsgHdr).Should(Equal(viaDNS.MsgHdr))
+					Expect(msg.Question).Should(BeEmpty())
+					Expect(msg.Answer).Should(BeEmpty())
+					Expect(msg.Ns).Should(BeEmpty())
+					Expect(msg.Extra).Should(BeEmpty())
+				},
+				Entry("over POST", http.MethodPost),
+				Entry("over GET", http.MethodGet),
+			)
+
+			DescribeTable("should return 'FormErr' for a header that counts one question and no message after it",
+				func(method string) {
+					rawDNSMessage, err := util.NewMsgWithQuestion("first.example.", A).Pack()
+					Expect(err).Should(Succeed())
+
+					msg := send(method, rawDNSMessage[:headerLength])
+					Expect(msg.Rcode).Should(Equal(dns.RcodeFormatError))
+					Expect(msg.Question).Should(BeEmpty())
+					Expect(msg.Answer).Should(BeEmpty())
+				},
+				Entry("over POST", http.MethodPost),
+				Entry("over GET", http.MethodGet),
+			)
+
+			DescribeTable("should return 'Bad Request' for a header that counts one question and a message that ends inside it",
+				func(method string) {
+					rawDNSMessage, err := util.NewMsgWithQuestion("first.example.", A).Pack()
+					Expect(err).Should(Succeed())
+
+					// the header and the first octets of the name
+					rawDNSMessage = rawDNSMessage[:headerLength+3]
+
+					var resp *http.Response
+
+					if method == http.MethodGet {
+						resp, err = http.Get(queryURL + "?dns=" + base64.RawURLEncoding.EncodeToString(rawDNSMessage))
+					} else {
+						resp, err = http.Post(queryURL, "application/dns-message", bytes.NewReader(rawDNSMessage))
+					}
+
+					Expect(err).Should(Succeed())
+					DeferCleanup(resp.Body.Close)
+
+					Expect(resp).Should(HaveHTTPStatus(http.StatusBadRequest))
+				},
+				Entry("over POST", http.MethodPost),
+				Entry("over GET", http.MethodGet),
+			)
 		})
 	})
 
@@ -1188,6 +1414,18 @@ var _ = Describe("Running DNS server", func() {
 			Expect(err).Should(Succeed())
 			Expect(resp.Res.Rcode).Should(Equal(dns.RcodeFormatError))
 		})
+	})
+
+	It("rejects multiple questions before calling the resolver chain", func() {
+		chain := resolver.NewMockChainedResolver(GinkgoT()) // No calls expected.
+		s := &Server{cfg: sut.cfg, queryResolver: chain}
+		msg := util.NewMsgWithQuestion("example.invalid.", A)
+		msg.Question = append(msg.Question, msg.Question[0])
+		ctx, req := newRequest(ctx, net.IPv4(127, 0, 0, 1), "", model.RequestProtocolTCP, msg)
+
+		resp, err := s.resolve(ctx, req)
+		Expect(err).Should(Succeed())
+		Expect(resp.Res.Rcode).Should(Equal(dns.RcodeFormatError))
 	})
 
 	Describe("client response normalization", func() {

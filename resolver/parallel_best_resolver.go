@@ -177,7 +177,15 @@ func (r *ParallelBestResolver) Resolve(ctx context.Context, request *model.Reque
 			logger.WithField("resolver", resolver.resolver).Debug("delegating to resolver")
 		}
 
-		go resolver.resolveToChan(ctx, request, ch)
+		upstreamRequest := request
+		if len(resolvers) > 1 {
+			// Packing mutates EDNS records, and a losing upstream may outlive Resolve.
+			clone := *request
+			clone.Req = request.Req.Copy()
+			upstreamRequest = &clone
+		}
+
+		go resolver.resolveToChan(ctx, upstreamRequest, ch)
 	}
 
 	response, collectedErrors := evaluateResponses(logger, ch, resolvers)

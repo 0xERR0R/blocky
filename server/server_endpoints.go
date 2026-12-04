@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"html/template"
 	"io"
@@ -61,7 +63,9 @@ func (s *Server) createOpenAPIInterfaceImpl() (impl api.StrictServerInterface, e
 		statsProvider = nil
 	}
 
-	return api.NewOpenAPIInterfaceImpl(bControl, s, refresher, cacheControl, statsProvider), nil
+	return api.NewOpenAPIInterfaceImpl(
+		bControl, s, refresher, cacheControl, statsProvider, s.cfg.ParsedTrustedProxies()...,
+	), nil
 }
 
 func (s *Server) registerDoHEndpoints(router *chi.Mux, cfg *config.Config) {
@@ -130,15 +134,52 @@ func (s *Server) dohPostRequestHandler(rw http.ResponseWriter, req *http.Request
 }
 
 func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpReq *http.Request) {
-	msg := new(dns.Msg)
-	if err := msg.Unpack(rawMsg); err != nil {
+	badRequest := func(err error) {
 		logger().Error("can't deserialize message: ", err)
 		http.Error(rw, err.Error(), http.StatusBadRequest)
+	}
+
+	// The DNS listeners refuse a message by its header before they unpack the rest, and so does
+	// DoH: a query with more than one question, for example, is a format error (RFC 9619 §4).
+	var header dns.Header
+	if err := binary.Read(bytes.NewReader(rawMsg), binary.BigEndian, &header); err != nil {
+		badRequest(err)
 
 		return
 	}
 
-	ctx, dnsReq := newRequestFromHTTP(httpReq.Context(), httpReq, msg)
+	// Unpack sets the header of msg before the rest, so a refusal has it when the rest fails.
+	msg := new(dns.Msg)
+	unpackErr := msg.Unpack(rawMsg)
+
+	switch action := dns.DefaultMsgAcceptFunc(header); action {
+	case dns.MsgAccept:
+		if unpackErr != nil {
+			badRequest(unpackErr)
+
+			return
+		}
+	case dns.MsgIgnore:
+		// the DNS listeners send no reply
+		http.Error(rw, "message is not a query", http.StatusBadRequest)
+
+		return
+	case dns.MsgReject, dns.MsgRejectNotImplemented:
+		// the reply of the DNS listeners: the header of the request with the RCODE, no sections
+		m := &dns.Msg{MsgHdr: msg.MsgHdr}
+		m.SetRcodeFormatError(msg)
+		m.Zero = false
+
+		if action == dns.MsgRejectNotImplemented {
+			m.Opcode, m.Rcode = msg.Opcode, dns.RcodeNotImplemented
+		}
+
+		util.LogOnError(httpReq.Context(), "can't write message: ", httpMsgWriter{rw}.WriteMsg(m))
+
+		return
+	}
+
+	ctx, dnsReq := newRequestFromHTTP(httpReq.Context(), httpReq, msg, s.cfg.ParsedTrustedProxies()...)
 
 	s.handleReq(ctx, dnsReq, httpMsgWriter{rw})
 }

@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -226,6 +227,66 @@ var _ = Describe("StrictResolver", Label("strictResolver"), func() {
 					request := newRequest("example.com.", A)
 					_, err = sut.Resolve(ctx, request)
 					Expect(err).Should(HaveOccurred())
+				})
+			})
+		})
+		When("an upstream answers SERVFAIL", func() {
+			// servFail answers SERVFAIL with an extended DNS error, so a test can tell the
+			// upstream's message from one blocky made itself.
+			servFail := func() config.Upstream {
+				return NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+					response := new(dns.Msg)
+					response.SetRcode(request, dns.RcodeServerFailure)
+					util.SetEdns0Option(response, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeDNSBogus})
+
+					return response
+				}).Start()
+			}
+
+			// Expect the error to hold the SERVFAIL of servFail, as the server needs it to
+			// answer the client with that message.
+			expectUpstreamServFail := func(err error) {
+				upstreamErr, ok := errors.AsType[*UpstreamServerError](err)
+				Expect(ok).Should(BeTrue(), "error: %v", err)
+				Expect(upstreamErr.Msg.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(util.GetEdns0Option[*dns.EDNS0_EDE](upstreamErr.Msg)).Should(
+					HaveField("InfoCode", dns.ExtendedErrorCodeDNSBogus))
+			}
+
+			When("it is the only upstream", func() {
+				BeforeEach(func() {
+					upstreams = []config.Upstream{servFail()}
+				})
+				It("returns an error that holds its SERVFAIL", func() {
+					_, err := sut.Resolve(ctx, newRequest("example.com.", A))
+					expectUpstreamServFail(err)
+				})
+			})
+			When("the next upstream times out", func() {
+				BeforeEach(func() {
+					slow := NewMockUDPUpstreamServer().
+						WithAnswerRR("example.com 123 IN A 123.124.122.2").
+						WithDelay(2 * timeout)
+
+					upstreams = []config.Upstream{servFail(), slow.Start()}
+				})
+				It("returns an error that holds the SERVFAIL of the first", func() {
+					_, err := sut.Resolve(ctx, newRequest("example.com.", A))
+					expectUpstreamServFail(err)
+				})
+			})
+			When("the next upstream answers", func() {
+				BeforeEach(func() {
+					next := NewMockUDPUpstreamServer().WithAnswerRR("example.com 123 IN A 123.124.122.2")
+
+					upstreams = []config.Upstream{servFail(), next.Start()}
+				})
+				It("uses the answer of the next upstream", func() {
+					Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+						Should(SatisfyAll(
+							BeDNSRecord("example.com.", A, "123.124.122.2"),
+							HaveReturnCode(dns.RcodeSuccess),
+						))
 				})
 			})
 		})
