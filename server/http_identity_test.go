@@ -12,7 +12,7 @@ import (
 )
 
 func TestDirectHTTPQueryUsesPeerIdentity(t *testing.T) {
-	r := httptest.NewRequest("GET", "/dns-query", nil)
+	r := httptest.NewRequestWithContext(t.Context(), "GET", "/dns-query", nil)
 	r.RemoteAddr = "192.0.2.10:443"
 	r.Header.Set("Forwarded", "for=192.0.2.11")
 	_, query := newRequestFromHTTP(t.Context(), r, new(dns.Msg).SetQuestion("example.", dns.TypeA))
@@ -29,7 +29,7 @@ upstreams: {groups: {default: [127.0.0.1]}}
 customDNS: {mapping: {example.test: 192.0.2.100}}
 ports: {dns: 0}
 `
-	if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(fixture), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.LoadConfig(path, true)
@@ -45,7 +45,7 @@ ports: {dns: 0}
 		t.Fatal(err)
 	}
 	for _, client := range []string{"192.0.2.21", "192.0.2.22"} {
-		req := httptest.NewRequest("POST", "/dns-query", bytes.NewReader(msg))
+		req := httptest.NewRequestWithContext(t.Context(), "POST", "/dns-query", bytes.NewReader(msg))
 		req.RemoteAddr = "192.0.2.10:443"
 		req.Header.Set(contentTypeHeader, dnsContentType)
 		req.Header.Set("X-Forwarded-For", client)

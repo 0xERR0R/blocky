@@ -67,12 +67,14 @@ var _ = Describe("HTTP Util", func() {
 
 	Describe("HTTPClientIP", func() {
 		throughProxies := func(r *http.Request) net.IP {
-			var trusted []*net.IPNet
-			for _, cidr := range []string{"192.168.1.1/32", "70.41.3.18/32", "150.172.238.178/32", "198.51.100.17/32", "2001:db8::1/128"} {
+			cidrs := []string{"192.168.1.1/32", "70.41.3.18/32", "150.172.238.178/32", "198.51.100.17/32", "2001:db8::1/128"}
+			trusted := make([]*net.IPNet, 0, len(cidrs))
+			for _, cidr := range cidrs {
 				_, network, err := net.ParseCIDR(cidr)
 				Expect(err).NotTo(HaveOccurred())
 				trusted = append(trusted, network)
 			}
+
 			return HTTPClientIP(r, trusted...)
 		}
 		It("extracts the IP from RemoteAddr", func() {
