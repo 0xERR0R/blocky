@@ -2064,7 +2064,7 @@ DNS64 adds overhead to DNS resolution:
 
 - **Additional A query**: Every AAAA query that requires synthesis triggers an additional A query
 - **Caching is critical**: Enable caching to minimize upstream query load
-- **Cache hit rate**: With caching, a repeated query gets its AAAA and A responses from the cache; the synthesis itself is done for every query. The exception is a query with the CD bit set: the responses to it carry that bit (RFC 4035 §3.2.2), and the cache stores no NOERROR response that does
+- **Cache hit rate**: With caching, a repeated query gets its AAAA and A responses from the cache; the synthesis itself is done for every query. The exceptions are a query with the CD bit set, whose responses the cache does not store, and one with RD clear, which does not use the cache
 
 !!! warning "Enable Caching for DNS64"
     DNS64 without caching will **double** upstream query load (one AAAA + one A per query). Blocky will log a warning if DNS64 is enabled without caching.

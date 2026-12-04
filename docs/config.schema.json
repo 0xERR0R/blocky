@@ -1130,6 +1130,13 @@
       "type": "object",
       "description": "Listen addresses for DNS, HTTP, HTTPS, and TLS."
     },
+    "trustedProxies": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "description": "IPs or CIDRs of HTTP proxies trusted to report the original client address."
+    },
     "minTlsServeVersion": {
       "anyOf": [
         {
