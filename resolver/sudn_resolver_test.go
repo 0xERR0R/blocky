@@ -152,6 +152,12 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			entry(A, "something.home.", dns.RcodeNameError),
 			entry(A, "something.lan.", dns.RcodeNameError),
 			entry(A, "something.onion.", dns.RcodeNameError),
+			entry(A, "something.home.arpa.", dns.RcodeNameError),
+			entry(DS, "something.home.arpa.", dns.RcodeNameError),
+			entry(PTR, "_matter._tcp.default.service.arpa.", dns.RcodeNameError),
+			entry(SRV, "device._matter._tcp.default.service.arpa.", dns.RcodeNameError),
+			entry(AAAA, "host.default.service.arpa.", dns.RcodeNameError),
+			entry(DS, "default.service.arpa.", dns.RcodeNameError),
 
 			// DNS names are case-insensitive (RFC 4343): mixed-case queries
 			// (clients, dns0x20 randomization) must not skip special-use handling
@@ -193,17 +199,38 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 					))
 		})
 
-		It("should forward home.arpa. IN DS", func() {
-			Expect(sut.Resolve(ctx, newRequest("something.home.arpa.", DS))).
-				Should(
-					SatisfyAll(
-						// setup code doesn't care about the question
-						BeDNSRecord("example.com.", A, "123.145.123.145"),
-						HaveTTL(BeNumerically("==", 300)),
-						HaveResponseType(ResponseTypeRESOLVED),
-						HaveReturnCode(dns.RcodeSuccess),
-					))
-		})
+		DescribeTable("locally-served zone apex (NODATA)",
+			func(qType dns.Type, qName string) {
+				resp, err := sut.Resolve(ctx, newRequest(qName, qType))
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeSPECIAL),
+					HaveReason("Special-Use Domain Name"),
+					HaveReturnCode(dns.RcodeSuccess),
+					HaveNoAnswer(),
+				))
+			},
+			Entry("A for home.arpa.", A, "home.arpa."),
+			Entry("NS for service.arpa.", dns.Type(dns.TypeNS), "service.arpa."),
+			Entry("SOA for service.arpa.", dns.Type(dns.TypeSOA), "service.arpa."),
+		)
+
+		DescribeTable("should forward DS queries for the apex of locally-served zones",
+			func(qName string) {
+				Expect(sut.Resolve(ctx, newRequest(qName, DS))).
+					Should(
+						SatisfyAll(
+							// setup code doesn't care about the question
+							BeDNSRecord("example.com.", A, "123.145.123.145"),
+							HaveTTL(BeNumerically("==", 300)),
+							HaveResponseType(ResponseTypeRESOLVED),
+							HaveReturnCode(dns.RcodeSuccess),
+						))
+			},
+			Entry("home.arpa.", "home.arpa."),
+			Entry("service.arpa.", "service.arpa."),
+			Entry("service.arpa. mixed case", "SeRvIcE.ArPa."),
+		)
 
 		It("should forward non special use domains", func() {
 			resp, err := sut.Resolve(ctx, newRequest("something.not-special.", AAAA))

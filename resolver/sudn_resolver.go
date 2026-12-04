@@ -155,7 +155,15 @@ var (
 		// https://www.rfc-editor.org/rfc/rfc8375
 		//
 		// Section 4
-		"home.arpa.": sudnHomeArpa,
+		"home.arpa.": sudnLocallyServed("home.arpa."),
+
+		// RFC 9665 (DNS-SD Service Registration Protocol)
+		// https://www.rfc-editor.org/rfc/rfc9665
+		//
+		// Section 8.4: same resolver rules as `home.arpa.`. Thread border
+		// routers and Matter devices query names under `default.service.arpa.`,
+		// which only an on-site SRP registrar can answer.
+		"service.arpa.": sudnLocallyServed("service.arpa."),
 
 		// RFC 9462 (Discovery of Designated Resolvers)
 		// https://www.rfc-editor.org/rfc/rfc9462
@@ -246,11 +254,28 @@ func sudnRFC6762AppendixG(request *model.Request, cfg *config.SUDN) *model.Respo
 	return sudnNXDomain(request, cfg)
 }
 
-func sudnHomeArpa(request *model.Request, cfg *config.SUDN) *model.Response {
-	if request.Req.Question[0].Qtype == dns.TypeDS {
-		// DS queries must be forwarded
-		return nil
-	}
+// sudnLocallyServed answers zone, an entry of the IANA Locally-Served DNS Zones
+// registry, locally instead of forwarding it (RFC 6303 Section 3). It behaves
+// like an empty zone, minus the SOA and NS records an RFC 6303 zone would
+// carry: the apex has no data, and every name below it is NXDOMAIN.
+//
+// The one exception is DS at the apex. The zone has an insecure delegation in
+// the signed parent, so that query is forwarded to give validating clients the
+// parent's proof that no DS exists. A DS for a name below the apex belongs to
+// the local zone and is answered locally like any other type.
+func sudnLocallyServed(zone string) sudnHandler {
+	return func(request *model.Request, cfg *config.SUDN) *model.Response {
+		q := request.Req.Question[0]
+		isApex := strings.EqualFold(q.Name, zone)
 
-	return sudnNXDomain(request, cfg)
+		if !isApex {
+			return sudnNXDomain(request, cfg)
+		}
+
+		if q.Qtype == dns.TypeDS {
+			return nil
+		}
+
+		return sudnNoData(request, cfg)
+	}
 }

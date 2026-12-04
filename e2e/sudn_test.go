@@ -32,6 +32,10 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 			`A google.com/NOERROR("A 8.8.8.8 300")`,
 			`PTR 1.0.64.100.in-addr.arpa/NOERROR("PTR shared.example. 300")`,
 			`PTR 1.0.128.100.in-addr.arpa/NOERROR("PTR public.example. 300")`,
+			`PTR _matter._tcp.default.service.arpa/NOERROR("PTR device._matter._tcp.default.service.arpa. 300")`,
+			`AAAA host.default.service.arpa/NOERROR("AAAA fd00::1 300")`,
+			`DS service.arpa/NOERROR("DS 12345 8 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF 300")`,
+			`DS default.service.arpa/NOERROR("DS 54321 8 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF 300")`,
 		)
 		Expect(err).Should(Succeed())
 	})
@@ -94,6 +98,79 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 				msg := util.NewMsgWithQuestion("1.0.128.100.in-addr.arpa.", PTR)
 				Expect(doDNSRequest(ctx, blocky, msg)).
 					Should(BeDNSRecord("1.0.128.100.in-addr.arpa.", PTR, "public.example."))
+			})
+		})
+	})
+
+	Describe("RFC 9665 service.arpa", func() {
+		When("SUDN is enabled (default)", func() {
+			BeforeEach(func(ctx context.Context) {
+				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
+					upstreams:
+					  groups:
+					    default:
+					      - moka
+					`))
+				Expect(err).Should(Succeed())
+			})
+
+			It("should return NXDOMAIN for DNS-SD queries (not forward to upstream)", func(ctx context.Context) {
+				msg := util.NewMsgWithQuestion("_matter._tcp.default.service.arpa.", PTR)
+				resp, err := doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeNameError))
+				Expect(resp.Answer).Should(BeEmpty())
+
+				msg = util.NewMsgWithQuestion("host.default.service.arpa.", AAAA)
+				resp, err = doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeNameError))
+				Expect(resp.Answer).Should(BeEmpty())
+			})
+
+			It("should forward DS queries for the zone apex to upstream", func(ctx context.Context) {
+				msg := util.NewMsgWithQuestion("service.arpa.", DS)
+				resp, err := doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Answer).Should(ContainElement(
+					WithTransform(func(rr dns.RR) uint16 {
+						if ds, ok := rr.(*dns.DS); ok {
+							return ds.KeyTag
+						}
+
+						return 0
+					}, Equal(uint16(12345)))))
+			})
+
+			It("should answer DS queries below the zone apex locally", func(ctx context.Context) {
+				msg := util.NewMsgWithQuestion("default.service.arpa.", DS)
+				resp, err := doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeNameError))
+				Expect(resp.Answer).Should(BeEmpty())
+			})
+		})
+
+		When("the zone is mapped to a local server with conditional", func() {
+			BeforeEach(func(ctx context.Context) {
+				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
+					upstreams:
+					  groups:
+					    default:
+					      - moka
+					conditional:
+					  mapping:
+					    service.arpa: moka
+					`))
+				Expect(err).Should(Succeed())
+			})
+
+			It("should forward DNS-SD queries to the mapped server", func(ctx context.Context) {
+				msg := util.NewMsgWithQuestion("_matter._tcp.default.service.arpa.", PTR)
+				Expect(doDNSRequest(ctx, blocky, msg)).
+					Should(BeDNSRecord("_matter._tcp.default.service.arpa.", PTR,
+						"device._matter._tcp.default.service.arpa."))
 			})
 		})
 	})
