@@ -187,9 +187,10 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, cacheKey string)
 	}
 
 	// only refresh entries the normal put path would cache: upstream-derived,
-	// successful, not truncated and without the CD flag (mirrors putInCache).
+	// successful, not truncated, without the CD flag and not for another question
+	// (mirrors putInCache).
 	if !isCacheableResponseType(response.RType) ||
-		response.Res.Rcode != dns.RcodeSuccess || !isResponseCacheable(response.Res) {
+		response.Res.Rcode != dns.RcodeSuccess || !isResponseCacheable(req.Req, response.Res) {
 		return nil, 0
 	}
 
@@ -218,8 +219,13 @@ func (r *CachingResolver) LogConfig(logger *logrus.Entry) {
 
 // Resolve checks if the current query should use the cache and if the result is already in
 // the cache and returns it or delegates to the next resolver
-func (r *CachingResolver) Resolve(ctx context.Context, request *model.Request) (response *model.Response, err error) {
+func (r *CachingResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	ctx, logger := r.log(ctx)
+	if len(request.Req.Question) != 1 {
+		msg := new(dns.Msg).SetRcode(request.Req, dns.RcodeFormatError)
+
+		return &model.Response{Res: msg, RType: model.ResponseTypeCUSTOMDNS, Reason: "invalid question count"}, nil
+	}
 
 	if !r.IsEnabled() || !r.isRequestCacheable(request) {
 		logger.Debug("skip cache")
@@ -227,59 +233,55 @@ func (r *CachingResolver) Resolve(ctx context.Context, request *model.Request) (
 		return r.next.Resolve(ctx, request)
 	}
 
-	for _, question := range request.Req.Question {
-		domain := util.ExtractDomain(question)
-		cacheKey := util.GenerateCacheKey(dns.Type(question.Qtype), domain)
+	question := request.Req.Question[0]
+	domain := util.ExtractDomain(question)
+	cacheKey := util.GenerateCacheKey(dns.Type(question.Qtype), domain)
 
-		// only debug lines are logged with the domain, which is not free to obfuscate
-		logger := logger
-		if isDebugEnabled(logger) {
-			logger = logger.WithField(logFieldDomain, util.Obfuscate(domain))
-		}
-
-		var (
-			val *dns.Msg
-			ttl time.Duration
-		)
-
-		// A request that is asked again is not answered with the response that is held for it,
-		// which is the one that failed: that of the next resolver takes its place if it can be held
-		if !request.AskedAgain {
-			val, ttl = r.getFromCache(logger, domain, cacheKey)
-		}
-
-		if val != nil {
-			logger.Debug("domain is cached")
-
-			val.SetRcode(request.Req, val.Rcode)
-
-			// Adjust TTL
-			r.setTTLInCachedResponse(val, ttl)
-
-			if val.Rcode == dns.RcodeSuccess {
-				return &model.Response{Res: val, RType: model.ResponseTypeCACHED, Reason: cachedReason}, nil
-			}
-
-			return &model.Response{Res: val, RType: model.ResponseTypeCACHED, Reason: "CACHED NEGATIVE"}, nil
-		}
-
-		if isTraceEnabled(logger) {
-			logger.WithField("next_resolver", Name(r.next)).Trace("not in cache: go to next resolver")
-		}
-
-		response, err = r.next.Resolve(ctx, request)
-
-		if err == nil {
-			// The next resolver may return the same response to concurrent callers.
-			owned := *response
-			owned.Res = response.Res.Copy()
-			response = &owned
-			cacheTTL := r.prepareCacheTTLs(response.Res)
-			r.putInCache(ctx, cacheKey, response, cacheTTL)
-		} else {
-			return nil, err
-		}
+	// only debug lines are logged with the domain, which is not free to obfuscate
+	if isDebugEnabled(logger) {
+		logger = logger.WithField(logFieldDomain, util.Obfuscate(domain))
 	}
+
+	var (
+		val *dns.Msg
+		ttl time.Duration
+	)
+
+	// A request that is asked again is not answered with the response that is held for it,
+	// which is the one that failed: that of the next resolver takes its place if it can be held
+	if !request.AskedAgain {
+		val, ttl = r.getFromCache(logger, domain, cacheKey)
+	}
+
+	if val != nil {
+		logger.Debug("domain is cached")
+
+		val.SetRcode(request.Req, val.Rcode)
+
+		// Adjust TTL
+		r.setTTLInCachedResponse(val, ttl)
+
+		if val.Rcode == dns.RcodeSuccess {
+			return &model.Response{Res: val, RType: model.ResponseTypeCACHED, Reason: cachedReason}, nil
+		}
+
+		return &model.Response{Res: val, RType: model.ResponseTypeCACHED, Reason: "CACHED NEGATIVE"}, nil
+	}
+
+	if isTraceEnabled(logger) {
+		logger.WithField("next_resolver", Name(r.next)).Trace("not in cache: go to next resolver")
+	}
+
+	response, err := r.next.Resolve(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	// The next resolver may return the same response to concurrent callers.
+	owned := *response
+	owned.Res = response.Res.Copy()
+	response = &owned
+	cacheTTL := r.prepareCacheTTLs(response.Res)
+	r.putInCache(ctx, cacheKey, request, response, cacheTTL)
 
 	return response, nil
 }
@@ -328,6 +330,13 @@ func (r *CachingResolver) setTTLInCachedResponse(resp *dns.Msg, ttl time.Duratio
 
 // isRequestCacheable returns true if the request should be cached
 func (r *CachingResolver) isRequestCacheable(request *model.Request) bool {
+	// An entry is keyed by name and type only, so it holds the response to a recursive query (RD)
+	// in class IN: a request with another opcode or class, or without RD, is passed on.
+	otherClass := func(q dns.Question) bool { return q.Qclass != dns.ClassINET }
+	if request.Req.Opcode != dns.OpcodeQuery || !request.Req.RecursionDesired ||
+		slices.ContainsFunc(request.Req.Question, otherClass) {
+		return false
+	}
 	// don't cache response if name ends with any exclution
 	if questionsMatchAnyExcludedElement(request.Req.Question, r.compiledExclusions) {
 		return false
@@ -364,10 +373,12 @@ func matchAnyElementOfArray(givingText string, arr []*regexp.Regexp) bool {
 	return false
 }
 
-// isResponseCacheable returns true if the response is not truncated and its CD flag isn't set.
-func isResponseCacheable(msg *dns.Msg) bool {
-	// we don't cache truncated responses and responses with CD flag
-	return !msg.Truncated && !msg.CheckingDisabled
+// isResponseCacheable returns true if the response is not truncated, its CD flag isn't set and
+// its question section is that of the request or empty (see responseMatchesRequest).
+func isResponseCacheable(request, msg *dns.Msg) bool {
+	// we don't cache truncated responses and responses with CD flag,
+	// nor a response whose question section names another question
+	return !msg.Truncated && !msg.CheckingDisabled && responseMatchesRequest(request, msg)
 }
 
 // packForCache copies the message, strips EDNS0 OPT records (which must never be
@@ -394,9 +405,12 @@ func isCacheableResponseType(rType model.ResponseType) bool {
 }
 
 func (r *CachingResolver) putInCache(
-	ctx context.Context, cacheKey string, response *model.Response, ttl time.Duration,
+	ctx context.Context, cacheKey string, request *model.Request, response *model.Response, ttl time.Duration,
 ) {
-	if !isCacheableResponseType(response.RType) || (ttl <= 0 && hasCacheSignatures(response.Res)) {
+	// The response to a request with CD may hold data that failed validation (RFC 4035 §3.2.2),
+	// whether or not the upstream copied the flag into it.
+	if !isCacheableResponseType(response.RType) || request.Req.CheckingDisabled ||
+		!isResponseCacheable(request.Req, response.Res) || (ttl <= 0 && hasCacheSignatures(response.Res)) {
 		return
 	}
 
@@ -405,10 +419,11 @@ func (r *CachingResolver) putInCache(
 		return
 	}
 
-	if response.Res.Rcode == dns.RcodeSuccess && isResponseCacheable(response.Res) {
+	switch response.Res.Rcode {
+	case dns.RcodeSuccess:
 		// put value into cache
 		r.resultCache.Put(cacheKey, &packed, ttl)
-	} else if response.Res.Rcode == dns.RcodeNameError {
+	case dns.RcodeNameError:
 		if r.cfg.CacheTimeNegative.IsAboveZero() {
 			// put negative cache if result code is NXDOMAIN
 			r.resultCache.Put(cacheKey, &packed, ttl)

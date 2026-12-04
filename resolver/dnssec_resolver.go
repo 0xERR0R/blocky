@@ -515,8 +515,8 @@ func skipValidationReason(request *model.Request, response *model.Response) stri
 	// is, so it gets the data even if Blocky's validation would reject it (RFC 4035 §3.2.2,
 	// RFC 6840 §5.9) - otherwise a validating stub couldn't even fetch the records it needs to
 	// validate. The CD bit is forwarded upstream with the request. Clients without CD still
-	// never get such data: the cache below doesn't store positive answers with CD set, and
-	// whatever it does serve them (e.g. a negative answer) is re-validated as CACHED.
+	// never get such data: the cache below doesn't store responses to requests with CD, and
+	// whatever it does serve them is re-validated as CACHED.
 	if request.Req.CheckingDisabled {
 		return "query with CD bit set"
 	}
