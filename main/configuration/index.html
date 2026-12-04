@@ -5592,6 +5592,13 @@ Warning! You should only disable this if your upstream <abbr title="Domain Name 
 for any name in <code>resolver.arpa.</code> (e.g. <code>_dns.resolver.arpa.</code>) are answered locally with NODATA and never
 forwarded upstream. Without this, stub resolvers (notably recent iOS/Android) can pick up a DDR answer from the
 upstream and silently upgrade to that upstream, bypassing blocky.</p>
+<p>The locally-served zones <code>home.arpa.</code> (<a href="https://www.rfc-editor.org/rfc/rfc8375">RFC 8375</a>) and <code>service.arpa.</code>
+(<a href="https://www.rfc-editor.org/rfc/rfc9665">RFC 9665</a>, used by Thread and Matter devices) are answered locally as
+empty zones: NODATA at the zone apex, <abbr title="Non-Existence Domain">NXDOMAIN</abbr> for every name below it. Only DS queries for the zone apex are
+forwarded, so <abbr title="Domain Name System Security Extensions">DNSSEC</abbr>-validating clients receive the parent zone's proof that the zones are unsigned. If a local
+server answers these zones, for example a router or a Thread border router acting as SRP registrar for
+<code>default.service.arpa.</code>, map the zone to it with <a href="#conditional-dns-resolution"><code>conditional</code></a>. Conditional mappings
+take precedence over this handling, so the rest of the special-use domain protection stays enabled.</p>
 <p>Configuration parameters:</p>
 <table>
 <thead>
