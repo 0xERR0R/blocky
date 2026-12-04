@@ -63,7 +63,9 @@ func (s *Server) createOpenAPIInterfaceImpl() (impl api.StrictServerInterface, e
 		statsProvider = nil
 	}
 
-	return api.NewOpenAPIInterfaceImpl(bControl, s, refresher, cacheControl, statsProvider, s.cfg.ParsedTrustedProxies()...), nil
+	return api.NewOpenAPIInterfaceImpl(
+		bControl, s, refresher, cacheControl, statsProvider, s.cfg.ParsedTrustedProxies()...,
+	), nil
 }
 
 func (s *Server) registerDoHEndpoints(router *chi.Mux, cfg *config.Config) {

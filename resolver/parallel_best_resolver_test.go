@@ -220,6 +220,17 @@ var _ = Describe("ParallelBestResolver", Label("parallelBestResolver"), func() {
 
 					upstreams = []config.Upstream{fastTestUpstream.Start(), slowTestUpstream.Start()}
 				})
+				It("keeps upstream packing from mutating the caller's EDNS record", func() {
+					request := newRequest("example.com.", A)
+					request.Req.SetEdns0(1232, true)
+					opt := request.Req.IsEdns0()
+					// Pack rewrites the extended RCODE from the message header.
+					opt.SetExtendedRcode(dns.RcodeBadVers)
+
+					_, err := sut.Resolve(ctx, request)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(opt.ExtendedRcode()).To(Equal(dns.RcodeBadVers))
+				})
 				It("Should use result from fastest one", func() {
 					request := newRequest("example.com.", A)
 					Expect(sut.Resolve(ctx, request)).
