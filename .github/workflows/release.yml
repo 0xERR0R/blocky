@@ -12,14 +12,19 @@ jobs:
   build:
     runs-on: ubuntu-latest
     if: github.repository_owner == '0xERR0R'
+    permissions:
+      # GoReleaser creates the draft release and uploads the archives.
+      # The images are pushed with CR_PAT and DOCKER_TOKEN.
+      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
         id: go
@@ -32,14 +37,14 @@ jobs:
 
       - name: Docker meta
         id: docker_meta
-        uses: crazy-max/ghaction-docker-meta@v6
+        uses: docker/metadata-action@v6.2.0
         with:
           images: spx01/blocky,ghcr.io/0xerr0r/blocky
 
       # No QEMU needed: the image is built by cross-compiling on the native
       # build platform (see Dockerfile), nothing runs in the target arch.
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@v4.4.1
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v4.8.0
@@ -71,7 +76,7 @@ jobs:
           echo "DOC_PATH: ${DOC_PATH}"
 
       - name: Build and push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm/v6,linux/arm/v7,linux/arm64
@@ -85,7 +90,7 @@ jobs:
 
 
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v7
+        uses: goreleaser/goreleaser-action@v7.3.0
         with:
           version: latest
           args: release --clean
