@@ -6274,7 +6274,7 @@ The DNS64 prefix must match your NAT64 gateway's configuration.</p>
 <ul>
 <li><strong>Additional A query</strong>: Every AAAA query that requires synthesis triggers an additional A query</li>
 <li><strong>Caching is critical</strong>: Enable caching to minimize upstream query load</li>
-<li><strong>Cache hit rate</strong>: With caching, a repeated query gets its AAAA and A responses from the cache; the synthesis itself is done for every query. The exception is a query with the CD bit set: the responses to it carry that bit (RFC 4035 §3.2.2), and the cache stores no NOERROR response that does</li>
+<li><strong>Cache hit rate</strong>: With caching, a repeated query gets its AAAA and A responses from the cache; the synthesis itself is done for every query. The exceptions are a query with the CD bit set, whose responses the cache does not store, and one with RD clear, which does not use the cache</li>
 </ul>
 <div class="admonition warning">
 <p class="admonition-title">Enable Caching for DNS64</p>
