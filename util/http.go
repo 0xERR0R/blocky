@@ -83,6 +83,7 @@ func forwardedHop(element string) net.IP {
 			return nil
 		}
 	}
+
 	return ip
 }
 
@@ -103,6 +104,7 @@ func forwardingChain(values []string, forwarded bool) []net.IP {
 			chain = append(chain, ip)
 		}
 	}
+
 	return chain
 }
 
@@ -136,5 +138,6 @@ func HTTPClientIP(r *http.Request, trusted ...*net.IPNet) net.IP {
 			break
 		}
 	}
+
 	return ip
 }
