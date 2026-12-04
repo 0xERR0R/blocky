@@ -63,7 +63,7 @@ func (s *Server) createOpenAPIInterfaceImpl() (impl api.StrictServerInterface, e
 		statsProvider = nil
 	}
 
-	return api.NewOpenAPIInterfaceImpl(bControl, s, refresher, cacheControl, statsProvider), nil
+	return api.NewOpenAPIInterfaceImpl(bControl, s, refresher, cacheControl, statsProvider, s.cfg.ParsedTrustedProxies()...), nil
 }
 
 func (s *Server) registerDoHEndpoints(router *chi.Mux, cfg *config.Config) {
@@ -177,7 +177,7 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 		return
 	}
 
-	ctx, dnsReq := newRequestFromHTTP(httpReq.Context(), httpReq, msg)
+	ctx, dnsReq := newRequestFromHTTP(httpReq.Context(), httpReq, msg, s.cfg.ParsedTrustedProxies()...)
 
 	s.handleReq(ctx, dnsReq, httpMsgWriter{rw})
 }

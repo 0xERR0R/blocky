@@ -937,9 +937,9 @@ func newRequestFromDNS(ctx context.Context, rw dns.ResponseWriter, msg *dns.Msg)
 	return newRequest(ctx, clientIP, clientID, protocol, msg)
 }
 
-func newRequestFromHTTP(ctx context.Context, req *http.Request, msg *dns.Msg) (context.Context, *model.Request) {
+func newRequestFromHTTP(ctx context.Context, req *http.Request, msg *dns.Msg, trusted ...*net.IPNet) (context.Context, *model.Request) {
 	protocol := model.RequestProtocolTCP
-	clientIP := util.HTTPClientIP(req)
+	clientIP := util.HTTPClientIP(req, trusted...)
 
 	clientID := strings.ToValidUTF8(chi.URLParam(req, "clientID"), "")
 	if clientID == "" {
