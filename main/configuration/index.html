@@ -617,6 +617,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#per-client-mapping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-client mapping
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#domain-rewriting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1933,6 +1944,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#per-client-mapping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-client mapping
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#domain-rewriting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2912,6 +2934,11 @@ editor autocomplete and validation (see <a href="#editor-support-and-validation"
 <span class="w">    </span><span class="nt">example.com</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">printer.lan</span>
 <span class="w">  </span><span class="nt">mapping</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">printer.lan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.3,2001:0db8:85a3:08d3:1319:8a2e:0370:7344</span>
+<span class="w">  </span><span class="c1"># optional: mappings for particular clients, keyed by client name (wildcards allowed), IP or CIDR (several separated by commas).</span>
+<span class="w">  </span><span class="c1"># Only the client's most specific entry applies (name, then IP, then name with wildcards, then longest CIDR); for each name it is checked before mapping, and the most specific name wins</span>
+<span class="w">  </span><span class="nt">clientMapping</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">192.168.178.0/24</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">www.example.com</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.10</span>
 
 <span class="c1"># optional: definition, which DNS resolver(s) should be used for queries to the domain (with all sub-domains). Multiple resolvers must be separated by a comma</span>
 <span class="c1"># Example: Query client.fritz.box will ask DNS server 192.168.178.1. This is necessary for local network, to resolve clients by host name</span>
@@ -4312,6 +4339,13 @@ Please be aware that by enabling this your resolution will break unless every qu
 <td>Simple domain to IP mappings</td>
 </tr>
 <tr>
+<td>clientMapping</td>
+<td>client: mapping (client identifier: hostname: address list)</td>
+<td>no</td>
+<td></td>
+<td>Simple domain to IP mappings for particular clients, see <a href="#per-client-mapping">Per-client mapping</a></td>
+</tr>
+<tr>
 <td>zone</td>
 <td>string containing a <abbr title="Domain Name System">DNS</abbr> Zone</td>
 <td>no</td>
@@ -4343,6 +4377,73 @@ Please be aware that by enabling this your resolution will break unless every qu
 - <code>otherdevice.lan</code> to both IPv4 address <code>192.168.178.15</code> and IPv6 address <code>2001:0db8:85a3:08d3:1319:8a2e:0370:7344</code></p>
 <h3 id="subdomain-resolution">Subdomain Resolution</h3>
 <p>Custom <abbr title="Domain Name System">DNS</abbr> automatically resolves subdomains of defined domains. For example, with the above configuration, queries for <code>my.printer.lan</code> or <code>any.subdomain.of.printer.lan</code> will also resolve to <code>192.168.178.3</code>.</p>
+<h3 id="per-client-mapping">Per-client mapping</h3>
+<p>With <code>clientMapping</code>, a name can resolve differently depending on which client asks (split-horizon <abbr title="Domain Name System">DNS</abbr>). Each entry
+is keyed by the clients it applies to and holds a mapping in the same format as <code>mapping</code>:</p>
+<div class="admonition example">
+<p class="admonition-title">Example</p>
+<div class="highlight"><pre><span></span><code><span class="nt">customDNS</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">mapping</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">printer.lan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.3</span>
+<span class="w">  </span><span class="nt">clientMapping</span><span class="p">:</span>
+<span class="w">    </span><span class="c1"># clients on the LAN get the internal address</span>
+<span class="w">    </span><span class="nt">192.168.68.0/22</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">www.domain.io</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.1.75</span>
+<span class="w">    </span><span class="c1"># clients on the overlay network get another one</span>
+<span class="w">    </span><span class="nt">192.168.128.0/22</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">www.domain.io</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">100.64.0.5</span>
+<span class="w">    </span><span class="c1"># this one device on the LAN gets the public answer, from upstream</span>
+<span class="w">    </span><span class="nt">192.168.68.10</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+</code></pre></div>
+<p>Every client resolves <code>printer.lan</code> to <code>192.168.178.3</code>. <code>www.domain.io</code> resolves to <code>192.168.1.75</code> for LAN clients,
+to <code>100.64.0.5</code> for overlay clients, and through the upstream resolvers for everyone else, <code>192.168.68.10</code> included.</p>
+</div>
+<p>A client is identified like in <a href="#client-groups">blocking client groups</a>: by client name (see
+<a href="#client-name-lookup">Client name lookup</a>), with <code>*</code>, <code>?</code> and <code>[...]</code> wildcards allowed, by IP address or by subnet in
+<abbr title="Classless Inter-Domain Routing">CIDR</abbr> notation. Several identifiers can share one entry, separated by commas (<code>laptop,phone*,192.168.178.20</code>).
+A fully qualified domain name is compared to the client names only; unlike in client groups, it is not resolved to
+addresses. Each client may appear in only one entry.</p>
+<p><strong>Exactly one entry applies to a client</strong>, the most specific one that matches it:</p>
+<ol>
+<li>a client name (a name without wildcards before one with wildcards, see 3.)</li>
+<li>the client's IP address</li>
+<li>a client name with wildcards</li>
+<li>the subnet with the longest prefix</li>
+</ol>
+<p>Entries that are not chosen do not apply at all, so an entry for one address can carve a device out of its subnet's
+entry, even with an empty mapping as above.</p>
+<p>The usual <a href="#subdomain-resolution">subdomain resolution</a> tries the queried name first and then each parent. For a
+client with an entry, every one of those names is looked up in the client's entry first and then in <code>mapping</code> and
+<code>zone</code>; the most specific name found anywhere answers. So the most specific name wins, and on the same name the
+client's entry wins:</p>
+<div class="admonition example">
+<p class="admonition-title">Example</p>
+<div class="highlight"><pre><span></span><code><span class="nt">customDNS</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">mapping</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">ha.home.lan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.10</span>
+<span class="w">    </span><span class="nt">corp.lan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.30</span>
+<span class="w">    </span><span class="nt">printer.lan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.3</span>
+<span class="w">  </span><span class="nt">clientMapping</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">192.168.68.0/22</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">home.lan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.68.22</span>
+<span class="w">      </span><span class="nt">vpn.corp.lan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.68.30</span>
+<span class="w">      </span><span class="nt">printer.lan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.68.3</span>
+</code></pre></div>
+<p>For a client in <code>192.168.68.0/22</code>: <code>ha.home.lan</code> resolves to <code>192.168.178.10</code> (the more specific global name),
+<code>nas.home.lan</code> to <code>192.168.68.22</code>, <code>vpn.corp.lan</code> to <code>192.168.68.30</code>, <code>mail.corp.lan</code> to <code>192.168.178.30</code>
+and <code>printer.lan</code> to <code>192.168.68.3</code>.</p>
+</div>
+<p>A name in the client's entry replaces the records of the same name in <code>mapping</code> and <code>zone</code> entirely, whatever their
+types. With <code>filterUnmappedTypes: true</code>, a query for a type the client's entry does not define for that name (an
+<code>AAAA</code> query for a name mapped to an IPv4 address only, say) gets an empty answer, even if <code>mapping</code> defines that
+type for the same name; with <code>false</code>, it is forwarded upstream.</p>
+<p><code>customTTL</code>, <code>rewrite</code> and <a href="#cname-resolution"><abbr title="Canonical Name">CNAME</abbr> resolution</a> apply to client entries as they do to <code>mapping</code>;
+a <abbr title="Canonical Name">CNAME</abbr>'s target is resolved as the same client sees it. The <code>zone</code> applies to every client.
+<a href="#reverse-dns">Reverse lookups</a> answer with the names the asking client resolves locally: the addresses of its entry,
+and those of <code>mapping</code> and <code>zone</code> except for names its entry also holds. Resolving client names from custom <abbr title="Domain Name System">DNS</abbr>
+(<a href="#client-name-lookup">Client name lookup</a>) uses <code>mapping</code> and <code>zone</code> only.</p>
+<p>Answers from custom <abbr title="Domain Name System">DNS</abbr>, per-client ones included, never pass through the <a href="#caching">cache</a>, so one client's answer is
+never served to another.</p>
 <h3 id="domain-rewriting">Domain Rewriting</h3>
 <p>With the optional <code>rewrite</code> parameter, you can replace part of a domain query with another string before resolution is performed:</p>
 <div class="admonition example">
