@@ -195,7 +195,7 @@ func (r *DNSSECResolver) answer(
 	// Validate DNSSEC if the validator is available
 	if validates {
 		if reason := skipValidationReason(request, response); reason != "" {
-			response.Res.AuthenticatedData = false
+			passUnvalidated(request, response)
 			logger.Debugf("skipping DNSSEC validation for %s: %s", reason, request.Req.Question[0].Name)
 
 			return response, nil
@@ -317,8 +317,9 @@ func (r *DNSSECResolver) failed(
 	if !request.AskedAgain && !verdict.RanOut && !verdict.NoReply {
 		logger.Debugf("DNSSEC validation failed for %s - asking again: %s", name, verdict.Text)
 
+		// An upstream's SERVFAIL is no second reply either: the failure of the first one stands
 		again, err := r.askAgain(ctx, logger, request, q)
-		if err == nil {
+		if err == nil && (!isServFail(again) || again.RType == model.ResponseTypeBOGUS) {
 			return again, nil
 		}
 
@@ -488,11 +489,29 @@ func markAuthentic(msg *dns.Msg, lifetimes dnssec.Lifetimes) {
 	})
 }
 
+// passUnvalidated makes response what the client gets for request without validation: AD is
+// cleared, since nothing was authenticated, and a SERVFAIL goes on as the failure it is, built
+// for the query (see servFailFor), also for a client with CD.
+func passUnvalidated(request *model.Request, response *model.Response) {
+	response.Res.AuthenticatedData = false
+
+	if isServFail(response) {
+		response.Res = servFailFor(request.Req, response.Res)
+	}
+}
+
 // skipValidationReason returns why a response is passed on without validation (with AD cleared,
 // since it wasn't authenticated), or "" if it must be validated.
 func skipValidationReason(request *model.Request, response *model.Response) string {
 	if response == nil || response.Res == nil {
 		return ""
+	}
+
+	// A SERVFAIL says that the one that was asked has no answer: there is nothing to validate,
+	// and it is no validation failure to keep. Unbound validates no such reply either
+	// (needs_validation).
+	if response.Res.Rcode == dns.RcodeServerFailure {
+		return "SERVFAIL, which is no answer"
 	}
 
 	// Only public-upstream answers carry a chain of trust in the public DNS hierarchy and

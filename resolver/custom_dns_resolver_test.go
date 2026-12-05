@@ -463,6 +463,35 @@ var _ = Describe("CustomDNSResolver", func() {
 						HaveReturnCode(dns.RcodeSuccess),
 					))
 			})
+			It("should end in SERVFAIL when the target of the CNAME does", func() {
+				ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}
+
+				m = &mockResolver{}
+				m.On("Resolve", mock.Anything)
+				m.ResolveFn = func(_ context.Context, req *Request) (*Response, error) {
+					res := new(dns.Msg).SetRcode(req.Req, dns.RcodeServerFailure)
+					res.SetEdns0(dns.DefaultMsgSize, false)
+					res.IsEdns0().Option = []dns.EDNS0{ede}
+
+					return &Response{Res: res, RType: ResponseTypeRESOLVED, Reason: "RESOLVED"}, nil
+				}
+				sut.Next(m)
+
+				request := newRequest("cname.example.", A)
+
+				resp, err := sut.Resolve(ctx, request)
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(
+					SatisfyAll(
+						HaveNoAnswer(),
+						HaveResponseType(ResponseTypeCUSTOMDNS),
+						HaveReason("CUSTOM DNS"),
+						HaveReturnCode(dns.RcodeServerFailure),
+					))
+				Expect(resp.Res.Id).Should(Equal(request.Req.Id))
+				Expect(resp.Res.Question).Should(Equal(request.Req.Question))
+				Expect(resp.Res.IsEdns0().Option).Should(ConsistOf(ede))
+			})
 		})
 		When("Querying other record types", func() {
 			It("Returns an SRV response", func() {
@@ -888,6 +917,36 @@ var _ = Describe("CustomDNSResolver", func() {
 					Should(HaveResponseType(ResponseTypeRESOLVED))
 
 				Expect(*seen).Should(Equal("www.loop.test."))
+			})
+		})
+
+		When("the target of a mapped CNAME ends in SERVFAIL and fallbackUpstream is set", func() {
+			BeforeEach(func() {
+				cfg.FallbackUpstream = true
+				cfg.Rewrite["alias.test"] = "cname.example"
+			})
+
+			It("should ask the next resolver with the original name", func() {
+				var asked []string
+
+				m = &mockResolver{}
+				m.On("Resolve", mock.Anything)
+				m.ResolveFn = func(_ context.Context, req *Request) (*Response, error) {
+					asked = append(asked, req.Req.Question[0].Name)
+
+					res := new(dns.Msg).SetReply(req.Req)
+					if req.Req.Question[0].Name == "example.com." {
+						res.Rcode = dns.RcodeServerFailure
+					}
+
+					return &Response{Res: res, RType: ResponseTypeRESOLVED, Reason: "RESOLVED"}, nil
+				}
+				sut.Next(m)
+
+				Expect(sut.Resolve(ctx, newRequest("www.alias.test.", A))).
+					Should(SatisfyAll(HaveResponseType(ResponseTypeRESOLVED), HaveReturnCode(dns.RcodeSuccess)))
+
+				Expect(asked).Should(Equal([]string{"example.com.", "www.alias.test."}))
 			})
 		})
 

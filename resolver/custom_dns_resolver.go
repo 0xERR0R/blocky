@@ -214,9 +214,13 @@ func (r *CustomDNSResolver) processRequest(
 
 		if found {
 			for _, entry := range entries {
-				result, err := r.processDNSEntry(ctx, logger, request, view, resolvedCnames, question, entry)
+				result, failure, err := r.processDNSEntry(ctx, logger, request, view, resolvedCnames, question, entry)
 				if err != nil {
 					return true, nil, err
+				}
+
+				if failure != nil {
+					return true, failure, nil
 				}
 
 				answers = append(answers, result...)
@@ -272,6 +276,8 @@ func (r *CustomDNSResolver) entriesFor(view *customDNSView, domain string) (conf
 	return entries, found
 }
 
+// processDNSEntry returns the records that entry gives for question. A CNAME whose target ended
+// in SERVFAIL gives none: failure is then what the query ends in (see processCNAME).
 func (r *CustomDNSResolver) processDNSEntry(
 	ctx context.Context,
 	logger *logrus.Entry,
@@ -280,6 +286,19 @@ func (r *CustomDNSResolver) processDNSEntry(
 	resolvedCnames []string,
 	question dns.Question,
 	entry dns.RR,
+) (result []dns.RR, failure *model.Response, err error) {
+	if cname, ok := entry.(*dns.CNAME); ok {
+		return r.processCNAME(ctx, logger, request, view, *cname, resolvedCnames, question, cname.Header().Ttl)
+	}
+
+	result, err = r.processRecord(logger, question, entry)
+
+	return result, nil, err
+}
+
+// processRecord returns the records that entry, which is no CNAME, gives for question
+func (r *CustomDNSResolver) processRecord(
+	logger *logrus.Entry, question dns.Question, entry dns.RR,
 ) ([]dns.RR, error) {
 	switch v := entry.(type) {
 	case *dns.A:
@@ -294,8 +313,6 @@ func (r *CustomDNSResolver) processDNSEntry(
 		return processServiceBinding(v, dns.TypeHTTPS, question), nil
 	case *dns.SVCB:
 		return processServiceBinding(v, dns.TypeSVCB, question), nil
-	case *dns.CNAME:
-		return r.processCNAME(ctx, logger, request, view, *v, resolvedCnames, question, v.Header().Ttl)
 	}
 
 	// A zone can legitimately contain record types blocky does not serve (SOA, NS,
@@ -438,20 +455,20 @@ func (r *CustomDNSResolver) processCNAME(
 	resolvedCnames []string,
 	question dns.Question,
 	ttl uint32,
-) (result []dns.RR, err error) {
+) (result []dns.RR, failure *model.Response, err error) {
 	cname := new(dns.CNAME)
 	cname.Hdr = dns.RR_Header{Class: dns.ClassINET, Ttl: ttl, Rrtype: dns.TypeCNAME, Name: question.Name}
 	cname.Target = dns.Fqdn(targetCname.Target)
 	result = append(result, cname)
 
 	if question.Qtype == dns.TypeCNAME {
-		return result, nil
+		return result, nil, nil
 	}
 
 	targetWithoutDot := strings.TrimSuffix(targetCname.Target, ".")
 
 	if slices.Contains(resolvedCnames, targetWithoutDot) {
-		return nil, fmt.Errorf("CNAME loop detected: %v", append(resolvedCnames, targetWithoutDot))
+		return nil, nil, fmt.Errorf("CNAME loop detected: %v", append(resolvedCnames, targetWithoutDot))
 	}
 
 	cnames := resolvedCnames
@@ -467,7 +484,7 @@ func (r *CustomDNSResolver) processCNAME(
 	// resolve the target recursively, as the same client sees it
 	handled, targetResp, err := r.processRequest(ctx, logger, targetRequest, view, cnames)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if !handled {
@@ -475,18 +492,29 @@ func (r *CustomDNSResolver) processCNAME(
 		logger.WithField("next_resolver", Name(r.next)).Trace("go to next resolver")
 
 		if targetResp, err = r.next.Resolve(ctx, targetRequest); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	// If target resolution returns NoResponse, just return the CNAME record itself
 	if targetResp == NoResponse {
-		return result, nil
+		return result, nil, nil
+	}
+
+	// A target that ends in SERVFAIL has no records to follow the CNAME, and the alias ends in
+	// SERVFAIL too: "If the xNAME chain was terminated by an error, it will be that error code"
+	// (RFC 6604 §3)
+	if isServFail(targetResp) {
+		return nil, &model.Response{
+			Res:    servFailFor(request.Req, targetResp.Res),
+			RType:  model.ResponseTypeCUSTOMDNS,
+			Reason: "CUSTOM DNS",
+		}, nil
 	}
 
 	result = append(result, targetResp.Res.Answer...)
 
-	return result, nil
+	return result, nil, nil
 }
 
 func (r *CustomDNSResolver) CreateAnswerFromQuestion(newFunc createAnswerFunc) {

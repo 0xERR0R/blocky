@@ -74,6 +74,12 @@ func (r *upstreamResolverStatus) resolve(ctx context.Context, req *model.Request
 		return nil, fmt.Errorf("%s: %w", r.resolver, err)
 	}
 
+	// An upstream that answers SERVFAIL has failed like one that did not answer: the group asks
+	// another upstream for an answer, and passes the first SERVFAIL on if none has one
+	if isServFail(resp) {
+		r.lastErrorTime.Store(time.Now())
+	}
+
 	return resp, nil
 }
 
@@ -189,23 +195,31 @@ func (r *ParallelBestResolver) Resolve(ctx context.Context, request *model.Reque
 	}
 
 	response, collectedErrors := evaluateResponses(logger, ch, resolvers)
+	if response != nil && !isServFail(response) {
+		return response, nil
+	}
+
+	if r.retryWithDifferentResolver {
+		return r.retryWithDifferent(ctx, logger, request, resolvers, response)
+	}
+
 	if response != nil {
 		return response, nil
 	}
 
-	if !r.retryWithDifferentResolver {
-		return nil, fmt.Errorf("resolution failed: %w", errors.Join(collectedErrors...))
-	}
-
-	return r.retryWithDifferent(ctx, logger, request, resolvers)
+	return nil, fmt.Errorf("resolution failed: %w", errors.Join(collectedErrors...))
 }
 
+// evaluateResponses returns the first response of the resolvers that is no SERVFAIL. If none
+// has one, it returns the first SERVFAIL, or nil with the errors if no resolver answered.
 func evaluateResponses(
 	logger *logrus.Entry, ch chan requestResponse, resolvers []*upstreamResolverStatus,
 ) (*model.Response, []error) {
 	collectedErrors := make([]error, 0, len(resolvers))
 
-	for len(collectedErrors) < len(resolvers) {
+	var servFail *model.Response
+
+	for range resolvers {
 		result := <-ch
 
 		// only debug lines are logged with the resolver
@@ -221,6 +235,16 @@ func evaluateResponses(
 			continue
 		}
 
+		if isServFail(result.response) {
+			logger.Debug("resolver answered SERVFAIL")
+
+			if servFail == nil {
+				servFail = result.response
+			}
+
+			continue
+		}
+
 		if isDebugEnabled(logger) {
 			logger.WithField(logFieldAnswer, util.Obfuscate(util.AnswerToString(result.response.Res.Answer))).
 				Debug("using response from resolver")
@@ -229,17 +253,24 @@ func evaluateResponses(
 		return result.response, nil
 	}
 
-	return nil, collectedErrors
+	return servFail, collectedErrors
 }
 
+// retryWithDifferent asks another resolver than resolvers, which had no answer. servFail is the
+// SERVFAIL of the first try, if it got one: it is the answer if the second try has none either.
 func (r *ParallelBestResolver) retryWithDifferent(
 	ctx context.Context, logger *logrus.Entry, request *model.Request, resolvers []*upstreamResolverStatus,
+	servFail *model.Response,
 ) (*model.Response, error) {
 	// second try (if retryWithDifferentResolver == true)
 	resolver := weightedRandom(*r.resolvers.Load(), resolvers)
 	logger.Debugf("using %s as second resolver", resolver.resolver)
 
 	resp, err := resolver.resolve(ctx, request)
+	if answered := err == nil && !isServFail(resp); !answered && servFail != nil {
+		return servFail, nil
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("resolution retry failed: %w", err)
 	}

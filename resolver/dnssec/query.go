@@ -181,7 +181,8 @@ var (
 	// errNoBudget says that work was asked for in a context that withQueryBudget did not make
 	errNoBudget = errors.New("validation budget not initialized")
 
-	// errNoReply says that upstream gave no reply to a query: an error, or a timeout
+	// errNoReply says that upstream gave no reply to a query: an error, a timeout, or a SERVFAIL,
+	// with which it says that it failed
 	errNoReply = errors.New("upstream query failed")
 
 	// errTruncated says that the reply to a query came truncated
@@ -447,11 +448,12 @@ func (b *budget) lookupFailed(key lookupKey, err error) {
 //
 // A reply that came and does not answer is asked for once more, which gives a resolver that
 // failed for a moment, or another one of the upstream group, the chance to answer. A query
-// without reply is not repeated: the upstream resolver made its own tries. So a lookup ends
-// without a reply when its first try gets none, or its second after a first reply that did not
-// answer, and the question of the client is not asked again after it either (see Verdict). Every
-// try takes a query of the validation's budget. A lookup that failed is not made again by the
-// validation, so it costs two queries however many RRsets need its zone.
+// without reply is not repeated: the upstream resolver made its own tries. A SERVFAIL counts as
+// none (see queryRecords). So a lookup ends without a reply when its first try gets none, or its
+// second after a first reply that did not answer, and the question of the client is not asked
+// again after it either (see Verdict). Every try takes a query of the validation's budget. A
+// lookup that failed is not made again by the validation, so it costs two queries however many
+// RRsets need its zone.
 func (v *Validator) lookup(ctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
 	const tries = 2
 
@@ -484,7 +486,7 @@ func (v *Validator) lookup(ctx context.Context, name string, qtype uint16) (*dns
 //   - No reply, or a truncated one. A query that the validation had none left for is neither.
 //   - A reply with an RCODE that reports an error, which is neither an answer nor a name error:
 //     a network error for a DS RRset (Unbound's ds_response_to_ke), missing keys for a DNSKEY
-//     RRset.
+//     RRset. A SERVFAIL is not among them: it counts as no reply (see queryRecords).
 //   - For a DNSKEY RRset, a reply that does not hold it. A zone that is asked for its keys has
 //     them, so such a reply says that the upstream did not get them, not that there are none.
 //     Unbound asks again for it too (process_dnskey_response).
@@ -568,6 +570,12 @@ func (v *Validator) queryRecords(ctx context.Context, domain string, qtype uint1
 	response, err := v.upstream.Resolve(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errNoReply, err)
+	}
+
+	// With SERVFAIL the upstream says that it failed, after its own tries, as it does with an
+	// error: there is no reply to the query, and asking again would make those tries again
+	if response.Res.Rcode == dns.RcodeServerFailure {
+		return nil, fmt.Errorf("%w: SERVFAIL for %s", errNoReply, domain)
 	}
 
 	// The upstream keeps a truncated UDP reply when its TCP retry fails. Records may be missing
