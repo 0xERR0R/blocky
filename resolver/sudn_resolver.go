@@ -268,6 +268,10 @@ func sudnRFC6762AppendixG(request *model.Request, cfg *config.SUDN, zone string)
 // Negative answers carry the SOA so that downstream caches can cache them
 // (RFC 2308).
 //
+// A name that custom DNS or the hosts file holds records for exists, so a query
+// for another type of it gets NODATA: a downstream cache keeps an NXDOMAIN for
+// the name, whatever the type, and would hide those records.
+//
 // DS at the apex is answered locally as well, with NODATA and no SOA, since that
 // record belongs to the parent zone. Many public resolvers answer it with an
 // NXDOMAIN that has no DNSSEC proof, which blocky's own validation would turn
@@ -277,7 +281,12 @@ func sudnLocallyServed(request *model.Request, _ *config.SUDN, zone string) *mod
 	soa := util.CreateSOAForNegativeResponse(dns.Question{Name: zone}, sudnNegativeTTL)
 
 	if !strings.EqualFold(q.Name, zone) {
-		response := newSUDNResponse(request, dns.RcodeNameError)
+		rcode := dns.RcodeNameError
+		if request.HasLocalRecords {
+			rcode = dns.RcodeSuccess
+		}
+
+		response := newSUDNResponse(request, rcode)
 		response.Res.Ns = []dns.RR{soa}
 
 		return response
@@ -286,7 +295,7 @@ func sudnLocallyServed(request *model.Request, _ *config.SUDN, zone string) *mod
 	response := newSUDNResponse(request, dns.RcodeSuccess)
 
 	switch q.Qtype {
-	case dns.TypeSOA:
+	case dns.TypeSOA, dns.TypeANY:
 		soa.Hdr.Name = q.Name
 		response.Res.Answer = []dns.RR{soa}
 	case dns.TypeDS:

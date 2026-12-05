@@ -64,11 +64,11 @@ func (r *HostsFileResolver) LogConfig(logger *logrus.Entry) {
 	logger.Infof("cache entries = %d", r.hosts.len())
 }
 
+// handleReverseDNS answers a PTR query for the reverse name of an address in the hosts
+// files. A query for another type at such a name goes to the next resolver, marked as one
+// for a name that exists.
 func (r *HostsFileResolver) handleReverseDNS(request *model.Request) *model.Response {
 	question := request.Req.Question[0]
-	if question.Qtype != dns.TypePTR {
-		return nil
-	}
 
 	questionIP, err := util.ParseIPFromArpaAddr(question.Name)
 	if err != nil {
@@ -78,6 +78,12 @@ func (r *HostsFileResolver) handleReverseDNS(request *model.Request) *model.Resp
 
 	hostNames := r.lookupHostNames(questionIP)
 	if len(hostNames) == 0 {
+		return nil
+	}
+
+	if question.Qtype != dns.TypePTR {
+		request.HasLocalRecords = true
+
 		return nil
 	}
 
@@ -151,6 +157,10 @@ func (r *HostsFileResolver) Resolve(ctx context.Context, request *model.Request)
 		}).Debugf("returning hosts file entry")
 
 		return model.NewResponseWithAnswers(request, response, model.ResponseTypeHOSTSFILE, "HOSTS FILE"), nil
+	}
+
+	if r.hosts.hasName(domain) {
+		request.HasLocalRecords = true
 	}
 
 	if isTraceEnabled(logger) {
@@ -296,6 +306,11 @@ func (d splitHostsFileData) getIP(qType dns.Type, domain string) net.IP {
 	}
 
 	return nil
+}
+
+// hasName reports whether domain has an address of either IP version.
+func (d splitHostsFileData) hasName(domain string) bool {
+	return d.v4.getIP(domain) != nil || d.v6.getIP(domain) != nil
 }
 
 func (d splitHostsFileData) add(entry *parsers.HostsFileEntry) {

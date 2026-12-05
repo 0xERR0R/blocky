@@ -298,6 +298,28 @@ var _ = Describe("HostsFileResolver", func() {
 			})
 		})
 
+		When("a known name is asked for a type the hosts file has no record of", func() {
+			DescribeTable("calls the next resolver, marking the name as one with local records",
+				func(qName string, qType dns.Type, hasLocalRecords bool) {
+					resp, err = sut.Resolve(ctx, newRequest(qName, qType))
+					Expect(err).Should(Succeed())
+					Expect(resp).ShouldNot(HaveResponseType(ResponseTypeHOSTSFILE))
+					m.AssertExpectations(GinkgoT())
+
+					request := m.Calls[0].Arguments.Get(0).(*Request)
+					Expect(request.HasLocalRecords).Should(Equal(hasLocalRecords))
+				},
+				Entry("AAAA for an IPv4-only host", "ipv4host.", AAAA, true),
+				Entry("AAAA for an alias in upper case", "ROUTER2.", AAAA, true),
+				Entry("A for an IPv6-only host", "ipv6host.", A, true),
+				Entry("MX for a known host", "ipv4host.", MX, true),
+				Entry("SOA for the reverse name of a known address", "1.0.0.10.in-addr.arpa.", dns.Type(dns.TypeSOA), true),
+				Entry("AAAA for an unknown name", "does.not.exist.", AAAA, false),
+				Entry("SOA for the reverse name of an unknown address", "9.9.9.10.in-addr.arpa.",
+					dns.Type(dns.TypeSOA), false),
+			)
+		})
+
 		When("Reverse DNS request is received", func() {
 			It("should resolve the defined domain name", func() {
 				By("ipv4 with one hostname", func() {

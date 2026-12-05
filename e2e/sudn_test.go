@@ -164,6 +164,38 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 			})
 		})
 
+		When("custom DNS has a name in the zone", func() {
+			BeforeEach(func(ctx context.Context) {
+				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
+					upstreams:
+					  groups:
+					    default:
+					      - moka
+					customDNS:
+					  filterUnmappedTypes: false
+					  mapping:
+					    nas.service.arpa: 192.168.178.5
+					`))
+				Expect(err).Should(Succeed())
+			})
+
+			It("should answer NODATA, not NXDOMAIN, for its other types and its reverse name", func(ctx context.Context) {
+				msg := util.NewMsgWithQuestion("nas.service.arpa.", AAAA)
+				resp, err := doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Answer).Should(BeEmpty())
+				Expect(resp.Ns).Should(ConsistOf(beZoneSOA("service.arpa.")))
+
+				msg = util.NewMsgWithQuestion("5.178.168.192.in-addr.arpa.", dns.Type(dns.TypeSOA))
+				resp, err = doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Answer).Should(BeEmpty())
+				Expect(resp.Ns).Should(ConsistOf(beZoneSOA("168.192.in-addr.arpa.")))
+			})
+		})
+
 		When("the zone is mapped to a local server with conditional", func() {
 			BeforeEach(func(ctx context.Context) {
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`

@@ -286,6 +286,18 @@ var _ = Describe("CustomDNSResolver", func() {
 					// delegate was executed
 					m.AssertExpectations(GinkgoT())
 				})
+				It("marks a query for an unmapped type as one for a name with local records", func() {
+					_, err := sut.Resolve(ctx, newRequest("sub.custom.domain.", AAAA))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
+				})
+				It("doesn't mark a query for an unknown name", func() {
+					_, err := sut.Resolve(ctx, newRequest("unknown.domain.", AAAA))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeFalse())
+				})
 			})
 		})
 		When("Ip 6 mapping is defined for custom domain ", func() {
@@ -693,6 +705,20 @@ var _ = Describe("CustomDNSResolver", func() {
 				})
 			})
 		})
+		When("a query for another type than PTR is received for a reverse name", func() {
+			It("calls the next resolver, marking the name as one with local records", func() {
+				_, err := sut.Resolve(ctx, newRequest("123.143.168.192.IN-ADDR.ARPA.", dns.Type(dns.TypeSOA)))
+				Expect(err).Should(Succeed())
+				m.AssertExpectations(GinkgoT())
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
+			})
+			It("doesn't mark the reverse name of an unmapped address", func() {
+				_, err := sut.Resolve(ctx, newRequest("9.9.9.10.in-addr.arpa.", dns.Type(dns.TypeSOA)))
+				Expect(err).Should(Succeed())
+				m.AssertExpectations(GinkgoT())
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeFalse())
+			})
+		})
 		When("Reverse DNS request uses a different case", func() {
 			It("should resolve the defined domain name", func() {
 				By("ipv4", func() {
@@ -820,6 +846,7 @@ var _ = Describe("CustomDNSResolver", func() {
 						))
 
 				Expect(*seen).Should(Equal("www.source.test."))
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
 			})
 		})
 

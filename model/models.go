@@ -91,4 +91,8 @@ type Request struct {
 	// that came for it failed DNSSEC validation: a cache does not answer it with the response
 	// that it holds, and holds the new one in its place
 	AskedAgain bool
+	// HasLocalRecords says that a resolver above (custom DNS, hosts file) holds records for the
+	// queried name, though not of the queried type, and passed the query on: the name exists,
+	// so a resolver that answers its zone locally answers NODATA rather than NXDOMAIN
+	HasLocalRecords bool
 }

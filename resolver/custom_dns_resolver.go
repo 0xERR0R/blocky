@@ -162,32 +162,40 @@ func (r *CustomDNSResolver) LookupReverse(ip net.IP) []string {
 	return names
 }
 
+// handleReverseDNS answers a PTR query for the reverse name of a mapped address. A query
+// for another type at such a name goes to the next resolver, marked as one for a name
+// that exists.
 func (r *CustomDNSResolver) handleReverseDNS(request *model.Request, view *customDNSView) *model.Response {
 	question := request.Req.Question[0]
-	if question.Qtype == dns.TypePTR {
-		reverseAddresses := r.reverseAddresses
-		if view != nil {
-			reverseAddresses = view.reverseAddresses
-		}
 
-		// reverseAddresses is keyed by dns.ReverseAddr output, which is lower case:
-		// DNS names are case insensitive, so normalize before looking up.
-		urls, found := reverseAddresses[strings.ToLower(question.Name)]
-		if found {
-			answers := make([]dns.RR, 0, len(urls))
-			for _, url := range urls {
-				h := util.CreateHeader(question, r.cfg.CustomTTL.SecondsU32())
-				ptr := new(dns.PTR)
-				ptr.Ptr = dns.Fqdn(url)
-				ptr.Hdr = h
-				answers = append(answers, ptr)
-			}
-
-			return model.NewResponseWithAnswers(request, answers, model.ResponseTypeCUSTOMDNS, "CUSTOM DNS")
-		}
+	reverseAddresses := r.reverseAddresses
+	if view != nil {
+		reverseAddresses = view.reverseAddresses
 	}
 
-	return nil
+	// reverseAddresses is keyed by dns.ReverseAddr output, which is lower case:
+	// DNS names are case insensitive, so normalize before looking up.
+	urls, found := reverseAddresses[strings.ToLower(question.Name)]
+	if !found {
+		return nil
+	}
+
+	if question.Qtype != dns.TypePTR {
+		request.HasLocalRecords = true
+
+		return nil
+	}
+
+	answers := make([]dns.RR, 0, len(urls))
+	for _, url := range urls {
+		h := util.CreateHeader(question, r.cfg.CustomTTL.SecondsU32())
+		ptr := new(dns.PTR)
+		ptr.Ptr = dns.Fqdn(url)
+		ptr.Hdr = h
+		answers = append(answers, ptr)
+	}
+
+	return model.NewResponseWithAnswers(request, answers, model.ResponseTypeCUSTOMDNS, "CUSTOM DNS")
 }
 
 // processRequest resolves a query from the configured mapping, as seen by the
@@ -213,6 +221,10 @@ func (r *CustomDNSResolver) processRequest(
 		entries, found := r.entriesFor(view, domain)
 
 		if found {
+			// The name exists: should the query go on to the next resolver, for an
+			// unmapped type or as a fallback, that resolver must not deny it.
+			request.HasLocalRecords = true
+
 			for _, entry := range entries {
 				result, err := r.processDNSEntry(ctx, logger, request, view, resolvedCnames, question, entry)
 				if err != nil {

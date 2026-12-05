@@ -260,9 +260,29 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			Entry("8.e.f.ip6.arpa.", "8.e.f.ip6.arpa."),
 		)
 
+		DescribeTable("locally-served zones: NODATA with the zone's SOA for a name with local records",
+			func(qType dns.Type, qName, zone string) {
+				request := newRequest(qName, qType)
+				request.HasLocalRecords = true
+
+				resp, err := sut.Resolve(ctx, request)
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeSPECIAL),
+					HaveReturnCode(dns.RcodeSuccess),
+					HaveNoAnswer(),
+					HaveSOARecord(sudnNegativeTTL, sudnNegativeTTL),
+					haveSOAOwners(zone),
+				))
+			},
+			Entry("AAAA under home.arpa.", AAAA, "nas.home.arpa.", "home.arpa."),
+			Entry("SOA for 192.168.1.1", dns.Type(dns.TypeSOA), "1.1.168.192.in-addr.arpa.", "168.192.in-addr.arpa."),
+			Entry("A for 10.0.0.1", A, "1.0.0.10.in-addr.arpa.", "10.in-addr.arpa."),
+		)
+
 		DescribeTable("locally-served zones: SOA at the apex",
-			func(qName, zone string) {
-				resp, err := sut.Resolve(ctx, newRequest(qName, dns.Type(dns.TypeSOA)))
+			func(qType dns.Type, qName, zone string) {
+				resp, err := sut.Resolve(ctx, newRequest(qName, qType))
 				Expect(err).Should(Succeed())
 				Expect(resp).Should(SatisfyAll(
 					HaveResponseType(ResponseTypeSPECIAL),
@@ -278,8 +298,11 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 				Expect(soa.Minttl).Should(BeEquivalentTo(sudnNegativeTTL))
 				Expect(strings.EqualFold(soa.Hdr.Name, zone)).Should(BeTrue())
 			},
-			Entry("service.arpa.", "service.arpa.", "service.arpa."),
-			Entry("168.192.in-addr.arpa. in mixed case", "168.192.In-Addr.Arpa.", "168.192.in-addr.arpa."),
+			Entry("service.arpa.", dns.Type(dns.TypeSOA), "service.arpa.", "service.arpa."),
+			Entry("168.192.in-addr.arpa. in mixed case", dns.Type(dns.TypeSOA),
+				"168.192.In-Addr.Arpa.", "168.192.in-addr.arpa."),
+			Entry("ANY for service.arpa.", dns.Type(dns.TypeANY), "service.arpa.", "service.arpa."),
+			Entry("ANY for 168.192.in-addr.arpa.", dns.Type(dns.TypeANY), "168.192.in-addr.arpa.", "168.192.in-addr.arpa."),
 		)
 
 		It("should not add an SOA to other special-use NXDOMAIN answers", func() {
