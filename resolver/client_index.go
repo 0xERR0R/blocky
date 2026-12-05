@@ -125,6 +125,40 @@ func (idx *clientIndex[T]) forEachMatch(clientNames []string, clientIP net.IP, f
 	}
 }
 
+// matchesAny reports whether any identifier matches the client, as one call of
+// forEachMatch's fn would, and stops at the first match.
+func (idx *clientIndex[T]) matchesAny(clientNames []string, clientIP net.IP) bool {
+	for _, cName := range clientNames {
+		lowerName := strings.ToLower(cName)
+
+		if _, found := idx.byID[lowerName]; found {
+			return true
+		}
+
+		for _, ng := range idx.names {
+			if matched, _ := filepath.Match(ng.pattern, lowerName); matched {
+				return true
+			}
+		}
+	}
+
+	if clientIP == nil {
+		return false
+	}
+
+	if _, found := idx.byID[clientIP.String()]; found {
+		return true
+	}
+
+	for _, c := range idx.cidrs {
+		if c.ipNet.Contains(clientIP) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // mostSpecific returns the value of the single identifier that matches the
 // client most specifically: a literal client name, then the exact client IP,
 // then a client-name glob, then the CIDR with the longest prefix. Literal names
