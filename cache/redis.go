@@ -73,6 +73,7 @@ type redisSyncEntry struct {
 type redisSyncMessage struct {
 	Entries []redisSyncEntry `json:"e"`
 	Client  string           `json:"c"`
+	Clear   bool             `json:"clr,omitempty"`
 }
 
 type sendBufferEntry[T any] struct {
@@ -228,12 +229,36 @@ func (c *RedisExpiringCache[T]) TotalCount() int {
 	return c.inner.TotalCount()
 }
 
-const clearTimeout = 10 * time.Second
+const (
+	clearTimeout        = 10 * time.Second
+	clearPublishTimeout = 2 * time.Second
+)
 
-// Clear removes all entries from the inner cache and from Redis (all keys
-// matching the configured prefix).
+// Clear removes all entries from the inner cache, broadcasts a clear event on
+// the pub/sub channel so peer instances clear their inner caches, and deletes
+// all matching keys from Redis.
 func (c *RedisExpiringCache[T]) Clear() {
 	c.inner.Clear()
+
+	// Broadcast the clear event first with its own short timeout so a large
+	// keyspace exhausting clearTimeout during SCAN/DEL cannot suppress peer
+	// notification or swallow the warning.
+	if c.opts.Channel != "" {
+		msg := redisSyncMessage{
+			Client: c.instanceID,
+			Clear:  true,
+		}
+		payload, err := json.Marshal(msg)
+		if err != nil {
+			c.logger.WithError(err).Warn("failed to marshal clear message")
+		} else {
+			pubCtx, pubCancel := context.WithTimeout(context.Background(), clearPublishTimeout)
+			if err := c.client.Publish(pubCtx, c.opts.Channel, payload).Err(); err != nil {
+				c.logger.WithError(err).Warn("Redis PUBLISH clear event failed")
+			}
+			pubCancel()
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), clearTimeout)
 	defer cancel()
@@ -466,6 +491,13 @@ func (c *RedisExpiringCache[T]) handleSyncMessage(ctx context.Context, payload [
 	}
 
 	if msg.Client == c.instanceID {
+		return
+	}
+
+	// Handle clear event: another instance cleared its cache.
+	if msg.Clear {
+		c.inner.Clear()
+
 		return
 	}
 
