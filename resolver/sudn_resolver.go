@@ -13,7 +13,15 @@ import (
 
 const exampleDomain = "example.com."
 
-type sudnHandler = func(request *model.Request, cfg *config.SUDN) *model.Response
+// sudnNegativeTTL is the TTL and negative caching TTL of the SOA record in
+// answers from locally-served zones. It is shorter than the 10800 seconds of
+// RFC 6303 Section 3 so that a `conditional` mapping added for one of these
+// zones takes effect downstream within minutes.
+const sudnNegativeTTL = 300
+
+// sudnHandler answers a query for a name in zone, the sudnHandlers key that
+// matched it. A nil response forwards the query to the next resolver.
+type sudnHandler = func(request *model.Request, cfg *config.SUDN, zone string) *model.Response
 
 //nolint:gochecknoglobals
 var (
@@ -27,93 +35,93 @@ var (
 		// https://www.rfc-editor.org/rfc/rfc6598
 		//
 		// Section 4
-		"64.100.in-addr.arpa.":  sudnNXDomain,
-		"65.100.in-addr.arpa.":  sudnNXDomain,
-		"66.100.in-addr.arpa.":  sudnNXDomain,
-		"67.100.in-addr.arpa.":  sudnNXDomain,
-		"68.100.in-addr.arpa.":  sudnNXDomain,
-		"69.100.in-addr.arpa.":  sudnNXDomain,
-		"70.100.in-addr.arpa.":  sudnNXDomain,
-		"71.100.in-addr.arpa.":  sudnNXDomain,
-		"72.100.in-addr.arpa.":  sudnNXDomain,
-		"73.100.in-addr.arpa.":  sudnNXDomain,
-		"74.100.in-addr.arpa.":  sudnNXDomain,
-		"75.100.in-addr.arpa.":  sudnNXDomain,
-		"76.100.in-addr.arpa.":  sudnNXDomain,
-		"77.100.in-addr.arpa.":  sudnNXDomain,
-		"78.100.in-addr.arpa.":  sudnNXDomain,
-		"79.100.in-addr.arpa.":  sudnNXDomain,
-		"80.100.in-addr.arpa.":  sudnNXDomain,
-		"81.100.in-addr.arpa.":  sudnNXDomain,
-		"82.100.in-addr.arpa.":  sudnNXDomain,
-		"83.100.in-addr.arpa.":  sudnNXDomain,
-		"84.100.in-addr.arpa.":  sudnNXDomain,
-		"85.100.in-addr.arpa.":  sudnNXDomain,
-		"86.100.in-addr.arpa.":  sudnNXDomain,
-		"87.100.in-addr.arpa.":  sudnNXDomain,
-		"88.100.in-addr.arpa.":  sudnNXDomain,
-		"89.100.in-addr.arpa.":  sudnNXDomain,
-		"90.100.in-addr.arpa.":  sudnNXDomain,
-		"91.100.in-addr.arpa.":  sudnNXDomain,
-		"92.100.in-addr.arpa.":  sudnNXDomain,
-		"93.100.in-addr.arpa.":  sudnNXDomain,
-		"94.100.in-addr.arpa.":  sudnNXDomain,
-		"95.100.in-addr.arpa.":  sudnNXDomain,
-		"96.100.in-addr.arpa.":  sudnNXDomain,
-		"97.100.in-addr.arpa.":  sudnNXDomain,
-		"98.100.in-addr.arpa.":  sudnNXDomain,
-		"99.100.in-addr.arpa.":  sudnNXDomain,
-		"100.100.in-addr.arpa.": sudnNXDomain,
-		"101.100.in-addr.arpa.": sudnNXDomain,
-		"102.100.in-addr.arpa.": sudnNXDomain,
-		"103.100.in-addr.arpa.": sudnNXDomain,
-		"104.100.in-addr.arpa.": sudnNXDomain,
-		"105.100.in-addr.arpa.": sudnNXDomain,
-		"106.100.in-addr.arpa.": sudnNXDomain,
-		"107.100.in-addr.arpa.": sudnNXDomain,
-		"108.100.in-addr.arpa.": sudnNXDomain,
-		"109.100.in-addr.arpa.": sudnNXDomain,
-		"110.100.in-addr.arpa.": sudnNXDomain,
-		"111.100.in-addr.arpa.": sudnNXDomain,
-		"112.100.in-addr.arpa.": sudnNXDomain,
-		"113.100.in-addr.arpa.": sudnNXDomain,
-		"114.100.in-addr.arpa.": sudnNXDomain,
-		"115.100.in-addr.arpa.": sudnNXDomain,
-		"116.100.in-addr.arpa.": sudnNXDomain,
-		"117.100.in-addr.arpa.": sudnNXDomain,
-		"118.100.in-addr.arpa.": sudnNXDomain,
-		"119.100.in-addr.arpa.": sudnNXDomain,
-		"120.100.in-addr.arpa.": sudnNXDomain,
-		"121.100.in-addr.arpa.": sudnNXDomain,
-		"122.100.in-addr.arpa.": sudnNXDomain,
-		"123.100.in-addr.arpa.": sudnNXDomain,
-		"124.100.in-addr.arpa.": sudnNXDomain,
-		"125.100.in-addr.arpa.": sudnNXDomain,
-		"126.100.in-addr.arpa.": sudnNXDomain,
-		"127.100.in-addr.arpa.": sudnNXDomain,
+		"64.100.in-addr.arpa.":  sudnLocallyServed,
+		"65.100.in-addr.arpa.":  sudnLocallyServed,
+		"66.100.in-addr.arpa.":  sudnLocallyServed,
+		"67.100.in-addr.arpa.":  sudnLocallyServed,
+		"68.100.in-addr.arpa.":  sudnLocallyServed,
+		"69.100.in-addr.arpa.":  sudnLocallyServed,
+		"70.100.in-addr.arpa.":  sudnLocallyServed,
+		"71.100.in-addr.arpa.":  sudnLocallyServed,
+		"72.100.in-addr.arpa.":  sudnLocallyServed,
+		"73.100.in-addr.arpa.":  sudnLocallyServed,
+		"74.100.in-addr.arpa.":  sudnLocallyServed,
+		"75.100.in-addr.arpa.":  sudnLocallyServed,
+		"76.100.in-addr.arpa.":  sudnLocallyServed,
+		"77.100.in-addr.arpa.":  sudnLocallyServed,
+		"78.100.in-addr.arpa.":  sudnLocallyServed,
+		"79.100.in-addr.arpa.":  sudnLocallyServed,
+		"80.100.in-addr.arpa.":  sudnLocallyServed,
+		"81.100.in-addr.arpa.":  sudnLocallyServed,
+		"82.100.in-addr.arpa.":  sudnLocallyServed,
+		"83.100.in-addr.arpa.":  sudnLocallyServed,
+		"84.100.in-addr.arpa.":  sudnLocallyServed,
+		"85.100.in-addr.arpa.":  sudnLocallyServed,
+		"86.100.in-addr.arpa.":  sudnLocallyServed,
+		"87.100.in-addr.arpa.":  sudnLocallyServed,
+		"88.100.in-addr.arpa.":  sudnLocallyServed,
+		"89.100.in-addr.arpa.":  sudnLocallyServed,
+		"90.100.in-addr.arpa.":  sudnLocallyServed,
+		"91.100.in-addr.arpa.":  sudnLocallyServed,
+		"92.100.in-addr.arpa.":  sudnLocallyServed,
+		"93.100.in-addr.arpa.":  sudnLocallyServed,
+		"94.100.in-addr.arpa.":  sudnLocallyServed,
+		"95.100.in-addr.arpa.":  sudnLocallyServed,
+		"96.100.in-addr.arpa.":  sudnLocallyServed,
+		"97.100.in-addr.arpa.":  sudnLocallyServed,
+		"98.100.in-addr.arpa.":  sudnLocallyServed,
+		"99.100.in-addr.arpa.":  sudnLocallyServed,
+		"100.100.in-addr.arpa.": sudnLocallyServed,
+		"101.100.in-addr.arpa.": sudnLocallyServed,
+		"102.100.in-addr.arpa.": sudnLocallyServed,
+		"103.100.in-addr.arpa.": sudnLocallyServed,
+		"104.100.in-addr.arpa.": sudnLocallyServed,
+		"105.100.in-addr.arpa.": sudnLocallyServed,
+		"106.100.in-addr.arpa.": sudnLocallyServed,
+		"107.100.in-addr.arpa.": sudnLocallyServed,
+		"108.100.in-addr.arpa.": sudnLocallyServed,
+		"109.100.in-addr.arpa.": sudnLocallyServed,
+		"110.100.in-addr.arpa.": sudnLocallyServed,
+		"111.100.in-addr.arpa.": sudnLocallyServed,
+		"112.100.in-addr.arpa.": sudnLocallyServed,
+		"113.100.in-addr.arpa.": sudnLocallyServed,
+		"114.100.in-addr.arpa.": sudnLocallyServed,
+		"115.100.in-addr.arpa.": sudnLocallyServed,
+		"116.100.in-addr.arpa.": sudnLocallyServed,
+		"117.100.in-addr.arpa.": sudnLocallyServed,
+		"118.100.in-addr.arpa.": sudnLocallyServed,
+		"119.100.in-addr.arpa.": sudnLocallyServed,
+		"120.100.in-addr.arpa.": sudnLocallyServed,
+		"121.100.in-addr.arpa.": sudnLocallyServed,
+		"122.100.in-addr.arpa.": sudnLocallyServed,
+		"123.100.in-addr.arpa.": sudnLocallyServed,
+		"124.100.in-addr.arpa.": sudnLocallyServed,
+		"125.100.in-addr.arpa.": sudnLocallyServed,
+		"126.100.in-addr.arpa.": sudnLocallyServed,
+		"127.100.in-addr.arpa.": sudnLocallyServed,
 
 		// RFC 6761
 		// https://www.rfc-editor.org/rfc/rfc6761
 		//
 		// Section 6.1
-		"10.in-addr.arpa.":      sudnNXDomain,
-		"21.172.in-addr.arpa.":  sudnNXDomain,
-		"26.172.in-addr.arpa.":  sudnNXDomain,
-		"16.172.in-addr.arpa.":  sudnNXDomain,
-		"22.172.in-addr.arpa.":  sudnNXDomain,
-		"27.172.in-addr.arpa.":  sudnNXDomain,
-		"17.172.in-addr.arpa.":  sudnNXDomain,
-		"30.172.in-addr.arpa.":  sudnNXDomain,
-		"28.172.in-addr.arpa.":  sudnNXDomain,
-		"18.172.in-addr.arpa.":  sudnNXDomain,
-		"23.172.in-addr.arpa.":  sudnNXDomain,
-		"29.172.in-addr.arpa.":  sudnNXDomain,
-		"19.172.in-addr.arpa.":  sudnNXDomain,
-		"24.172.in-addr.arpa.":  sudnNXDomain,
-		"31.172.in-addr.arpa.":  sudnNXDomain,
-		"20.172.in-addr.arpa.":  sudnNXDomain,
-		"25.172.in-addr.arpa.":  sudnNXDomain,
-		"168.192.in-addr.arpa.": sudnNXDomain,
+		"10.in-addr.arpa.":      sudnLocallyServed,
+		"21.172.in-addr.arpa.":  sudnLocallyServed,
+		"26.172.in-addr.arpa.":  sudnLocallyServed,
+		"16.172.in-addr.arpa.":  sudnLocallyServed,
+		"22.172.in-addr.arpa.":  sudnLocallyServed,
+		"27.172.in-addr.arpa.":  sudnLocallyServed,
+		"17.172.in-addr.arpa.":  sudnLocallyServed,
+		"30.172.in-addr.arpa.":  sudnLocallyServed,
+		"28.172.in-addr.arpa.":  sudnLocallyServed,
+		"18.172.in-addr.arpa.":  sudnLocallyServed,
+		"23.172.in-addr.arpa.":  sudnLocallyServed,
+		"29.172.in-addr.arpa.":  sudnLocallyServed,
+		"19.172.in-addr.arpa.":  sudnLocallyServed,
+		"24.172.in-addr.arpa.":  sudnLocallyServed,
+		"31.172.in-addr.arpa.":  sudnLocallyServed,
+		"20.172.in-addr.arpa.":  sudnLocallyServed,
+		"25.172.in-addr.arpa.":  sudnLocallyServed,
+		"168.192.in-addr.arpa.": sudnLocallyServed,
 		// Section 6.2
 		"test.": sudnNXDomain,
 		// Section 6.3
@@ -134,11 +142,11 @@ var (
 		// Section 3
 		"local.": sudnNXDomain,
 		// Section 12
-		"254.169.in-addr.arpa.": sudnNXDomain, // also section 4
-		"8.e.f.ip6.arpa.":       sudnNXDomain,
-		"9.e.f.ip6.arpa.":       sudnNXDomain,
-		"a.e.f.ip6.arpa.":       sudnNXDomain,
-		"b.e.f.ip6.arpa.":       sudnNXDomain,
+		"254.169.in-addr.arpa.": sudnLocallyServed, // also section 4
+		"8.e.f.ip6.arpa.":       sudnLocallyServed,
+		"9.e.f.ip6.arpa.":       sudnLocallyServed,
+		"a.e.f.ip6.arpa.":       sudnLocallyServed,
+		"b.e.f.ip6.arpa.":       sudnLocallyServed,
 		// Appendix G
 		"intranet.": sudnRFC6762AppendixG,
 		"internal.": sudnRFC6762AppendixG,
@@ -155,7 +163,7 @@ var (
 		// https://www.rfc-editor.org/rfc/rfc8375
 		//
 		// Section 4
-		"home.arpa.": sudnLocallyServed("home.arpa."),
+		"home.arpa.": sudnLocallyServedForwardApexDS,
 
 		// RFC 9665 (DNS-SD Service Registration Protocol)
 		// https://www.rfc-editor.org/rfc/rfc9665
@@ -163,7 +171,7 @@ var (
 		// Section 8.4: same resolver rules as `home.arpa.`. Thread border
 		// routers and Matter devices query names under `default.service.arpa.`,
 		// which only an on-site SRP registrar can answer.
-		"service.arpa.": sudnLocallyServed("service.arpa."),
+		"service.arpa.": sudnLocallyServedForwardApexDS,
 
 		// RFC 9462 (Discovery of Designated Resolvers)
 		// https://www.rfc-editor.org/rfc/rfc9462
@@ -194,9 +202,9 @@ func (r *SpecialUseDomainNamesResolver) Resolve(ctx context.Context, request *mo
 		return r.next.Resolve(ctx, request)
 	}
 
-	handler := r.handler(request)
+	handler, zone := r.handler(request)
 	if handler != nil {
-		resp := handler(request, r.cfg)
+		resp := handler(request, r.cfg, zone)
 		if resp != nil {
 			return resp, nil
 		}
@@ -205,26 +213,26 @@ func (r *SpecialUseDomainNamesResolver) Resolve(ctx context.Context, request *mo
 	return r.next.Resolve(ctx, request)
 }
 
-func (r *SpecialUseDomainNamesResolver) handler(request *model.Request) sudnHandler {
+func (r *SpecialUseDomainNamesResolver) handler(request *model.Request) (sudnHandler, string) {
 	// DNS names are case-insensitive (RFC 4343); the sudnHandlers keys are lowercase
-	_, handler, _ := searchDomainOrParent(sudnHandlers, strings.ToLower(request.Req.Question[0].Name))
+	zone, handler, _ := searchDomainOrParent(sudnHandlers, strings.ToLower(request.Req.Question[0].Name))
 
-	return handler
+	return handler, zone
 }
 
 func newSUDNResponse(response *model.Request, rcode int) *model.Response {
 	return newResponse(response, rcode, model.ResponseTypeSPECIAL, "Special-Use Domain Name")
 }
 
-func sudnNXDomain(request *model.Request, _ *config.SUDN) *model.Response {
+func sudnNXDomain(request *model.Request, _ *config.SUDN, _ string) *model.Response {
 	return newSUDNResponse(request, dns.RcodeNameError)
 }
 
-func sudnNoData(request *model.Request, _ *config.SUDN) *model.Response {
+func sudnNoData(request *model.Request, _ *config.SUDN, _ string) *model.Response {
 	return newSUDNResponse(request, dns.RcodeSuccess)
 }
 
-func sudnLocalhost(request *model.Request, cfg *config.SUDN) *model.Response {
+func sudnLocalhost(request *model.Request, cfg *config.SUDN, zone string) *model.Response {
 	q := request.Req.Question[0]
 
 	var rr dns.RR
@@ -235,7 +243,7 @@ func sudnLocalhost(request *model.Request, cfg *config.SUDN) *model.Response {
 	case dns.TypeAAAA:
 		rr = &dns.AAAA{AAAA: loopbackV6}
 	default:
-		return sudnNXDomain(request, cfg)
+		return sudnNXDomain(request, cfg, zone)
 	}
 
 	*rr.Header() = util.CreateHeader(q, 0)
@@ -246,36 +254,61 @@ func sudnLocalhost(request *model.Request, cfg *config.SUDN) *model.Response {
 	return response
 }
 
-func sudnRFC6762AppendixG(request *model.Request, cfg *config.SUDN) *model.Response {
+func sudnRFC6762AppendixG(request *model.Request, cfg *config.SUDN, zone string) *model.Response {
 	if !cfg.RFC6762AppendixG {
 		return nil
 	}
 
-	return sudnNXDomain(request, cfg)
+	return sudnNXDomain(request, cfg, zone)
 }
 
 // sudnLocallyServed answers zone, an entry of the IANA Locally-Served DNS Zones
-// registry, locally instead of forwarding it (RFC 6303 Section 3). It behaves
-// like an empty zone, minus the SOA and NS records an RFC 6303 zone would
-// carry: the apex has no data, and every name below it is NXDOMAIN.
+// registry, like the empty zone of RFC 6303 Section 3, minus its NS record:
+// the apex holds only an SOA record, and every name below it is NXDOMAIN.
+// Negative answers carry the SOA so that downstream caches can cache them
+// (RFC 2308).
 //
-// The one exception is DS at the apex. The zone has an insecure delegation in
-// the signed parent, so that query is forwarded to give validating clients the
-// parent's proof that no DS exists. A DS for a name below the apex belongs to
-// the local zone and is answered locally like any other type.
-func sudnLocallyServed(zone string) sudnHandler {
-	return func(request *model.Request, cfg *config.SUDN) *model.Response {
-		q := request.Req.Question[0]
-		isApex := strings.EqualFold(q.Name, zone)
+// DS at the apex is answered locally as well, with NODATA and no SOA, since that
+// record belongs to the parent zone. Many public resolvers answer it with an
+// NXDOMAIN that has no DNSSEC proof, which blocky's own validation would turn
+// into SERVFAIL.
+func sudnLocallyServed(request *model.Request, _ *config.SUDN, zone string) *model.Response {
+	q := request.Req.Question[0]
+	soa := util.CreateSOAForNegativeResponse(dns.Question{Name: zone}, sudnNegativeTTL)
 
-		if !isApex {
-			return sudnNXDomain(request, cfg)
-		}
+	if !strings.EqualFold(q.Name, zone) {
+		response := newSUDNResponse(request, dns.RcodeNameError)
+		response.Res.Ns = []dns.RR{soa}
 
-		if q.Qtype == dns.TypeDS {
-			return nil
-		}
-
-		return sudnNoData(request, cfg)
+		return response
 	}
+
+	response := newSUDNResponse(request, dns.RcodeSuccess)
+
+	switch q.Qtype {
+	case dns.TypeSOA:
+		soa.Hdr.Name = q.Name
+		response.Res.Answer = []dns.RR{soa}
+	case dns.TypeDS:
+		// DS at the apex belongs to the parent zone, so the zone's own SOA
+		// doesn't belong in the answer.
+	default:
+		response.Res.Ns = []dns.RR{soa}
+	}
+
+	return response
+}
+
+// sudnLocallyServedForwardApexDS is sudnLocallyServed for zones whose RFC
+// requires the DS query at the apex to be answered with the parent's proof
+// that no DS exists (RFC 8375 Section 4, RFC 9665 Section 8.4), so that query
+// is forwarded. A DS for a name below the apex belongs to the local zone and
+// is answered locally like any other type.
+func sudnLocallyServedForwardApexDS(request *model.Request, cfg *config.SUDN, zone string) *model.Response {
+	q := request.Req.Question[0]
+	if q.Qtype == dns.TypeDS && strings.EqualFold(q.Name, zone) {
+		return nil
+	}
+
+	return sudnLocallyServed(request, cfg, zone)
 }
