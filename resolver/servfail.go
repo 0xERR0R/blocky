@@ -1,10 +1,16 @@
 package resolver
 
 import (
+	"errors"
+
 	"github.com/0xERR0R/blocky/model"
 
 	"github.com/miekg/dns"
 )
+
+// errServFail is what a lookup of blocky's own reports when its upstream answered SERVFAIL and
+// it treats that as it treats an error. It says what happened, and holds no reply.
+var errServFail = errors.New("the upstream answered SERVFAIL")
 
 // isServFail reports whether response is a SERVFAIL: the one that was asked answered, and has
 // no answer.
