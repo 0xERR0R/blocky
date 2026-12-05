@@ -64,7 +64,7 @@ func NewCustomDNSResolver(cfg config.CustomDNS) *CustomDNSResolver {
 	clients := make(map[string]*customDNSView, len(cfg.ClientMapping))
 
 	for key, mapping := range cfg.ClientMapping {
-		view := newCustomDNSView(mappingRecords(mapping, cfg.CustomTTL.SecondsU32(), 0), dnsRecords)
+		view := newCustomDNSView(mappingRecords(mapping, cfg.CustomTTL.SecondsU32(), 0), dnsRecords, cfg.Rewrite)
 
 		// invalid identifiers are rejected when the config is loaded
 		ids, _ := config.ParseClientIdentifiers(key)
@@ -82,7 +82,7 @@ func NewCustomDNSResolver(cfg config.CustomDNS) *CustomDNSResolver {
 		createAnswerFromQuestion: util.CreateAnswerFromQuestion,
 		mapping:                  dnsRecords,
 		reverseAddresses:         reverse,
-		arpaAncestors:            arpaAncestorIndex(dnsRecords, reverse),
+		arpaAncestors:            arpaAncestorIndex(dnsRecords, reverse, cfg.Rewrite),
 		clients:                  newClientIndex(clients),
 	}
 }
@@ -107,7 +107,7 @@ func mappingRecords(mapping config.CustomDNSMapping, ttl uint32, extra int) conf
 // newCustomDNSView builds the view of a client whose own mapping is client. The
 // client resolves every name of both mappings to its own records, except a
 // global name that client holds too, so that one is left out of its PTR answers.
-func newCustomDNSView(client, global config.CustomDNSMapping) *customDNSView {
+func newCustomDNSView(client, global config.CustomDNSMapping, rewrite map[string]string) *customDNSView {
 	visible := make(config.CustomDNSMapping, len(global)+len(client))
 	maps.Copy(visible, global)
 	maps.Copy(visible, client)
@@ -117,21 +117,27 @@ func newCustomDNSView(client, global config.CustomDNSMapping) *customDNSView {
 	return &customDNSView{
 		mapping:          client,
 		reverseAddresses: reverse,
-		arpaAncestors:    arpaAncestorIndex(visible, reverse),
+		arpaAncestors:    arpaAncestorIndex(visible, reverse, rewrite),
 	}
 }
 
 // arpaAncestorIndex returns the ancestors in `arpa` of the mapped names and of the
-// reverse names of their addresses. These names exist without records of their own.
-func arpaAncestorIndex(records config.CustomDNSMapping, reverse map[string][]string) map[string]struct{} {
+// reverse names of their addresses in the special-use reverse zones, and the rewrite keys in `arpa` with their
+// ancestors. These names exist without records of their own.
+func arpaAncestorIndex(
+	records config.CustomDNSMapping, reverse map[string][]string, rewrite map[string]string,
+) map[string]struct{} {
 	ancestors := make(map[string]struct{})
+	addRewriteArpaNames(ancestors, rewrite)
 
 	for name := range records {
 		addArpaAncestors(ancestors, name)
 	}
 
 	for name := range reverse {
-		addArpaAncestors(ancestors, strings.TrimSuffix(name, "."))
+		if isSUDNReverseName(name) {
+			addArpaAncestors(ancestors, strings.TrimSuffix(name, "."))
+		}
 	}
 
 	return ancestors

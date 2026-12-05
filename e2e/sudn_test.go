@@ -114,6 +114,35 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 		})
 	})
 
+	Describe("A zone mapped with conditional below a locally-served zone", func() {
+		BeforeEach(func(ctx context.Context) {
+			blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
+				upstreams:
+				  groups:
+				    default:
+				      - moka
+				conditional:
+				  mapping:
+				    0.0.64.100.in-addr.arpa: moka
+				`))
+			Expect(err).Should(Succeed())
+		})
+
+		It("should answer NODATA, not NXDOMAIN, for the names above it", func(ctx context.Context) {
+			msg := util.NewMsgWithQuestion("0.64.100.in-addr.arpa.", PTR)
+			resp, err := doDNSRequest(ctx, blocky, msg)
+			Expect(err).Should(Succeed())
+			Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))
+			Expect(resp.Answer).Should(BeEmpty())
+			Expect(resp.Ns).Should(ConsistOf(beZoneSOA("64.100.in-addr.arpa.")))
+
+			msg = util.NewMsgWithQuestion("1.64.100.in-addr.arpa.", PTR)
+			resp, err = doDNSRequest(ctx, blocky, msg)
+			Expect(err).Should(Succeed())
+			Expect(resp.Rcode).Should(Equal(dns.RcodeNameError))
+		})
+	})
+
 	Describe("RFC 9665 service.arpa", func() {
 		When("SUDN is enabled (default)", func() {
 			BeforeEach(func(ctx context.Context) {

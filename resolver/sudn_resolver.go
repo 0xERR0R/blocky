@@ -269,7 +269,8 @@ func sudnRFC6762AppendixG(request *model.Request, cfg *config.SUDN, zone string)
 // (RFC 2308).
 //
 // A name that custom DNS or the hosts file holds records for exists, and so do
-// its ancestors (request.HasLocalRecords), so a query for another type of it gets
+// its ancestors and those of the zones mapped with conditional
+// (request.HasLocalRecords), so a query for another type of it gets
 // NODATA: a downstream cache keeps an NXDOMAIN for the name, whatever the type,
 // and for the names below it (RFC 8020), and would hide those records.
 //
@@ -328,6 +329,15 @@ func addArpaAncestors(names map[string]struct{}, name string) {
 
 		names[name] = struct{}{}
 	}
+}
+
+// isSUDNReverseName reports whether reverse, a reverse name as dns.ReverseAddr
+// returns it, lies in a zone of sudnHandlers. Only there does it matter whether
+// the name exists.
+func isSUDNReverseName(reverse string) bool {
+	_, _, found := searchDomainOrParent(sudnHandlers, reverse)
+
+	return found
 }
 
 // sudnLocallyServedForwardApexDS is sudnLocallyServed for zones whose RFC

@@ -51,6 +51,20 @@ func rewriteRequest(
 	return rewritten, originalNames
 }
 
+// addRewriteArpaNames adds the rewrite keys in `arpa` and their ancestors to names:
+// a key exists as the ancestor of the names it rewrites.
+func addRewriteArpaNames(names map[string]struct{}, rewriteMap map[string]string) {
+	for key := range rewriteMap {
+		key = util.ExtractDomainOnly(key)
+
+		if strings.HasSuffix(key, ".arpa") {
+			names[key] = struct{}{}
+		}
+
+		addArpaAncestors(names, key)
+	}
+}
+
 // rewriteDomain applies rewrite rules to a domain name
 func rewriteDomain(domain string, rewriteMap map[string]string) (string, string) {
 	if len(rewriteMap) == 0 {

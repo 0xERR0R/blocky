@@ -722,6 +722,8 @@ var _ = Describe("CustomDNSResolver", func() {
 		When("a query is received for an ancestor in arpa of a mapped name", func() {
 			BeforeEach(func() {
 				cfg.Mapping["nas.floor.home.arpa"] = []dns.RR{&dns.A{A: net.ParseIP("192.168.178.5")}}
+				cfg.Mapping["public.home.arpa"] = []dns.RR{&dns.A{A: net.ParseIP("203.0.113.5")}}
+				cfg.Rewrite = map[string]string{"custom.lan.home.arpa": "custom.domain"}
 			})
 
 			DescribeTable("calls the next resolver, marking the name as one with local records",
@@ -734,7 +736,11 @@ var _ = Describe("CustomDNSResolver", func() {
 				Entry("of the mapped name", "Floor.Home.Arpa.", true),
 				Entry("of its reverse name", "178.168.192.in-addr.arpa.", true),
 				Entry("of an unmapped address", "177.168.192.in-addr.arpa.", false),
+				Entry("of the reverse name of another mapped private address", "143.168.192.in-addr.arpa.", true),
+				Entry("of a public address", "113.0.203.in-addr.arpa.", false),
 				Entry("of no name", "other.home.arpa.", false),
+				Entry("a rewrite key", "custom.lan.home.arpa.", true),
+				Entry("of a rewrite key", "lan.home.arpa.", true),
 			)
 		})
 		When("Reverse DNS request uses a different case", func() {

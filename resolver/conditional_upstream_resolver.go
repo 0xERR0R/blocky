@@ -20,6 +20,10 @@ type ConditionalUpstreamResolver struct {
 	typed
 
 	mapping map[string]Resolver
+	// arpaAncestors holds the ancestors in `arpa` of the mapped domains and the
+	// rewrite keys in `arpa` with their ancestors: names that exist because a
+	// mapped or rewritten zone lies below them
+	arpaAncestors map[string]struct{}
 }
 
 // NewConditionalUpstreamResolver returns new resolver instance
@@ -46,11 +50,20 @@ func NewConditionalUpstreamResolver(
 		m[strings.ToLower(domain)] = r
 	}
 
+	// from the same keys that the mapping is searched with
+	arpaAncestors := make(map[string]struct{})
+	for domain := range m {
+		addArpaAncestors(arpaAncestors, domain)
+	}
+
+	addRewriteArpaNames(arpaAncestors, cfg.Rewrite)
+
 	r := ConditionalUpstreamResolver{
 		configurable: withConfig(&cfg),
 		typed:        withType("conditional_upstream"),
 
-		mapping: m,
+		mapping:       m,
+		arpaAncestors: arpaAncestors,
 	}
 
 	return &r, nil
@@ -80,6 +93,11 @@ func (r *ConditionalUpstreamResolver) processRequest(
 // Resolve uses the conditional resolver to resolve the query
 func (r *ConditionalUpstreamResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	ctx, logger := r.log(ctx)
+
+	// An ancestor of a mapped domain exists, so the next resolver must not deny it.
+	if _, ok := r.arpaAncestors[util.ExtractDomain(request.Req.Question[0])]; ok {
+		request.HasLocalRecords = true
+	}
 
 	// Apply domain rewrites if configured
 	original := request.Req
@@ -111,9 +129,12 @@ func (r *ConditionalUpstreamResolver) Resolve(ctx context.Context, request *mode
 	}
 
 	// The mapped resolver failed or had nothing: ask the rest of the chain,
-	// using the original name (`fallbackUpstream`).
+	// using the original name (`fallbackUpstream`). The name is in a mapped
+	// zone, so the rest of the chain must not deny that it exists.
 	if shouldFallbackUpstream(&r.cfg.RewriterConfig, response, err) {
 		logger.WithField("next_resolver", Name(r.next)).Trace("fallback to next resolver")
+
+		request.HasLocalRecords = true
 
 		return r.next.Resolve(ctx, request)
 	}
