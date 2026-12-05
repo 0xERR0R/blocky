@@ -179,7 +179,7 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 				Expect(err).Should(Succeed())
 			})
 
-			It("should answer NODATA, not NXDOMAIN, for its other types and its reverse name", func(ctx context.Context) {
+			It("should answer NODATA, not NXDOMAIN, for its other types, its reverse name and the names above that", func(ctx context.Context) {
 				msg := util.NewMsgWithQuestion("nas.service.arpa.", AAAA)
 				resp, err := doDNSRequest(ctx, blocky, msg)
 				Expect(err).Should(Succeed())
@@ -188,6 +188,13 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 				Expect(resp.Ns).Should(ConsistOf(beZoneSOA("service.arpa.")))
 
 				msg = util.NewMsgWithQuestion("5.178.168.192.in-addr.arpa.", dns.Type(dns.TypeSOA))
+				resp, err = doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Answer).Should(BeEmpty())
+				Expect(resp.Ns).Should(ConsistOf(beZoneSOA("168.192.in-addr.arpa.")))
+
+				msg = util.NewMsgWithQuestion("178.168.192.in-addr.arpa.", PTR)
 				resp, err = doDNSRequest(ctx, blocky, msg)
 				Expect(err).Should(Succeed())
 				Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))

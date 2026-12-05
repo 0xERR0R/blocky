@@ -173,6 +173,37 @@ var _ = Describe("HostsFileResolver", func() {
 			})
 		})
 
+		When("names in arpa have ancestors without records of their own", func() {
+			BeforeEach(func() {
+				tmpFile = tmpDir.CreateStringFile("hosts-arpa.txt",
+					"192.168.178.5 NAS.Floor.Home.Arpa",
+					"fd00::5 printer.lan",
+					"192.168.179.5 a.home.arpa b.room.home.arpa",
+					"192.168.179.6 a.home.arpa",
+				)
+
+				sutConfig.Sources = config.NewBytesSources(tmpFile.Path)
+			})
+
+			DescribeTable("marks a query for an ancestor as one for a name with local records",
+				func(qName string, hasLocalRecords bool) {
+					resp, err = sut.Resolve(ctx, newRequest(qName, dns.Type(dns.TypeSOA)))
+					Expect(err).Should(Succeed())
+					Expect(resp).ShouldNot(HaveResponseType(ResponseTypeHOSTSFILE))
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(Equal(hasLocalRecords))
+				},
+				Entry("of a name in home.arpa.", "floor.home.arpa.", true),
+				Entry("of a name in home.arpa., in upper case", "FLOOR.HOME.ARPA.", true),
+				Entry("of a reverse name", "178.168.192.in-addr.arpa.", true),
+				Entry("of an IPv6 reverse name", "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa.", true),
+				Entry("the reverse name itself", "5.178.168.192.in-addr.arpa.", true),
+				Entry("of no name", "other.home.arpa.", false),
+				Entry("of no address", "177.168.192.in-addr.arpa.", false),
+				Entry("of an alias whose host a later entry replaced", "room.home.arpa.", true),
+				Entry("the reverse name of that alias's address", "5.179.168.192.in-addr.arpa.", true),
+			)
+		})
+
 		When("names are written with upper case letters", func() {
 			BeforeEach(func() {
 				tmpFile = tmpDir.CreateStringFile("hosts-mixed-case.txt",

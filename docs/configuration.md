@@ -1587,8 +1587,8 @@ IPv4 reverse zones (`10.in-addr.arpa.`, `16.172.in-addr.arpa.` to `31.172.in-add
 `service.arpa.` ([RFC 9665](https://www.rfc-editor.org/rfc/rfc9665), used by Thread and Matter devices). The zone
 apex holds only an SOA record, every name below it is NXDOMAIN, and negative answers carry the zone's SOA with a
 TTL of 5 minutes, so downstream caches can cache them. A name in these zones that [custom DNS](#custom-dns) or the
-[hosts file](#hosts-file) has records for, including the reverse name of its address, exists: queries for its other
-types get NODATA instead. For `home.arpa.` and `service.arpa.`, DS queries for the zone
+[hosts file](#hosts-file) has records for, including the reverse name of its address, exists, and so do the names above it in
+the zone: queries for their other types get NODATA instead. For `home.arpa.` and `service.arpa.`, DS queries for the zone
 apex are forwarded, as their RFCs require, so DNSSEC-validating clients receive the parent zone's proof that the
 zones are unsigned. For the reverse zones they are answered locally with NODATA, because many public resolvers
 answer them without that proof. DNSSEC-validating clients behind blocky need these reverse zones as negative trust

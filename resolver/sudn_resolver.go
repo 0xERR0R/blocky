@@ -268,9 +268,10 @@ func sudnRFC6762AppendixG(request *model.Request, cfg *config.SUDN, zone string)
 // Negative answers carry the SOA so that downstream caches can cache them
 // (RFC 2308).
 //
-// A name that custom DNS or the hosts file holds records for exists, so a query
-// for another type of it gets NODATA: a downstream cache keeps an NXDOMAIN for
-// the name, whatever the type, and would hide those records.
+// A name that custom DNS or the hosts file holds records for exists, and so do
+// its ancestors (request.HasLocalRecords), so a query for another type of it gets
+// NODATA: a downstream cache keeps an NXDOMAIN for the name, whatever the type,
+// and for the names below it (RFC 8020), and would hide those records.
 //
 // DS at the apex is answered locally as well, with NODATA and no SOA, since that
 // record belongs to the parent zone. Many public resolvers answer it with an
@@ -306,6 +307,27 @@ func sudnLocallyServed(request *model.Request, _ *config.SUDN, zone string) *mod
 	}
 
 	return response
+}
+
+// addArpaAncestors adds the ancestors of name below `arpa`, if it is a name in
+// `arpa`, to names: the locally-served zones are all in `arpa`, and an ancestor
+// of an existing name exists as well (RFC 8020), even without records of its own.
+// name is lower case, without the trailing dot.
+func addArpaAncestors(names map[string]struct{}, name string) {
+	const arpa = "arpa"
+
+	if !strings.HasSuffix(name, "."+arpa) {
+		return
+	}
+
+	for {
+		name = name[strings.IndexByte(name, '.')+1:]
+		if name == arpa {
+			return
+		}
+
+		names[name] = struct{}{}
+	}
 }
 
 // sudnLocallyServedForwardApexDS is sudnLocallyServed for zones whose RFC

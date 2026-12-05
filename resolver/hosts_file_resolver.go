@@ -65,10 +65,13 @@ func (r *HostsFileResolver) LogConfig(logger *logrus.Entry) {
 }
 
 // handleReverseDNS answers a PTR query for the reverse name of an address in the hosts
-// files. A query for another type at such a name goes to the next resolver, marked as one
-// for a name that exists.
+// files. A query for another type at such a name is marked as one for an existing name
+// by Resolve, which finds the reverse name in arpaNames.
 func (r *HostsFileResolver) handleReverseDNS(request *model.Request) *model.Response {
 	question := request.Req.Question[0]
+	if question.Qtype != dns.TypePTR {
+		return nil
+	}
 
 	questionIP, err := util.ParseIPFromArpaAddr(question.Name)
 	if err != nil {
@@ -78,12 +81,6 @@ func (r *HostsFileResolver) handleReverseDNS(request *model.Request) *model.Resp
 
 	hostNames := r.lookupHostNames(questionIP)
 	if len(hostNames) == 0 {
-		return nil
-	}
-
-	if question.Qtype != dns.TypePTR {
-		request.HasLocalRecords = true
-
 		return nil
 	}
 
@@ -159,6 +156,7 @@ func (r *HostsFileResolver) Resolve(ctx context.Context, request *model.Request)
 		return model.NewResponseWithAnswers(request, response, model.ResponseTypeHOSTSFILE, "HOSTS FILE"), nil
 	}
 
+	// the name exists, so the next resolver must not deny it
 	if r.hosts.hasName(domain) {
 		request.HasLocalRecords = true
 	}
@@ -233,6 +231,8 @@ func (r *HostsFileResolver) loadSources(ctx context.Context) error {
 		return fmt.Errorf("failed to load hosts file sources: %w", err)
 	}
 
+	newHosts.indexArpaNames()
+
 	r.hosts = newHosts
 
 	return nil
@@ -280,6 +280,11 @@ func (r *HostsFileResolver) parseFile(
 type splitHostsFileData struct {
 	v4 hostsFileData
 	v6 hostsFileData
+
+	// arpaNames holds the other names in `arpa` that exist through the hosts
+	// files: the reverse names of their addresses, and the ancestors of those and
+	// of their names in `arpa` (see indexArpaNames).
+	arpaNames map[string]struct{}
 }
 
 func newSplitHostsDataWithSameCapacity(other splitHostsFileData) splitHostsFileData {
@@ -308,9 +313,52 @@ func (d splitHostsFileData) getIP(qType dns.Type, domain string) net.IP {
 	return nil
 }
 
-// hasName reports whether domain has an address of either IP version.
+// hasName reports whether domain exists through the hosts files: it has an address of
+// either IP version, or it is one of arpaNames.
 func (d splitHostsFileData) hasName(domain string) bool {
+	if _, ok := d.arpaNames[domain]; ok {
+		return true
+	}
+
 	return d.v4.getIP(domain) != nil || d.v6.getIP(domain) != nil
+}
+
+// indexArpaNames fills arpaNames from the loaded hosts and aliases. The aliases are
+// indexed on their own: a later entry for the same name replaces the host, but not the
+// aliases of the earlier one.
+func (d *splitHostsFileData) indexArpaNames() {
+	d.arpaNames = make(map[string]struct{})
+	seenIPs := make(map[string]struct{})
+
+	addName := func(name string, ip net.IP) {
+		addArpaAncestors(d.arpaNames, name)
+
+		key := string(ip)
+		if _, ok := seenIPs[key]; ok {
+			return
+		}
+
+		seenIPs[key] = struct{}{}
+
+		reverse, err := dns.ReverseAddr(ip.String())
+		if err != nil {
+			return
+		}
+
+		reverse = strings.TrimSuffix(reverse, ".")
+		d.arpaNames[reverse] = struct{}{}
+		addArpaAncestors(d.arpaNames, reverse)
+	}
+
+	for _, data := range []hostsFileData{d.v4, d.v6} {
+		for name, host := range data.hosts {
+			addName(name, host.IP)
+		}
+
+		for alias, ip := range data.aliases {
+			addName(alias, ip)
+		}
+	}
 }
 
 func (d splitHostsFileData) add(entry *parsers.HostsFileEntry) {

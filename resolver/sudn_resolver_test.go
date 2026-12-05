@@ -3,6 +3,8 @@ package resolver
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/0xERR0R/blocky/config"
@@ -371,6 +373,21 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 		)
 	})
 })
+
+var _ = DescribeTable("addArpaAncestors",
+	func(name string, expected []string) {
+		names := map[string]struct{}{}
+		addArpaAncestors(names, name)
+		Expect(slices.Collect(maps.Keys(names))).Should(ConsistOf(expected))
+	},
+	Entry("name in home.arpa", "nas.floor.home.arpa", []string{"floor.home.arpa", "home.arpa"}),
+	Entry("reverse name", "5.178.168.192.in-addr.arpa",
+		[]string{"178.168.192.in-addr.arpa", "168.192.in-addr.arpa", "192.in-addr.arpa", "in-addr.arpa"}),
+	Entry("child of arpa", "home.arpa", []string{}),
+	Entry("arpa itself", "arpa", []string{}),
+	Entry("name outside arpa", "nas.home.lan", []string{}),
+	Entry("name ending in arpa without a dot", "nas.notarpa", []string{}),
+)
 
 // haveSOAOwners matches a response whose authority section holds SOA records
 // owned by exactly the given names.

@@ -39,6 +39,7 @@ type CustomDNSResolver struct {
 	createAnswerFromQuestion createAnswerFunc
 	mapping                  config.CustomDNSMapping
 	reverseAddresses         map[string][]string
+	arpaAncestors            map[string]struct{}
 	clients                  clientIndex[*customDNSView]
 }
 
@@ -48,6 +49,7 @@ type CustomDNSResolver struct {
 type customDNSView struct {
 	mapping          config.CustomDNSMapping
 	reverseAddresses map[string][]string
+	arpaAncestors    map[string]struct{}
 }
 
 // NewCustomDNSResolver creates new resolver instance
@@ -71,13 +73,16 @@ func NewCustomDNSResolver(cfg config.CustomDNS) *CustomDNSResolver {
 		}
 	}
 
+	reverse := reverseIndex(dnsRecords)
+
 	return &CustomDNSResolver{
 		configurable: withConfig(&cfg),
 		typed:        withType("custom_dns"),
 
 		createAnswerFromQuestion: util.CreateAnswerFromQuestion,
 		mapping:                  dnsRecords,
-		reverseAddresses:         reverseIndex(dnsRecords),
+		reverseAddresses:         reverse,
+		arpaAncestors:            arpaAncestorIndex(dnsRecords, reverse),
 		clients:                  newClientIndex(clients),
 	}
 }
@@ -107,10 +112,29 @@ func newCustomDNSView(client, global config.CustomDNSMapping) *customDNSView {
 	maps.Copy(visible, global)
 	maps.Copy(visible, client)
 
+	reverse := reverseIndex(visible)
+
 	return &customDNSView{
 		mapping:          client,
-		reverseAddresses: reverseIndex(visible),
+		reverseAddresses: reverse,
+		arpaAncestors:    arpaAncestorIndex(visible, reverse),
 	}
+}
+
+// arpaAncestorIndex returns the ancestors in `arpa` of the mapped names and of the
+// reverse names of their addresses. These names exist without records of their own.
+func arpaAncestorIndex(records config.CustomDNSMapping, reverse map[string][]string) map[string]struct{} {
+	ancestors := make(map[string]struct{})
+
+	for name := range records {
+		addArpaAncestors(ancestors, name)
+	}
+
+	for name := range reverse {
+		addArpaAncestors(ancestors, strings.TrimSuffix(name, "."))
+	}
+
+	return ancestors
 }
 
 func reverseIndex(records config.CustomDNSMapping) map[string][]string {
@@ -331,6 +355,16 @@ func (r *CustomDNSResolver) Resolve(ctx context.Context, request *model.Request)
 	ctx, logger := r.log(ctx)
 
 	view := r.clientView(request)
+
+	arpaAncestors := r.arpaAncestors
+	if view != nil {
+		arpaAncestors = view.arpaAncestors
+	}
+
+	// the name exists, so the next resolver must not deny it
+	if _, ok := arpaAncestors[util.ExtractDomain(request.Req.Question[0])]; ok {
+		request.HasLocalRecords = true
+	}
 
 	reverseResp := r.handleReverseDNS(request, view)
 	if reverseResp != nil {
