@@ -185,4 +185,31 @@ var _ = Describe("Server with an upstream that answers SERVFAIL", func() {
 		Entry("before the upstream answers", later, time.Duration(0)),
 		Entry("after the upstream answered (unchanged)", time.Duration(0), later),
 	)
+
+	DescribeTable("passes on the SERVFAIL of a conditional upstream under the name that the client asked for",
+		func(ctx context.Context, raced bool, upstreamLater, bootstrapLater time.Duration) {
+			var upstreamDelay, bootstrapDelay atomic.Int64
+
+			upstream := failing(&upstreamDelay)
+			cfg := newConfig(answering())
+			cfg.BootstrapDNS = config.BootstrapDNS{{Upstream: failing(&bootstrapDelay)}}
+			cfg.Conditional.Rewrite = map[string]string{"example.org": "example.net"}
+			cfg.Conditional.Mapping.Upstreams = map[string][]config.Upstream{"example.net": {upstream}}
+			if raced {
+				cfg.Conditional.Mapping.Upstreams["example.net"] = []config.Upstream{upstream, byName(upstream)}
+			}
+
+			query := serve(ctx, cfg)
+
+			upstreamDelay.Store(int64(upstreamLater))
+			bootstrapDelay.Store(int64(bootstrapLater))
+
+			expectUpstreamFailure(query("www.example.org."))
+		},
+		Entry("which is the only one", false, time.Duration(0), time.Duration(0)),
+		Entry("when the bootstrap lookup for another one, raced with it, gets SERVFAIL before it answers",
+			true, later, time.Duration(0)),
+		Entry("when the bootstrap lookup for another one, raced with it, gets SERVFAIL after it answered",
+			true, time.Duration(0), later),
+	)
 })

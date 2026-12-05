@@ -118,6 +118,19 @@ func (r *ConditionalUpstreamResolver) Resolve(ctx context.Context, request *mode
 		return r.next.Resolve(ctx, request)
 	}
 
+	// An upstream's SERVFAIL can come in an UpstreamServerError. In the reply that it holds to
+	// the rewritten query, the question gets the name that the upstream was asked, as
+	// internalResolve does for a response, and rewrites are reverted.
+	if err != nil && rewritten != nil {
+		if upstreamErr := ReplyTo(rewritten, err); upstreamErr != nil {
+			if len(upstreamErr.Msg.Question) > 0 {
+				upstreamErr.Msg.Question[0].Name = rewritten.Question[0].Name
+			}
+
+			revertRewritesInResponse(upstreamErr.Msg, originalNames)
+		}
+	}
+
 	if err != nil {
 		return nil, err
 	}

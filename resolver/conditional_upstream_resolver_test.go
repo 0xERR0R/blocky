@@ -3,6 +3,8 @@ package resolver
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 
 	"github.com/0xERR0R/blocky/config"
 	. "github.com/0xERR0R/blocky/helpertest"
@@ -429,6 +431,154 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 				// no call to next resolver
 				Expect(m.Calls).Should(BeEmpty())
 			})
+		})
+	})
+
+	Describe("SERVFAIL of the mapped upstream", func() {
+		ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}
+
+		// servfail answers SERVFAIL with an extended DNS error. A name that begins with "upper"
+		// comes back in upper case: the mocks copy the question of the request into the reply
+		// after this function.
+		servfail := func(request *dns.Msg) *dns.Msg {
+			if strings.HasPrefix(request.Question[0].Name, "upper.") {
+				request.Question[0].Name = strings.ToUpper(request.Question[0].Name)
+			}
+
+			response := new(dns.Msg)
+			response.Rcode = dns.RcodeServerFailure
+			response.SetEdns0(1232, false)
+			response.IsEdns0().Option = []dns.EDNS0{ede}
+
+			return response
+		}
+
+		// asError leaves the mapped upstream as it is configured: it is asked over UDP and TCP,
+		// which deliver its SERVFAIL as an UpstreamServerError
+		asError := func() {}
+
+		// asResponse makes the mapped upstream one that is asked over HTTPS, which delivers its
+		// SERVFAIL as a response
+		asResponse := func() {
+			upstream := newUpstreamResolverUnchecked(
+				newUpstreamConfig(newTestDOHUpstream(servfail), defaultUpstreamsConfig), systemResolverBootstrap)
+			upstream.upstreamClient.(*httpUpstreamClient).client.Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify = true
+
+			sut.mapping["failing.box"] = newParallelBestResolver(
+				config.NewUpstreamGroup("failing.box", defaultUpstreamsConfig, nil), []Resolver{upstream})
+		}
+
+		// replyMsg returns the message that ReplyTo finds in err as the reply to query, or nil
+		replyMsg := func(query *dns.Msg, err error) *dns.Msg {
+			if upstreamErr := ReplyTo(query, err); upstreamErr != nil {
+				return upstreamErr.Msg
+			}
+
+			return nil
+		}
+
+		BeforeEach(func() {
+			sutConfig.Mapping.Upstreams["failing.box"] = []config.Upstream{
+				NewMockUDPUpstreamServer().WithAnswerFn(servfail).Start(),
+			}
+			sutConfig.Rewrite = map[string]string{"source.test": "failing.box"}
+		})
+
+		DescribeTable("delivered as an UpstreamServerError, is returned as an error that holds the reply to the query as it was asked",
+			func(name string) {
+				request := newRequest(name, A)
+				request.Req.SetEdns0(1232, false)
+
+				_, err := sut.Resolve(ctx, request)
+				Expect(err).Should(HaveOccurred())
+
+				reply := replyMsg(request.Req, err)
+				Expect(reply).ShouldNot(BeNil())
+				Expect(reply.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(reply.Id).Should(Equal(request.Req.Id))
+				Expect(reply.Question[0].Name).Should(Equal(name))
+				Expect(reply.IsEdns0().Option).Should(ContainElement(ede))
+
+				// no call to next resolver
+				Expect(m.Calls).Should(BeEmpty())
+			},
+			Entry("for a rewritten name", "www.source.test."),
+			Entry("for a rewritten name that the upstream answers in upper case", "upper.source.test."),
+			Entry("for a name that no rewrite applies to (unchanged)", "www.failing.box."),
+		)
+
+		DescribeTable("delivered as a response, is the response to the query as it was asked (unchanged)",
+			func(name string) {
+				asResponse()
+
+				request := newRequest(name, A)
+				request.Req.SetEdns0(1232, false)
+
+				resp, err := sut.Resolve(ctx, request)
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(
+					SatisfyAll(
+						HaveNoAnswer(),
+						HaveResponseType(ResponseTypeCONDITIONAL),
+						HaveReason("CONDITIONAL"),
+						HaveReturnCode(dns.RcodeServerFailure),
+					))
+				Expect(resp.Res.Id).Should(Equal(request.Req.Id))
+				Expect(resp.Res.Question[0].Name).Should(Equal(name))
+				Expect(resp.Res.IsEdns0().Option).Should(ContainElement(ede))
+
+				// no call to next resolver
+				Expect(m.Calls).Should(BeEmpty())
+			},
+			Entry("for a rewritten name", "www.source.test."),
+			Entry("for a name that no rewrite applies to", "www.failing.box."),
+		)
+
+		When("fallbackUpstream is set", func() {
+			BeforeEach(func() {
+				sutConfig.FallbackUpstream = true
+			})
+
+			DescribeTable("should ask the next resolver with the original name (unchanged)",
+				func(delivered func()) {
+					delivered()
+
+					var seen *string
+
+					m, seen = newRecordingResolver(A, "192.192.192.192")
+					sut.Next(m)
+
+					Expect(sut.Resolve(ctx, newRequest("www.source.test.", A))).
+						Should(HaveResponseType(ResponseTypeRESOLVED))
+
+					Expect(*seen).Should(Equal("www.source.test."))
+				},
+				Entry("delivered as an UpstreamServerError", asError),
+				Entry("delivered as a response", asResponse),
+			)
+		})
+
+		It("is not the reply to the query when it answers the bootstrap lookup for the mapped upstream (unchanged)", func() {
+			bootstrap, err := NewBootstrap(ctx, &config.Config{
+				BootstrapDNS: config.BootstrapDNS{{Upstream: NewMockUDPUpstreamServer().WithAnswerFn(servfail).Start()}},
+				Upstreams:    defaultUpstreamsConfig,
+			})
+			Expect(err).Should(Succeed())
+
+			sutConfig.Mapping.Upstreams["failing.box"] = []config.Upstream{
+				{Net: config.NetProtocolTcpUdp, Host: "dns.example.net", Port: 53},
+			}
+			sut, _ = NewConditionalUpstreamResolver(ctx, sutConfig, defaultUpstreamsConfig, bootstrap)
+			sut.Next(m)
+
+			request := newRequest("www.source.test.", A)
+			_, err = sut.Resolve(ctx, request)
+
+			upstreamErr, ok := errors.AsType[*UpstreamServerError](err)
+			Expect(ok).Should(BeTrue())
+			Expect(upstreamErr.Msg.Question[0].Name).Should(Equal("dns.example.net."))
+			Expect(replyMsg(request.Req, err)).Should(BeNil())
+			Expect(m.Calls).Should(BeEmpty())
 		})
 	})
 })
