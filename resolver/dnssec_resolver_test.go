@@ -269,9 +269,9 @@ var _ = Describe("DNSSECResolver", func() {
 					(*dns.Msg)(nil), dns.ExtendedErrorCodeNoReachableAuthority, "no reply to the DNSKEY query for ."),
 				Entry("Network Error for a truncated reply",
 					&dns.Msg{Truncated: true}, dns.ExtendedErrorCodeNetworkError, "truncated reply to the DNSKEY query for ."),
-				Entry("DNSKEY Missing for a server failure",
-					&dns.Msg{Rcode: dns.RcodeServerFailure}, dns.ExtendedErrorCodeDNSKEYMissing,
-					"SERVFAIL reply to the DNSKEY query for ."),
+				Entry("No Reachable Authority for a server failure, which is no reply",
+					&dns.Msg{Rcode: dns.RcodeServerFailure}, dns.ExtendedErrorCodeNoReachableAuthority,
+					"no reply to the DNSKEY query for ."),
 				Entry("DNSKEY Missing for a reply without the keys",
 					&dns.Msg{}, dns.ExtendedErrorCodeDNSKEYMissing,
 					"no records of the DNSKEY RRset in the reply to the DNSKEY query for ."),
@@ -1188,15 +1188,38 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(sut.failureCache.TotalCount()).Should(Equal(0))
 			})
 
+			// With SERVFAIL the upstream says that it failed, after its own tries: that is no reply to
+			// the lookup either. The lookup is made once, and the question is not asked again.
+			It("does not ask again when a lookup of the validation got SERVFAIL, and refuses the query", func() {
+				// The reply is authentic, and the upstream answers the first query for the keys of its
+				// zone with SERVFAIL
+				replies = []*dns.Msg{{Answer: signed(a)}}
+				keys = []*dns.Msg{{Rcode: dns.RcodeServerFailure}, {Answer: signed(key)}}
+				once := map[uint16]int{dns.TypeA: 1, dns.TypeDNSKEY: 1}
+
+				ede := told(resolve())
+				Expect(ede.InfoCode).Should(Equal(dns.ExtendedErrorCodeNoReachableAuthority))
+				Expect(ede.ExtraText).Should(ContainSubstring("no reply to the DNSKEY query for example.com."))
+				Expect(asked).Should(Equal(once))
+
+				// The query is refused for its second with that error, and nothing is asked for it
+				failure, _ := kept()
+				Expect(failure.refused).Should(Equal(time.Second))
+
+				Expect(told(resolve()).InfoCode).Should(Equal(dns.ExtendedErrorCodeNoReachableAuthority))
+				Expect(asked).Should(Equal(once))
+			})
+
 			It("asks again when a lookup of the validation got a reply that does not answer it", func() {
 				// The reply is authentic, and the upstream answers every query for the keys of its zone
-				// with a server failure. Each validation makes that lookup twice.
+				// with a reply that does not hold them. Each validation makes that lookup twice.
 				replies = []*dns.Msg{{Answer: signed(a)}}
-				keys = []*dns.Msg{{Rcode: dns.RcodeServerFailure}}
+				keys = []*dns.Msg{{}}
 
 				ede := told(resolve())
 				Expect(ede.InfoCode).Should(Equal(dns.ExtendedErrorCodeDNSKEYMissing))
-				Expect(ede.ExtraText).Should(ContainSubstring("SERVFAIL reply to the DNSKEY query for example.com."))
+				Expect(ede.ExtraText).Should(ContainSubstring(
+					"no records of the DNSKEY RRset in the reply to the DNSKEY query for example.com."))
 				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 4}))
 				Expect(sut.failureCache.TotalCount()).Should(Equal(1))
 			})
@@ -1204,9 +1227,9 @@ var _ = Describe("DNSSECResolver", func() {
 			// and its second try got none
 			It("does not ask again when the second try of a lookup got no reply", func() {
 				// The reply is authentic. The upstream answers the first query for the keys of its zone
-				// with a server failure, and fails the second.
+				// without them, and fails the second.
 				replies = []*dns.Msg{{Answer: signed(a)}}
-				keys = []*dns.Msg{{Rcode: dns.RcodeServerFailure}, nil, {Answer: signed(key)}}
+				keys = []*dns.Msg{{}, nil, {Answer: signed(key)}}
 
 				ede := told(resolve())
 				Expect(ede.InfoCode).Should(Equal(dns.ExtendedErrorCodeNoReachableAuthority))
