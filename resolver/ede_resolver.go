@@ -66,6 +66,12 @@ func (r *EDEResolver) addExtraReasoning(res *model.Response) {
 		return
 	}
 
+	// Any other SERVFAIL is no answer of its response type, which tells where an answer came
+	// from and not why a query failed: it keeps the extended error that it has, and gets none
+	if res.Res.Rcode == dns.RcodeServerFailure && res.RType != model.ResponseTypeBOGUS {
+		return
+	}
+
 	edeOption := new(dns.EDNS0_EDE)
 	edeOption.InfoCode = infocode
 	edeOption.ExtraText = truncateText(res.Reason, maxEDETextLength)
