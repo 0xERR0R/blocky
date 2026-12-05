@@ -1006,6 +1006,53 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(asked[dns.TypeA]).Should(Equal(2), "the question is not asked a third time")
 			})
 
+			// An upstream's SERVFAIL is no answer: it is not validated, and it is no validation failure
+			When("the upstream answers SERVFAIL", func() {
+				var servFail *dns.Msg
+
+				BeforeEach(func() {
+					servFail = new(dns.Msg)
+					servFail.Rcode = dns.RcodeServerFailure
+					util.SetEdns0Option(servFail, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError})
+				})
+
+				It("passes it on as the failure it is, built for the query, and keeps no failure", func() {
+					replies = []*dns.Msg{servFail, {Answer: signed(a)}}
+
+					resp := resolve()
+					Expect(resp.RType).Should(Equal(model.ResponseTypeRESOLVED))
+					Expect(resp.Res).Should(Equal(servFailFor(request.Req, servFail)))
+					Expect(asked[dns.TypeA]).Should(Equal(1), "a SERVFAIL is not asked for again")
+					Expect(asked[dns.TypeDNSKEY]).Should(Equal(0), "a SERVFAIL is not validated")
+					Expect(sut.failureCache.TotalCount()).Should(Equal(0))
+
+					// The upstream has recovered: the next query is asked, and its reply validated
+					resp = resolve()
+					Expect(resp.Res.Rcode).Should(Equal(dns.RcodeSuccess))
+					Expect(resp.Res.AuthenticatedData).Should(BeTrue())
+					Expect(asked[dns.TypeA]).Should(Equal(2))
+				})
+
+				It("passes it on like that for a client that set CD", func() {
+					replies = []*dns.Msg{servFail}
+					request.Req.CheckingDisabled = true
+
+					Expect(resolve().Res).Should(Equal(servFailFor(request.Req, servFail)))
+				})
+
+				It("lets the failure of the first reply stand, and keeps it, if the second reply is a SERVFAIL", func() {
+					replies = []*dns.Msg{{Answer: []dns.RR{a}}, servFail, {Answer: signed(a)}}
+
+					// The first reply has no RRSIG. The SERVFAIL is no second reply to validate
+					Expect(told(resolve()).InfoCode).Should(Equal(dns.ExtendedErrorCodeRRSIGsMissing))
+					Expect(asked[dns.TypeA]).Should(Equal(2))
+
+					// The question has failed twice: it is refused with the same error, and not asked
+					Expect(told(resolve()).InfoCode).Should(Equal(dns.ExtendedErrorCodeRRSIGsMissing))
+					Expect(asked[dns.TypeA]).Should(Equal(2))
+				})
+			})
+
 			It("answers SERVFAIL with the extended error of the first validation without a second reply", func() {
 				replies = []*dns.Msg{{Answer: []dns.RR{a}}, nil, {Answer: []dns.RR{a}}}
 
