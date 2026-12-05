@@ -54,15 +54,6 @@ const (
 	transportUDP = "udp"
 )
 
-// UpstreamServerError wraps a response with RCode ServFail so no other resolver tries to use it.
-type UpstreamServerError struct {
-	Msg *dns.Msg
-}
-
-func (e *UpstreamServerError) Error() string {
-	return "upstream server failed"
-}
-
 type upstreamConfig struct {
 	config.Upstreams
 	config.Upstream

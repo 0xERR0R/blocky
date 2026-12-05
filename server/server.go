@@ -1017,13 +1017,10 @@ func (s *Server) resolve(ctx context.Context, request *model.Request) (response 
 	default:
 		var err error
 
+		// An error means that there is no reply: an upstream's SERVFAIL is a response
 		response, err = s.queryResolver.Resolve(ctx, request)
 		if err != nil {
-			if upstreamErr, ok := errors.AsType[*resolver.UpstreamServerError](err); ok {
-				response = &model.Response{Res: upstreamErr.Msg, RType: model.ResponseTypeRESOLVED, Reason: upstreamErr.Error()}
-			} else {
-				return nil, fmt.Errorf("query resolution failed: %w", err)
-			}
+			return nil, fmt.Errorf("query resolution failed: %w", err)
 		}
 	}
 
