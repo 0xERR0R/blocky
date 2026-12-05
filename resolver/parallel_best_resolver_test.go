@@ -278,6 +278,47 @@ var _ = Describe("ParallelBestResolver", Label("parallelBestResolver"), func() {
 					Expect(err).Should(HaveOccurred())
 				})
 			})
+			When("one resolver answers SERVFAIL", func() {
+				// servFail answers SERVFAIL at once
+				servFail := func() config.Upstream {
+					return NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeServerFailure).Start()
+				}
+
+				When("the other answers later", func() {
+					BeforeEach(func() {
+						slow := NewMockUDPUpstreamServer().
+							WithAnswerRR("example.com 123 IN A 123.124.122.123").
+							WithDelay(timeout / 2)
+						upstreams = []config.Upstream{servFail(), slow.Start()}
+					})
+					It("Should use the answer of the other (unchanged)", func() {
+						Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+							Should(
+								SatisfyAll(
+									BeDNSRecord("example.com.", A, "123.124.122.123"),
+									HaveReturnCode(dns.RcodeSuccess),
+								))
+					})
+				})
+				When("the other returns an error", func() {
+					BeforeEach(func() {
+						upstreams = []config.Upstream{servFail(), {Host: "wrong"}}
+					})
+					It("Should return the SERVFAIL as the response", func() {
+						Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+							Should(SatisfyAll(HaveNoAnswer(), HaveReturnCode(dns.RcodeServerFailure)))
+					})
+				})
+				When("the other answers SERVFAIL too", func() {
+					BeforeEach(func() {
+						upstreams = []config.Upstream{servFail(), servFail()}
+					})
+					It("Should return a SERVFAIL as the response", func() {
+						Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+							Should(SatisfyAll(HaveNoAnswer(), HaveReturnCode(dns.RcodeServerFailure)))
+					})
+				})
+			})
 		})
 		When("only 1 upstream resolvers is defined", func() {
 			BeforeEach(func() {
@@ -467,6 +508,37 @@ var _ = Describe("ParallelBestResolver", Label("parallelBestResolver"), func() {
 						request := newRequest("example.com.", A)
 						_, err := sut.Resolve(ctx, request)
 						Expect(err).Should(HaveOccurred())
+					})
+				})
+				When("one answers SERVFAIL", func() {
+					// Whichever of the two is asked first: the SERVFAIL is the first try or the second
+					servFail := func() config.Upstream {
+						return NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeServerFailure).Start()
+					}
+
+					When("the other answers", func() {
+						BeforeEach(func() {
+							answering := NewMockUDPUpstreamServer().WithAnswerRR("example.com 123 IN A 123.124.122.1")
+
+							upstreams = []config.Upstream{servFail(), answering.Start()}
+						})
+						It("Should return the answer of the other (unchanged)", func() {
+							for range 8 {
+								Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+									Should(BeDNSRecord("example.com.", A, "123.124.122.1"))
+							}
+						})
+					})
+					When("the other returns an error", func() {
+						BeforeEach(func() {
+							upstreams = []config.Upstream{servFail(), {Host: "wrong"}}
+						})
+						It("Should return the SERVFAIL as the response", func() {
+							for range 8 {
+								Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+									Should(SatisfyAll(HaveNoAnswer(), HaveReturnCode(dns.RcodeServerFailure)))
+							}
+						})
 					})
 				})
 			})

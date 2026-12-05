@@ -147,17 +147,29 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 			})
 		})
 		When("Configured DNS resolver returns ServFail", func() {
-			It("should return error", func() {
-				mockUpstream := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeServerFailure)
+			It("should return the SERVFAIL as the response, built for the query", func() {
+				// a SERVFAIL that says why, with an option of the upstream's own beside it
+				failed := new(dns.Msg)
+				failed.Rcode = dns.RcodeServerFailure
+				failed.SetEdns0(1232, false)
+				failed.IsEdns0().Option = []dns.EDNS0{
+					&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError},
+					&dns.EDNS0_NSID{Code: dns.EDNS0NSID, Nsid: "6e73"},
+				}
+
+				mockUpstream := NewMockUDPUpstreamServer().WithAnswerFn(func(*dns.Msg) *dns.Msg {
+					return failed.Copy()
+				})
 
 				sutConfig.Upstream = mockUpstream.Start()
 				sut := newUpstreamResolverUnchecked(sutConfig, nil)
 
-				_, err := sut.Resolve(ctx, newRequest("example.com.", A))
-				Expect(err).Should(HaveOccurred())
+				request := newRequest("example.com.", A)
+				request.Req.SetEdns0(1232, false)
 
-				var servErr *UpstreamServerError
-				Expect(errors.As(err, &servErr)).Should(BeTrue())
+				resp, err := sut.Resolve(ctx, request)
+				Expect(err).Should(Succeed())
+				Expect(resp.Res).Should(Equal(servFailFor(request.Req, failed)))
 			})
 		})
 		When("Timeout occurs", func() {
@@ -313,6 +325,43 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 			})
 		})
 
+		When("the UDP answer is SERVFAIL", func() {
+			servFail := func(req *dns.Msg) *dns.Msg {
+				resp := new(dns.Msg)
+				resp.SetRcode(req, dns.RcodeServerFailure)
+
+				return resp
+			}
+
+			It("asks again over TCP and returns the TCP answer (unchanged)", func() {
+				mockUpstream := newMockTCPUDPUpstreamServer(servFail, func(req *dns.Msg) *dns.Msg {
+					return replyWithRR(req, "example.com. 123 IN A 5.6.7.8")
+				})
+
+				sutConfig.Upstream = mockUpstream.Start()
+				sut := newUpstreamResolverUnchecked(sutConfig, nil)
+
+				Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+					Should(BeDNSRecord("example.com.", A, "5.6.7.8"))
+
+				Expect(mockUpstream.UDPCallCount()).Should(Equal(1))
+				Expect(mockUpstream.TCPCallCount()).Should(Equal(1))
+			})
+
+			It("returns the SERVFAIL as the response when TCP answers SERVFAIL too", func() {
+				mockUpstream := newMockTCPUDPUpstreamServer(servFail, servFail)
+
+				sutConfig.Upstream = mockUpstream.Start()
+				sut := newUpstreamResolverUnchecked(sutConfig, nil)
+
+				Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+					Should(SatisfyAll(HaveNoAnswer(), HaveReturnCode(dns.RcodeServerFailure)))
+
+				Expect(mockUpstream.UDPCallCount()).Should(Equal(1))
+				Expect(mockUpstream.TCPCallCount()).Should(Equal(1))
+			})
+		})
+
 		When("UDP is unreachable but TCP works", func() {
 			It("falls back to TCP and returns the TCP answer", func() {
 				mockUpstream := newMockTCPUDPUpstreamServer(
@@ -391,6 +440,27 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 
 				_, err := sut.Resolve(ctx, newRequest("example.com.", A))
 				Expect(err).Should(HaveOccurred())
+			})
+
+			It("returns that error for a SERVFAIL too, which is no reply to the query either", func() {
+				mockUpstream := newMockTCPUDPUpstreamServer(
+					func(req *dns.Msg) *dns.Msg {
+						resp := new(dns.Msg)
+						resp.SetRcode(req, dns.RcodeServerFailure)
+						resp.Question = []dns.Question{{
+							Name: "wrong.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET,
+						}}
+
+						return resp
+					},
+					nil, // TCP connections are refused, the handler is never reached
+				)
+
+				sutConfig.Upstream = mockUpstream.StartUDPOnly()
+				sut := newUpstreamResolverUnchecked(sutConfig, nil)
+
+				_, err := sut.Resolve(ctx, newRequest("example.com.", A))
+				Expect(err).Should(MatchError(ContainSubstring("question section doesn't match the request")))
 			})
 		})
 	})
@@ -1045,7 +1115,7 @@ var _ = Describe("UpstreamResolver connection pooling", Label("upstreamResolver"
 
 	Describe("TCP-only upstream client (DoT path)", func() {
 		When("the upstream responds with SERVFAIL", func() {
-			It("maps the response to an UpstreamServerError like the UDP/TCP path", func() {
+			It("returns the response like the UDP/TCP path", func() {
 				mockUpstream := newMockTCPUDPUpstreamServer(
 					nil, // a TCP-only client never dials UDP
 					func(req *dns.Msg) *dns.Msg {
@@ -1061,11 +1131,9 @@ var _ = Describe("UpstreamResolver connection pooling", Label("upstreamResolver"
 				client := &dnsUpstreamClient{tcpClient: &dns.Client{Net: transportTCP}}
 				url := client.fmtURL(net.ParseIP(upstream.Host), upstream.Port, "")
 
-				_, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, url)
-
-				var servErr *UpstreamServerError
-				Expect(errors.As(err, &servErr)).Should(BeTrue())
-				Expect(servErr.Msg.Rcode).Should(Equal(dns.RcodeServerFailure))
+				resp, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, url)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeServerFailure))
 			})
 		})
 	})

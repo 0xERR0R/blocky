@@ -2,7 +2,6 @@ package resolver
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -243,13 +242,19 @@ var _ = Describe("StrictResolver", Label("strictResolver"), func() {
 				}).Start()
 			}
 
-			// Expect the error to hold the SERVFAIL of servFail, as the server needs it to
-			// answer the client with that message.
-			expectUpstreamServFail := func(err error) {
-				upstreamErr, ok := errors.AsType[*UpstreamServerError](err)
-				Expect(ok).Should(BeTrue(), "error: %v", err)
-				Expect(upstreamErr.Msg.Rcode).Should(Equal(dns.RcodeServerFailure))
-				Expect(util.GetEdns0Option[*dns.EDNS0_EDE](upstreamErr.Msg)).Should(
+			// request is a query with EDNS, whose reply can have an extended DNS error
+			request := func() *Request {
+				request := newRequest("example.com.", A)
+				request.Req.SetEdns0(1232, false)
+
+				return request
+			}
+
+			// Expect the response to be the SERVFAIL of servFail, with its extended DNS error
+			expectUpstreamServFail := func(resp *Response, err error) {
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(util.GetEdns0Option[*dns.EDNS0_EDE](resp.Res)).Should(
 					HaveField("InfoCode", dns.ExtendedErrorCodeDNSBogus))
 			}
 
@@ -257,9 +262,18 @@ var _ = Describe("StrictResolver", Label("strictResolver"), func() {
 				BeforeEach(func() {
 					upstreams = []config.Upstream{servFail()}
 				})
-				It("returns an error that holds its SERVFAIL", func() {
-					_, err := sut.Resolve(ctx, newRequest("example.com.", A))
-					expectUpstreamServFail(err)
+				It("returns its SERVFAIL", func() {
+					expectUpstreamServFail(sut.Resolve(ctx, request()))
+				})
+			})
+			When("the next upstream answers SERVFAIL too", func() {
+				BeforeEach(func() {
+					next := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeServerFailure)
+
+					upstreams = []config.Upstream{servFail(), next.Start()}
+				})
+				It("returns the SERVFAIL of the first", func() {
+					expectUpstreamServFail(sut.Resolve(ctx, request()))
 				})
 			})
 			When("the next upstream times out", func() {
@@ -270,9 +284,8 @@ var _ = Describe("StrictResolver", Label("strictResolver"), func() {
 
 					upstreams = []config.Upstream{servFail(), slow.Start()}
 				})
-				It("returns an error that holds the SERVFAIL of the first", func() {
-					_, err := sut.Resolve(ctx, newRequest("example.com.", A))
-					expectUpstreamServFail(err)
+				It("returns the SERVFAIL of the first", func() {
+					expectUpstreamServFail(sut.Resolve(ctx, request()))
 				})
 			})
 			When("the next upstream answers", func() {

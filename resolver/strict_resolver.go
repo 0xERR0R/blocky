@@ -67,7 +67,10 @@ func (r *StrictResolver) String() string {
 func (r *StrictResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	ctx, logger := r.log(ctx)
 
-	var errs []error
+	var (
+		errs     []error
+		servFail *model.Response
+	)
 
 	// start with first resolver
 	for _, resolver := range *r.resolvers.Load() {
@@ -83,6 +86,17 @@ func (r *StrictResolver) Resolve(ctx context.Context, request *model.Request) (*
 			continue
 		}
 
+		if isServFail(resp) {
+			// try next upstream; the first SERVFAIL is the answer if none has another
+			logger.WithField("resolver", resolver.resolver).Debug("resolver answered SERVFAIL")
+
+			if servFail == nil {
+				servFail = resp
+			}
+
+			continue
+		}
+
 		if isDebugEnabled(logger) {
 			logger.WithFields(logrus.Fields{
 				"resolver":     *resolver,
@@ -93,8 +107,11 @@ func (r *StrictResolver) Resolve(ctx context.Context, request *model.Request) (*
 		return resp, nil
 	}
 
-	// Keep the upstreams' errors, as parallel_best does: an upstream's SERVFAIL comes as an
-	// UpstreamServerError, and the server answers the client with its message.
+	if servFail != nil {
+		return servFail, nil
+	}
+
+	// Keep the upstreams' errors, as parallel_best does
 	return nil, fmt.Errorf("resolution was not successful, no resolver returned an answer in time: %w",
 		errors.Join(errs...))
 }
