@@ -1,6 +1,8 @@
 package server
 
 import (
+	"strings"
+
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
@@ -14,6 +16,20 @@ import (
 // properties the response has to be normalized against are therefore captured before resolution
 // starts, and applied afterwards by normalizeResponse.
 type clientQuery struct {
+	// id and opcode are those of the query, which its reply has too (RFC 1035 §4.1.1).
+	id     uint16
+	opcode int
+
+	// question is the first question of the query, with its name in the letter case the client
+	// sent, and hasQuestion whether the query has one. A resolver may ask under another spelling
+	// and an upstream may answer under one; the reply has the client's.
+	question    dns.Question
+	hasQuestion bool
+
+	// checkingDisabled is the state of the CD bit in the query, which the reply copies
+	// (RFC 4035 §3.2.2).
+	checkingDisabled bool
+
 	// maxResponseSize is the largest response the client accepts, derived from its own EDNS0
 	// buffer size rather than the buffer the chain advertised upstream.
 	maxResponseSize int
@@ -41,24 +57,72 @@ func newClientQuery(request *model.Request) clientQuery {
 	do := opt != nil && opt.Do()
 
 	// like every other resolver in the chain, only the first question is considered
-	var qType uint16
+	var question dns.Question
 	if len(request.Req.Question) > 0 {
-		qType = request.Req.Question[0].Qtype
+		question = request.Req.Question[0]
 	}
 
 	return clientQuery{
+		id:               request.Req.Id,
+		opcode:           request.Req.Opcode,
+		question:         question,
+		hasQuestion:      len(request.Req.Question) > 0,
+		checkingDisabled: request.Req.CheckingDisabled,
 		maxResponseSize:  getMaxResponseSize(request),
 		hadEdns0:         opt != nil,
 		wantsDNSSEC:      do,
 		wantsAD:          do || request.Req.AuthenticatedData,
 		recursionDesired: request.Req.RecursionDesired,
-		qType:            qType,
+		qType:            question.Qtype,
 	}
 }
 
-// normalizeResponse adapts res to the query the client actually sent. It is the last step before
-// the response goes on the wire.
+// asked reports whether res has the question of the query: its name, in any letter case, its
+// type and its class.
+func (q clientQuery) asked(res *dns.Msg) bool {
+	if !q.hasQuestion || len(res.Question) != 1 {
+		return false
+	}
+
+	question := res.Question[0]
+
+	return question.Qtype == q.question.Qtype && question.Qclass == q.question.Qclass &&
+		strings.EqualFold(question.Name, q.question.Name)
+}
+
+// failureReply returns the SERVFAIL with which the server itself answers a query that could not
+// be resolved. It is formed as every other reply is.
+func (q clientQuery) failureReply() *dns.Msg {
+	res := new(dns.Msg)
+	res.Rcode = dns.RcodeServerFailure
+
+	if q.hasQuestion {
+		res.Question = []dns.Question{q.question}
+	}
+
+	q.normalizeResponse(res)
+
+	return res
+}
+
+// normalizeResponse adapts res to the query the client actually sent, as the last step before
+// it goes on the wire: it leaves as a response with the ID, the opcode and the RD and CD bits
+// of the query (RFC 1035 §4.1.1, RFC 4035 §3.2.2), and with the client's spelling of the name.
 func (q clientQuery) normalizeResponse(res *dns.Msg) {
+	res.Id = q.id
+	res.Response = true
+	res.Opcode = q.opcode
+	res.Zero = false
+	res.RecursionDesired = q.recursionDesired
+	res.CheckingDisabled = q.checkingDisabled
+
+	// The question keeps the letter case of the query (RFC 4343 §4.1 has no case folding on
+	// output): a client that compares the question, or randomizes the case of the name it asks
+	// for, discards a reply under another spelling.
+	if q.asked(res) {
+		res.Question[0] = q.question
+	}
+
 	res.RecursionAvailable = q.recursionDesired
 
 	if !q.wantsAD {

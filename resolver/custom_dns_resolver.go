@@ -203,7 +203,6 @@ func (r *CustomDNSResolver) processRequest(
 ) (handled bool, response *model.Response, err error) {
 	question := request.Req.Question[0]
 	domain := util.ExtractDomain(question)
-	var answers []dns.RR
 
 	for len(domain) > 0 {
 		if err := ctx.Err(); err != nil {
@@ -213,22 +212,18 @@ func (r *CustomDNSResolver) processRequest(
 		entries, found := r.entriesFor(view, domain)
 
 		if found {
-			for _, entry := range entries {
-				result, err := r.processDNSEntry(ctx, logger, request, view, resolvedCnames, question, entry)
-				if err != nil {
-					return true, nil, err
-				}
-
-				answers = append(answers, result...)
+			reply, err := r.processEntries(ctx, logger, request, view, resolvedCnames, entries)
+			if err != nil {
+				return true, nil, err
 			}
 
-			if len(answers) > 0 {
+			if len(reply.Res.Answer) > 0 || util.IsFailureRcode(reply.Res.Rcode) {
 				logger.WithFields(logrus.Fields{
-					logFieldAnswer: util.Obfuscate(util.AnswerToString(answers)),
+					logFieldAnswer: util.Obfuscate(util.AnswerToString(reply.Res.Answer)),
 					logFieldDomain: util.Obfuscate(domain),
 				}).Debugf("returning custom dns entry")
 
-				return true, model.NewResponseWithAnswers(request, answers, model.ResponseTypeCUSTOMDNS, "CUSTOM DNS"), nil
+				return true, reply, nil
 			}
 
 			// Mapping exists for this domain, but for another type
@@ -272,12 +267,68 @@ func (r *CustomDNSResolver) entriesFor(view *customDNSView, domain string) (conf
 	return entries, found
 }
 
-func (r *CustomDNSResolver) processDNSEntry(
+// processEntries returns what entries, the records held for a name, give for request. A CNAME
+// is followed (see aliasReply), and an alias that ends in a failure ends the query in it.
+func (r *CustomDNSResolver) processEntries(
 	ctx context.Context,
 	logger *logrus.Entry,
 	request *model.Request,
 	view *customDNSView,
 	resolvedCnames []string,
+	entries config.CustomDNSEntries,
+) (*model.Response, error) {
+	var (
+		question = request.Req.Question[0]
+		answers  []dns.RR
+		reply    *dns.Msg
+	)
+
+	for _, entry := range entries {
+		cname, isAlias := entry.(*dns.CNAME)
+		if !isAlias {
+			result, err := r.processDNSEntry(logger, question, entry)
+			if err != nil {
+				return nil, err
+			}
+
+			answers = append(answers, result...)
+
+			continue
+		}
+
+		followed, err := r.processCNAME(ctx, logger, request, view, *cname, resolvedCnames, question, cname.Header().Ttl)
+		if err != nil {
+			return nil, err
+		}
+
+		if util.IsFailureRcode(followed.Res.Rcode) {
+			return followed, nil
+		}
+
+		answers = append(answers, followed.Res.Answer...)
+
+		if reply == nil {
+			reply = followed.Res
+		}
+	}
+
+	if reply == nil {
+		reply = new(dns.Msg).SetReply(request.Req)
+	}
+
+	reply.Answer = answers
+
+	return customDNSResponse(reply), nil
+}
+
+// customDNSResponse returns reply as a response of this resolver
+func customDNSResponse(reply *dns.Msg) *model.Response {
+	return &model.Response{Res: reply, RType: model.ResponseTypeCUSTOMDNS, Reason: "CUSTOM DNS"}
+}
+
+// processDNSEntry returns the records that entry, which is no CNAME, gives for question
+func (r *CustomDNSResolver) processDNSEntry(
+	logger *logrus.Entry,
 	question dns.Question,
 	entry dns.RR,
 ) ([]dns.RR, error) {
@@ -294,8 +345,6 @@ func (r *CustomDNSResolver) processDNSEntry(
 		return processServiceBinding(v, dns.TypeHTTPS, question), nil
 	case *dns.SVCB:
 		return processServiceBinding(v, dns.TypeSVCB, question), nil
-	case *dns.CNAME:
-		return r.processCNAME(ctx, logger, request, view, *v, resolvedCnames, question, v.Header().Ttl)
 	}
 
 	// A zone can legitimately contain record types blocky does not serve (SOA, NS,
@@ -438,14 +487,21 @@ func (r *CustomDNSResolver) processCNAME(
 	resolvedCnames []string,
 	question dns.Question,
 	ttl uint32,
-) (result []dns.RR, err error) {
+) (*model.Response, error) {
 	cname := new(dns.CNAME)
 	cname.Hdr = dns.RR_Header{Class: dns.ClassINET, Ttl: ttl, Rrtype: dns.TypeCNAME, Name: question.Name}
 	cname.Target = dns.Fqdn(targetCname.Target)
-	result = append(result, cname)
+
+	// the CNAME record itself, for a query for it and for a target that has no response
+	cnameAlone := func() *dns.Msg {
+		reply := new(dns.Msg).SetReply(request.Req)
+		reply.Answer = []dns.RR{cname}
+
+		return reply
+	}
 
 	if question.Qtype == dns.TypeCNAME {
-		return result, nil
+		return customDNSResponse(cnameAlone()), nil
 	}
 
 	targetWithoutDot := strings.TrimSuffix(targetCname.Target, ".")
@@ -481,12 +537,44 @@ func (r *CustomDNSResolver) processCNAME(
 
 	// If target resolution returns NoResponse, just return the CNAME record itself
 	if targetResp == NoResponse {
-		return result, nil
+		return customDNSResponse(cnameAlone()), nil
 	}
 
-	result = append(result, targetResp.Res.Answer...)
+	return aliasResponse(request.Req, cname, targetResp), nil
+}
 
-	return result, nil
+// aliasResponse returns the response to query, a query for an alias, that following the alias
+// ends with (see aliasReply). A failure is the target's: the response has the type and the
+// reason of target, which say whose it is, an upstream's or a block's.
+func aliasResponse(query *dns.Msg, cname *dns.CNAME, target *model.Response) *model.Response {
+	reply := aliasReply(query, cname, target.Res)
+	if util.IsFailureRcode(reply.Rcode) {
+		return &model.Response{Res: reply, RType: target.RType, Reason: target.Reason}
+	}
+
+	return customDNSResponse(reply)
+}
+
+// aliasReply returns the reply to query, a query for an alias, that following the alias ends
+// with: the reply for the target of cname, as a reply to query.
+func aliasReply(query *dns.Msg, cname *dns.CNAME, target *dns.Msg) *dns.Msg {
+	// A target that ends in a failure has no records to follow the CNAME, and the alias ends in
+	// that failure too: "If the xNAME chain was terminated by an error, it will be that error
+	// code" (RFC 6604 §3). It has the extended DNS errors of the reply for the target.
+	if util.IsFailureRcode(target.Rcode) {
+		return failureFor(query, target)
+	}
+
+	// Any other reply for the target is the reply for the alias, with the CNAME in front of its
+	// answer: NXDOMAIN for a target that does not exist (RFC 2308 §2.1). AD is clear, as the
+	// CNAME is not signed (RFC 4035 §3.2.3).
+	reply := target.Copy()
+	reply.Id = query.Id
+	reply.Question = slices.Clone(query.Question)
+	reply.AuthenticatedData = false
+	reply.Answer = append([]dns.RR{cname}, reply.Answer...)
+
+	return reply
 }
 
 func (r *CustomDNSResolver) CreateAnswerFromQuestion(newFunc createAnswerFunc) {

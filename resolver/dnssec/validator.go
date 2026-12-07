@@ -248,10 +248,11 @@ func NewValidator(
 // its limits either (val_can_restart).
 //
 // NoReply says that a DS or DNSKEY lookup of the validation ended without a reply: the upstream
-// resolver returned an error or timed out, after its own tries, for the first try of the lookup
-// or for its second (see lookup). Whatever the verdict rests on, the same question asked again
-// makes that lookup again and waits for it again: a reply that is Bogus with it is not asked for
-// again.
+// resolver returned an error, timed out or answered with a failure reply, such as SERVFAIL or
+// REFUSED, after its own tries, for the first try of the lookup or for its second (see lookup).
+// Whatever the verdict rests on, the same
+// question asked again makes that lookup again and waits for it again: a reply that is Bogus
+// with it is not asked for again.
 type Verdict struct {
 	Result    ValidationResult
 	EDE       uint16    // The INFO-CODE, one of dns.ExtendedErrorCode*
