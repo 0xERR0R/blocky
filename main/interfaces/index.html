@@ -1106,6 +1106,8 @@ list:</p>
   could not obtain a trustworthy answer — so it is a resolution error, not a block, and is
   counted as <code>errors</code> together with queries a resolver failed outright.</li>
 </ul>
+<p>A reply with which an upstream reports a failure, such as SERVFAIL or REFUSED, is a response: it
+counts under the category of its response type, not <code>errors</code>.</p>
 <p>The <code>blocked</code> / <code>filtered</code> split also applies to the <code>perHour</code> series, which carries both.
 Together with <code>dropped</code> (rate-limited), the categories above partition every query, so they
 always add up to <code>queries</code>.</p>

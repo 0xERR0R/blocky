@@ -742,7 +742,7 @@
 </tr>
 <tr>
 <td>blocky_error_total</td>
-<td>Counter of total queries that ended in error for any reason</td>
+<td>Counter of total queries that ended in an error, without a response. A reply with which an upstream reports a failure, such as SERVFAIL or REFUSED, is a response, counted by <code>blocky_response_total</code></td>
 </tr>
 <tr>
 <td>blocky_query_total</td>
