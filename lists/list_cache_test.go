@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
 	"testing/iotest"
+	"testing/synctest"
 
 	"github.com/0xERR0R/blocky/cache/stringcache"
 	"github.com/0xERR0R/blocky/config"
@@ -25,6 +27,30 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+func TestCancelBlockedListProducer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		hosts := make(chan string)
+		done := make(chan error, 1)
+		source := &textOpener{source: config.TextBytesSource("blocked.example")}
+		go func() { done <- (&ListCache{}).parseFile(ctx, source, hosts) }()
+
+		synctest.Wait() // The producer has a host to send, but no consumer started.
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected cancellation, got %v", err)
+			}
+		default:
+			<-hosts // Release the stranded producer before failing the test.
+			t.Fatal("producer still needs a consumer after cancellation")
+		}
+	})
+}
 
 var _ = Describe("ListCache", func() {
 	var (
@@ -187,6 +213,11 @@ var _ = Describe("ListCache", func() {
 				Expect(sut.Match("old-tail.example", []string{"ads"})).To(HaveKey("ads"))
 				Expect(sut.Match("new-prefix.example", []string{"ads"})).To(BeEmpty())
 				Expect(errors.Is(err, context.Canceled)).To(BeTrue())
+
+				mockDownloader.On("DownloadFile", mock.Anything, mock.Anything).
+					Return(io.NopCloser(strings.NewReader("replacement.example\n")), nil).Once()
+				Expect(sut.Refresh(ctx)).To(Succeed())
+				Expect(sut.Match("replacement.example", []string{"ads"})).To(HaveKey("ads"))
 			})
 		})
 		When("List has invalid lines", func() {

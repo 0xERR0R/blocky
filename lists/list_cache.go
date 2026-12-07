@@ -402,11 +402,17 @@ func (b *ListCache) parseFile(ctx context.Context, opener SourceOpener, resultCh
 				}
 			}
 
-			resultCh <- host
-
-			return nil
+			select {
+			case resultCh <- host:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		})
 	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if source.err != nil {
 		return fmt.Errorf("%w for %s: %w", errSourceRead, opener, source.err)
 	}
