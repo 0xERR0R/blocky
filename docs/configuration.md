@@ -1621,6 +1621,17 @@ that each subnet's answer is given to on their own (`caching.prefetchThreshold`)
 A reply of an upstream whose ECS option names another subnet than its query had is not taken
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): that upstream has given no reply to the query.
 
+The reply to a query without an ECS option has none, and the reply to a query with an ECS option has that option
+([RFC 7871 §7.2.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.2)), with the scope of the reply:
+
+- that of the upstream's answer, when the upstream answered for the client's subnet (`ecs.forward`), also when that
+  answer comes from the cache;
+- the whole prefix, when the option names, with a full prefix, the address of the client that blocky answered: the
+  address that the query came from, or the one that `ecs.useAsClient` took from the option. What blocky does by
+  client, such as blocking, is for that address alone;
+- 0 otherwise: for an answer of blocky's own, for an answer to a subnet that blocky added from a mask in the place
+  of the client's, and for a failure. None of them depends on the subnet that the client sent.
+
 !!! example
 
     ```yaml

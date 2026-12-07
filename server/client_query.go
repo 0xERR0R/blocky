@@ -1,6 +1,8 @@
 package server
 
 import (
+	"net"
+	"net/netip"
 	"strings"
 
 	"github.com/0xERR0R/blocky/model"
@@ -37,6 +39,16 @@ type clientQuery struct {
 	// hadEdns0 records whether the query carried an OPT record.
 	hadEdns0 bool
 
+	// subnet is the EDNS Client Subnet option of the query, or nil if it has none. The ECS
+	// resolver may put one of its own in its place (ecs.ipv4Mask, ecs.ipv6Mask), or send the
+	// client's on under a shorter prefix.
+	subnet *dns.EDNS0_SUBNET
+
+	// client is the address of the client that the query was answered for, once it is answered
+	// (see resolveQuery): that of the connection, or the one of the subnet option if the resolver
+	// chain took that for the client (ecs.useAsClient).
+	client net.IP
+
 	// wantsDNSSEC is the state of the EDNS0 DO bit in the query.
 	wantsDNSSEC bool
 
@@ -70,6 +82,7 @@ func newClientQuery(request *model.Request) clientQuery {
 		checkingDisabled: request.Req.CheckingDisabled,
 		maxResponseSize:  getMaxResponseSize(request),
 		hadEdns0:         opt != nil,
+		subnet:           util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req),
 		wantsDNSSEC:      do,
 		wantsAD:          do || request.Req.AuthenticatedData,
 		recursionDesired: request.Req.RecursionDesired,
@@ -170,12 +183,69 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 		res.SetEdns0(dns.DefaultMsgSize, q.wantsDNSSEC)
 	}
 
+	q.setSubnet(res)
+
 	res.Truncate(q.maxResponseSize)
 
 	// Truncate turns compression off when the message fits uncompressed. Compress anyway: some
 	// stub resolvers drop uncompressed answers, and a forwarder in front of blocky may relay the
 	// answer to a client with a smaller buffer than the one it advertised.
 	res.Compress = true
+}
+
+// setSubnet makes the ECS option of res the one for the query (RFC 7871 §7.2.2): none for a
+// query without the option, and for a query with it the option of the query, with the scope
+// of this reply (see subnetScope).
+func (q clientQuery) setSubnet(res *dns.Msg) {
+	answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](res)
+
+	if q.subnet == nil {
+		if answered != nil {
+			util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](res)
+		}
+
+		return
+	}
+
+	own := *q.subnet
+	own.SourceScope = q.subnetScope(answered)
+
+	util.SetEdns0Option(res, &own)
+}
+
+// subnetScope returns the scope of the reply to a query with a subnet option (RFC 7871
+// §7.2.1): the whole prefix when blocky answered for that very client address, the scope of
+// answered, the upstream's option, when the upstream answered for that subnet, and else 0, as
+// for a reply without the option and for a failure reply (§7.3, §7.3.1).
+func (q clientQuery) subnetScope(answered *dns.EDNS0_SUBNET) uint8 {
+	named, isAddress := netip.AddrFromSlice(q.subnet.Address)
+	client, _ := netip.AddrFromSlice(q.client)
+
+	switch {
+	case isAddress && int(q.subnet.SourceNetmask) == named.Unmap().BitLen() && named.Unmap() == client.Unmap():
+		return q.subnet.SourceNetmask
+	case answered != nil && answered.Family == q.subnet.Family && subnetContains(answered, q.subnet.Address):
+		return answered.SourceScope
+	}
+
+	return 0
+}
+
+// subnetContains reports whether address is in the subnet that option names
+func subnetContains(option *dns.EDNS0_SUBNET, address net.IP) bool {
+	// A prefix of no bits is every address: a client that tells no subnet sends one (RFC 7871
+	// §7.1.2), with an address family of 0 and no address, and gets it back
+	if option.SourceNetmask == 0 {
+		return true
+	}
+
+	// an address that is none gives a subnet, or a host, that is none: no subnet contains it
+	network, _ := netip.AddrFromSlice(option.Address)
+	host, _ := netip.AddrFromSlice(address)
+
+	subnet, err := network.Unmap().Prefix(int(option.SourceNetmask))
+
+	return err == nil && subnet.Contains(host.Unmap())
 }
 
 // For TCP returns 64k
