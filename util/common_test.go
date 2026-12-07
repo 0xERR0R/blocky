@@ -374,6 +374,11 @@ var _ = Describe("Common function tests", func() {
 		Entry("BADVERS, an extended RCODE", dns.RcodeBadVers, true),
 	)
 
+	It("RcodeName names an RCODE, or gives its number if it has no name", func() {
+		Expect(RcodeName(dns.RcodeRefused)).Should(Equal("REFUSED"))
+		Expect(RcodeName(4000)).Should(Equal("RCODE 4000"))
+	})
+
 	Describe("ExtractRecords", func() {
 		When("DNS message contains mixed record types", func() {
 			var msg *dns.Msg

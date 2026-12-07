@@ -510,7 +510,7 @@ func skipValidationReason(request *model.Request, response *model.Response) stri
 	// A failure reply is no answer: there is nothing in it to validate, and it is no validation
 	// failure to keep. Unbound validates NOERROR and NXDOMAIN only (needs_validation).
 	if isFailure(response) {
-		return dns.RcodeToString[response.Res.Rcode] + ", which is no answer"
+		return util.RcodeName(response.Res.Rcode) + ", which is no answer"
 	}
 
 	// Only public-upstream answers carry a chain of trust in the public DNS hierarchy and

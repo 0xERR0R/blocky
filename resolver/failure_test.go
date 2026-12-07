@@ -24,6 +24,14 @@ var _ = DescribeTable("isFailure: a response with any RCODE that is no answer is
 	Entry("FORMERR", dns.RcodeFormatError, true),
 )
 
+var _ = Describe("failureError", func() {
+	It("names the RCODE of the failure reply, and is known as such an error", func() {
+		Expect(failureError(dns.RcodeRefused)).Should(MatchError("the upstream answered REFUSED"))
+		Expect(failureError(dns.RcodeRefused)).Should(MatchError(errFailureReply))
+		Expect(failureError(4000)).Should(MatchError("the upstream answered RCODE 4000"))
+	})
+})
+
 var _ = Describe("failureFor", func() {
 	var (
 		query, reply *dns.Msg

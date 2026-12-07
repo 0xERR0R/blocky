@@ -1,11 +1,24 @@
 package resolver
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
 
 	"github.com/miekg/dns"
 )
+
+// errFailureReply is in the error that one of blocky's own lookups reports when its upstream
+// answered with a failure reply and the lookup handles that like no reply (see failureError).
+var errFailureReply = errors.New("the upstream answered")
+
+// failureError returns the error for a failure reply with rcode. It says what happened and holds
+// no reply.
+func failureError(rcode int) error {
+	return fmt.Errorf("%w %s", errFailureReply, util.RcodeName(rcode))
+}
 
 // isFailure reports whether response is a failure reply: one that says that the query could not
 // be answered, with SERVFAIL, REFUSED or any other RCODE that is no answer (util.IsFailureRcode).

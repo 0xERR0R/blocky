@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -262,6 +263,15 @@ func ClientNameMatchesGroupName(group, clientName string) bool {
 // there is none. With every other RCODE the server failed, whatever its reason (RFC 9520 §2).
 func IsFailureRcode(rcode int) bool {
 	return rcode != dns.RcodeSuccess && rcode != dns.RcodeNameError && rcode != dns.RcodeYXDomain
+}
+
+// RcodeName returns the name of rcode, such as SERVFAIL, or its number if it has none
+func RcodeName(rcode int) string {
+	if name, ok := dns.RcodeToString[rcode]; ok {
+		return name
+	}
+
+	return "RCODE " + strconv.Itoa(rcode)
 }
 
 // ExtractRecords extracts all records of type T from a DNS message's Answer section
