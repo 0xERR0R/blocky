@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 
 	"github.com/0xERR0R/blocky/config"
 	. "github.com/0xERR0R/blocky/helpertest"
@@ -410,6 +411,29 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 				_, err := sut.Resolve(ctx, request)
 				Expect(err).Should(HaveOccurred())
 				Expect(request.Req.Question[0].Name).Should(Equal("www.source.test."))
+			})
+		})
+
+		When("the client spells the name in mixed case", func() {
+			var asked atomic.Pointer[string]
+
+			BeforeEach(func() {
+				upstream := NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) (response *dns.Msg) {
+					name := request.Question[0].Name
+					asked.Store(&name)
+					response, _ = util.NewMsgWithAnswer(name, 123, A, "123.124.122.122")
+
+					return response
+				})
+				sutConfig.Mapping.Upstreams["mixed.box"] = []config.Upstream{upstream.Start()}
+			})
+
+			It("asks the upstream under the name as the client spelled it and leaves the query as it is", func() {
+				request := newRequest("HoSt.MiXeD.bOx.", A)
+
+				Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+				Expect(*asked.Load()).Should(Equal("HoSt.MiXeD.bOx."))
+				Expect(request.Req.Question[0].Name).Should(Equal("HoSt.MiXeD.bOx."))
 			})
 		})
 
