@@ -1023,6 +1023,7 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 	}
 	cfg.MinTLSServeVer.validate(logger)
 	cfg.Upstreams.validate(logger)
+	cfg.Caching.validate(logger)
 
 	// Blocking validation
 	if err := cfg.Blocking.validate(); err != nil {

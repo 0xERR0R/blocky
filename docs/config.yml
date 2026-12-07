@@ -231,6 +231,11 @@ caching:
   # The limit that minTime describes for a response with DNSSEC signatures applies to a negative result too.
   # Default: 30m
   cacheTimeNegative: 30m
+  # Time for which a query whose resolution failed (no reply, a failure such as SERVFAIL or REFUSED, or a failed
+  # DNSSEC validation) is not asked again: from 1s to 5m. For a failure that follows another the time doubles, up to
+  # one minute, or up to this time if it is longer.
+  # Default: 1s
+  cacheTimeFailure: 1s
 
 # optional: configuration of client name resolution
 clientLookup:

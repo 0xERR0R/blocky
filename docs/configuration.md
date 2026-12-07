@@ -1192,6 +1192,7 @@ With following parameters you can tune the caching behavior:
 | caching.prefetchThreshold     | int             | no        | 5             | Name queries threshold for prefetch                                                                                                                                                                                                                                                                                                                                                                            |
 | caching.prefetchMaxItemsCount | int             | no        | 0 (unlimited) | Max number of domains to be kept in cache for prefetching (soft limit). Default (0): unlimited. Useful on systems with limited amount of RAM.                                                                                                                                                                                                                                                                  |
 | caching.cacheTimeNegative     | duration format | no        | 30m           | Time how long negative results (NXDOMAIN response or empty result) are cached. A value of -1 will disable caching for negative results. The limit that `caching.minTime` describes for a response with DNSSEC signatures applies to a negative result too                                                                                                                                                                                                                                                                        |
+| caching.cacheTimeFailure      | duration format | no        | 1s            | Time for which a query whose resolution failed is not asked again, from 1s to 5m (see [Failed queries](#failed-queries)). |
 | caching.exclude               | Regex list      | no        |               | Exclusions rules as regex expressions of domains that won't be cached at all. Such as: /lan$/ or /^.*\.host\.com$/                                                                                                                                                                                                                                                                                                 |
 
 !!! example
@@ -1206,6 +1207,37 @@ With following parameters you can tune the caching behavior:
         - /.*\.local$/
         - /.*\.host\.com\.(jp|fr)$/
     ```
+
+### Failed queries
+
+A query whose resolution failed is not asked again at once
+([RFC 9520 §3.2](https://www.rfc-editor.org/rfc/rfc9520#section-3.2)). A resolution fails when none of the upstreams
+that were asked has an answer: they sent no reply (a timeout or an error), or a reply that reports a failure, such as
+SERVFAIL or REFUSED; or, with [DNSSEC validation](#dnssec), when the answer failed validation. For the time of
+`caching.cacheTimeFailure` the same query gets what the failed one got, its RCODE and its extended DNS errors, and no
+upstream is asked. Each time the query fails again within a minute after that, with no answer in between, the time
+doubles, up to a minute, or up to `caching.cacheTimeFailure` if that is longer. So a name that fails costs the
+upstreams few queries, and a name that failed stays failed for up to that time after its upstream has recovered.
+
+`caching.cacheTimeFailure` is from 1s to 5m, the bounds of RFC 9520. A value outside of the bounds is not valid: Blocky
+logs a warning and uses the default. Failures are kept in every configuration, also with the cache of answers off
+(`caching.maxTime: -1`): RFC 9520 requires this of a resolver, and no setting turns it off. A query that got no reply
+in time is kept too, and gets Blocky's SERVFAIL at once while it is. Up to 1000 failures of the upstreams and up to
+1000 validation failures are kept, each kind with a bound of its own.
+
+The same query is one of a client of the same upstream group, for the same name, type and class, with the same RD, CD
+and DO flags, and with the same client subnet if one goes to the upstream with it (see
+[EDNS Client Subnet options](#edns-client-subnet-options)). The AD flag, the payload size and the letter case of the
+name make no other query. A query in a form that the clients of a resolver do not send (another opcode or EDNS
+version, an EDNS option that Blocky does not know) is kept apart from the ordinary query for its name.
+
+A failure of the upstreams stands in for the query that would go to them: a query that the cache has an answer for
+gets that answer. A reply that is given again from a kept failure is no reply of an upstream: it has the response
+type `CACHED` and the reason `CACHED FAILURE` in the query log, the metrics and the statistics, and with `ede.enable`
+a SERVFAIL gets the extended error "Cached Error" (13) next to its own. A query that got no reply ends in an error
+again. Kept failures are not part of the cache of answers: `caching.maxTime`, `caching.cacheTimeNegative`,
+`caching.maxItemsCount` and `caching.exclude` do not apply to them, and they are not synchronized through
+[Redis](#redis).
 
 ## Redis
 
@@ -1842,15 +1874,17 @@ the client gets:
   §3.1), and the client gets its SERVFAIL after one wait for them.
 - The cache holds the second response in the place of the first, if it is one that can be cached.
 - A query that fails validation twice, because its second response failed too or did not come, or once because a
-  lookup got no reply (or one that reports a failure), is answered SERVFAIL for the next second, with the EDE code
-  of that failure, without further upstream queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2
-  and §3.4). Each time it fails so again within a minute after that, with no response that validated in between,
-  the time doubles, up to a minute: a failure that passes costs a second, and one that stays is asked once a
-  minute. The two times are not configurable. Blocky keeps up to 1000 such queries, each for the upstream group of
-  its client and in the form in which it was sent: a query for the same name and type with other flags, another
-  class or other EDNS data is asked as usual, and so is one of a client that sets the CD bit. A validation that ran
-  out of its limits (see [DoS Protection](#dos-protection)) is not kept. Other names of a zone that fails
-  validation cost two upstream queries and two validations each.
+  lookup got no reply (or one that reports a failure), is answered SERVFAIL for the time of
+  `caching.cacheTimeFailure` (a second by default), with the EDE code of that failure, without further upstream
+  queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2 and §3.4). Each time it fails so again within
+  a minute after that, with no response that validated in between, the time doubles, up to a minute or to
+  `caching.cacheTimeFailure` if that is longer; with the default, a failure that passes costs a second, and one
+  that stays is asked once a minute. These are the times of every failed query (see
+  [Failed queries](#failed-queries)). Blocky keeps up to 1000 validation failures, each for the upstream group of
+  its client and for its name, type and class: a query for another class, without the RD flag or in a form that
+  the clients of a resolver do not send is asked as usual, and so is one of a client that sets the CD bit, for
+  which nothing is validated. A validation that ran out of its limits (see [DoS Protection](#dos-protection)) is
+  not kept. Other names of a zone that fails validation cost two upstream queries and two validations each.
 - With [DNS64](#dns64), the AAAA response and the A response that AAAA records are synthesized from are validated
   one after the other, each as a response of its own, with a second ask and limits of its own (see
   [DoS Protection](#dos-protection)). When one of the two fails validation, the client gets its SERVFAIL, and

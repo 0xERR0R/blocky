@@ -3,7 +3,6 @@ package resolver
 import (
 	"context"
 	"crypto"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -22,6 +21,18 @@ import (
 	"github.com/stretchr/testify/mock"
 )
 
+// newFailures returns a cache of resolution failures with the times that the configuration has
+// by default
+func newFailures(ctx context.Context) *FailureCache {
+	return NewFailureCache(ctx, config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+}
+
+// validationKeyOf returns what names the query of request in the cache of resolution failures
+// as one whose answer failed validation
+func validationKeyOf(request *model.Request) string {
+	return failureKey(failureOfValidation, "", request.Req, nil)
+}
+
 var _ = Describe("DNSSECResolver", func() {
 	var (
 		sut          *DNSSECResolver
@@ -35,7 +46,7 @@ var _ = Describe("DNSSECResolver", func() {
 			ctx := context.Background()
 			mockUpstream := &mockResolver{}
 
-			sut, _ := NewDNSSECResolver(ctx, config.DNSSEC{Validate: false}, config.ECS{}, mockUpstream)
+			sut, _ := NewDNSSECResolver(ctx, config.DNSSEC{Validate: false}, newFailures(ctx), mockUpstream)
 			expectValidResolverType(sut)
 		})
 	})
@@ -51,7 +62,7 @@ var _ = Describe("DNSSECResolver", func() {
 	Describe("NewDNSSECResolver", func() {
 		When("DNSSEC validation is disabled", func() {
 			It("should create resolver without validator", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
 				Expect(err).Should(Succeed())
 				Expect(resolver).ShouldNot(BeNil())
 
@@ -68,7 +79,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("should create resolver with validator", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
 				Expect(err).Should(Succeed())
 				Expect(resolver).ShouldNot(BeNil())
 
@@ -88,7 +99,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("should create resolver with custom trust anchors", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
 				Expect(err).Should(Succeed())
 				Expect(resolver).ShouldNot(BeNil())
 
@@ -108,7 +119,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("should return error", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
 				Expect(err).Should(HaveOccurred())
 				Expect(resolver).Should(BeNil())
 			})
@@ -139,7 +150,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			JustBeforeEach(func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
 				Expect(err).Should(Succeed())
 
 				sut, _ = resolver.(*DNSSECResolver)
@@ -175,7 +186,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			JustBeforeEach(func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
 				Expect(err).Should(Succeed())
 
 				sut, _ = resolver.(*DNSSECResolver)
@@ -438,7 +449,7 @@ var _ = Describe("DNSSECResolver", func() {
 
 		When("upstream resolver returns error", func() {
 			JustBeforeEach(func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
 				Expect(err).Should(Succeed())
 
 				sut, _ = resolver.(*DNSSECResolver)
@@ -461,7 +472,7 @@ var _ = Describe("DNSSECResolver", func() {
 		})
 
 		JustBeforeEach(func() {
-			resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
 			Expect(err).Should(Succeed())
 
 			sut, _ = resolver.(*DNSSECResolver)
@@ -485,7 +496,7 @@ var _ = Describe("DNSSECResolver", func() {
 		})
 
 		JustBeforeEach(func() {
-			resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
 			Expect(err).Should(Succeed())
 
 			sut, _ = resolver.(*DNSSECResolver)
@@ -590,7 +601,7 @@ var _ = Describe("DNSSECResolver", func() {
 		})
 
 		JustBeforeEach(func() {
-			resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
 			Expect(err).Should(Succeed())
 
 			sut, _ = resolver.(*DNSSECResolver)
@@ -914,8 +925,8 @@ var _ = Describe("DNSSECResolver", func() {
 			}
 			// kept returns the failure that the cache of validation failures holds for request, and the
 			// time that is left of its entry
-			kept := func() (*validationFailure, time.Duration) {
-				return sut.failureCache.Get(failureCacheKey(request, "", nil))
+			kept := func() (*resolutionFailure, time.Duration) {
+				return sut.failures.entries[failureOfValidation].Get(validationKeyOf(request))
 			}
 			// leave lets the time of that entry pass until left is left of it: failureMemory when the
 			// refusal of its query has just ended
@@ -923,7 +934,7 @@ var _ = Describe("DNSSECResolver", func() {
 				failure, _ := kept()
 				Expect(failure).ShouldNot(BeNil())
 
-				sut.failureCache.Put(failureCacheKey(request, "", nil), failure, left)
+				sut.failures.entries[failureOfValidation].Put(validationKeyOf(request), failure, left)
 			}
 
 			BeforeEach(func() {
@@ -994,7 +1005,7 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(resp.Res.AuthenticatedData).Should(BeTrue())
 				Expect(resp.Res.Answer).Should(HaveLen(2))
 				Expect(asked[dns.TypeA]).Should(Equal(2))
-				Expect(sut.failureCache.TotalCount()).Should(Equal(0), "one failed reply does not make a failure to keep")
+				Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(0), "one failed reply does not make a failure to keep")
 			})
 
 			It("answers SERVFAIL with the extended error of the second validation if both replies fail", func() {
@@ -1039,7 +1050,7 @@ var _ = Describe("DNSSECResolver", func() {
 							HaveField("InfoCode", dns.ExtendedErrorCodeNetworkError))
 						Expect(asked[dns.TypeA]).Should(Equal(1), "a failure reply is not asked for again")
 						Expect(asked[dns.TypeDNSKEY]).Should(Equal(0), "a failure reply is not validated")
-						Expect(sut.failureCache.TotalCount()).Should(Equal(0))
+						Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(0))
 
 						// The upstream has recovered: the next query is asked, and its reply validated
 						resp = resolve()
@@ -1146,18 +1157,18 @@ var _ = Describe("DNSSECResolver", func() {
 					}
 
 					Expect(asked[dns.TypeA]).Should(Equal(2))
-					Expect(sut.failureCache.TotalCount()).Should(Equal(1))
+					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(1))
 
 					// The cache keeps the failure for the second of its refusal and for the time after it
 					// in which a further failure counts as one that follows it
-					key := failureCacheKey(query, "", nil)
-					failure, left := sut.failureCache.Get(key)
+					key := validationKeyOf(query)
+					failure, left := sut.failures.entries[failureOfValidation].Get(key)
 					Expect(failure.refused).Should(Equal(time.Second))
 					Expect(left).Should(BeNumerically("~", time.Second+failureMemory, time.Second))
 
 					// When the refusal has ended, the question is asked and validated again: by the cache
 					// below, which holds the second reply, and then by the upstream, or by the upstream
-					sut.failureCache.Put(key, failure, failureMemory)
+					sut.failures.entries[failureOfValidation].Put(key, failure, failureMemory)
 
 					resp, err := sut.Resolve(ctx, &model.Request{Req: util.NewMsgWithQuestion("example.com.", A)})
 					Expect(err).Should(Succeed())
@@ -1165,7 +1176,7 @@ var _ = Describe("DNSSECResolver", func() {
 					Expect(asked[dns.TypeA]).Should(Equal(3))
 
 					// The reply validated: the cache holds no failure of the question any longer
-					Expect(sut.failureCache.TotalCount()).Should(Equal(0))
+					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(0))
 				},
 				Entry("with a cache below, which holds a reply that failed", true),
 				Entry("without a cache", false),
@@ -1198,7 +1209,7 @@ var _ = Describe("DNSSECResolver", func() {
 
 				Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
 				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 2}))
-				Expect(sut.failureCache.TotalCount()).Should(Equal(0))
+				Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(0))
 			})
 
 			// With a failure reply the upstream says that it failed, after its own tries: that is no
@@ -1239,7 +1250,7 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(ede.ExtraText).Should(ContainSubstring(
 					"no records of the DNSKEY RRset in the reply to the DNSKEY query for example.com."))
 				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 4}))
-				Expect(sut.failureCache.TotalCount()).Should(Equal(1))
+				Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(1))
 			})
 			// A lookup ends without a reply also when its first try got a reply that does not answer it
 			// and its second try got none
@@ -1373,7 +1384,7 @@ var _ = Describe("DNSSECResolver", func() {
 			// RFC 7871 §7.3.1: a reply is one for the client subnet of its query, and so is the failure
 			// of its validation, whether the client or a mask put the subnet into the query.
 			It("refuses a query for the failure of one that went to the upstream with the same client subnet", func() {
-				sut.ecs = config.ECS{IPv4Mask: 24}
+				sut.failures.ecs = config.ECS{IPv4Mask: 24}
 
 				// Two replies fail validation, and a third one is authentic
 				replies = []*dns.Msg{{Answer: []dns.RR{a}}, {Answer: []dns.RR{a}}, {Answer: signed(a)}}
@@ -1410,7 +1421,7 @@ var _ = Describe("DNSSECResolver", func() {
 
 				// While the first reply is on its way, the query of the other client fails twice, and is kept
 				var (
-					theirs *validationFailure
+					theirs *resolutionFailure
 					left   time.Duration
 				)
 
@@ -1516,7 +1527,7 @@ var _ = Describe("DNSSECResolver", func() {
 
 						return q
 					}
-					failure := &validationFailure{refused: time.Second}
+					failure := &resolutionFailure{refused: time.Second}
 
 					request.Req = util.NewMsgWithQuestion(name, A)
 					replies = []*dns.Msg{{Answer: answer()}}
@@ -1524,19 +1535,19 @@ var _ = Describe("DNSSECResolver", func() {
 					// The cache holds a failure of another query, the one for the name with RD clear
 					other := &model.Request{Req: request.Req.Copy()}
 					other.Req.RecursionDesired = false
-					sut.failureCache.Put(failureCacheKey(other, "", nil), failure, failureMemory)
+					sut.failures.entries[failureOfValidation].Put(validationKeyOf(other), failure, failureMemory)
 
 					Expect(validates().last).Should(BeNil())
-					Expect(sut.failureCache.TotalCount()).Should(Equal(1))
+					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(1))
 
 					// The cache holds a failure of the query too, one whose refusal has ended
-					sut.failureCache.Put(failureCacheKey(request, "", nil), failure, failureMemory)
-					Expect(sut.failureCache.TotalCount()).Should(Equal(2))
+					sut.failures.entries[failureOfValidation].Put(validationKeyOf(request), failure, failureMemory)
+					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(2))
 
 					Expect(validates().last).Should(Equal(failure))
-					Expect(sut.failureCache.TotalCount()).Should(Equal(1))
+					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(1))
 
-					_, left := sut.failureCache.Get(failureCacheKey(other, "", nil))
+					_, left := sut.failures.entries[failureOfValidation].Get(validationKeyOf(other))
 					Expect(left).Should(BeNumerically(">", 0))
 
 					// The cache holds no failure of the query when the query is asked, and one when its reply
@@ -1544,14 +1555,14 @@ var _ = Describe("DNSSECResolver", func() {
 					upstream := mockUpstream.ResolveFn
 					mockUpstream.ResolveFn = func(ctx context.Context, req *model.Request) (*model.Response, error) {
 						if req.Req.Question[0].Qtype == dns.TypeA {
-							sut.failureCache.Put(failureCacheKey(request, "", nil), failure, failureMemory)
+							sut.failures.entries[failureOfValidation].Put(validationKeyOf(request), failure, failureMemory)
 						}
 
 						return upstream(ctx, req)
 					}
 
 					Expect(validates().last).Should(BeNil())
-					Expect(sut.failureCache.TotalCount()).Should(Equal(2))
+					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(2))
 				},
 				Entry("Secure", "example.com.", func() []dns.RR { return signed(a) }),
 				Entry("Insecure", "www.unsigned.example.com.",
@@ -1575,7 +1586,7 @@ var _ = Describe("DNSSECResolver", func() {
 					Expect(err).Should(Succeed())
 					Expect(told(resp).InfoCode).Should(Equal(dns.ExtendedErrorCodeRRSIGsMissing))
 					Expect(asked[dns.TypeA]).Should(Equal(2))
-					Expect(sut.failureCache.TotalCount()).Should(Equal(1))
+					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(1))
 
 					// The query that a client ordinarily sends for the name
 					resp, err = sut.Resolve(ctx, request)
@@ -1591,6 +1602,9 @@ var _ = Describe("DNSSECResolver", func() {
 					}
 				},
 				Entry("the same query", func(*dns.Msg) {}, true),
+				Entry("the AD flag, which asks for nothing else", func(query *dns.Msg) { query.AuthenticatedData = true }, true),
+				Entry("another payload size", func(query *dns.Msg) { query.SetEdns0(1232, false) }, true),
+				Entry("another letter case", func(query *dns.Msg) { query.Question[0].Name = "EXAMPLE.com." }, true),
 				Entry("RD clear", func(query *dns.Msg) { query.RecursionDesired = false }, false),
 				Entry("another class", func(query *dns.Msg) { query.Question[0].Qclass = dns.ClassCHAOS }, false),
 				Entry("another EDNS version", func(query *dns.Msg) {
@@ -1622,9 +1636,9 @@ var _ = Describe("DNSSECResolver", func() {
 				resp, err = sut.answer(ctx, logger, request, failing)
 				Expect(err).Should(Succeed())
 				told(resp)
-				Expect(failing.key).Should(HaveLen(sha256.Size))
+				Expect(failing.key).ShouldNot(BeEmpty())
 
-				_, left := sut.failureCache.Get(failing.key)
+				_, left := sut.failures.entries[failureOfValidation].Get(failing.key)
 				Expect(left).Should(BeNumerically(">", 0))
 
 				// While the cache holds an entry, a query is looked up by its key
@@ -1634,40 +1648,6 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(err).Should(Succeed())
 				told(resp)
 				Expect(next.key).Should(Equal(failing.key))
-			})
-
-			It("names a query by a digest that the client subnet set below does not change", func() {
-				subnet := func(address string) *dns.EDNS0_SUBNET {
-					return &dns.EDNS0_SUBNET{
-						Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP(address).To4(),
-					}
-				}
-				query := func(options ...dns.EDNS0) *model.Request {
-					msg := util.NewMsgWithQuestion("example.com.", A)
-					msg.SetEdns0(ednsUDPSize, true)
-					msg.IsEdns0().Option = options
-
-					return &model.Request{Req: msg}
-				}
-
-				// The key is as long for a message of some kilobytes as for one of some octets
-				plain := failureCacheKey(query(), "", nil)
-				Expect(plain).Should(HaveLen(sha256.Size))
-				Expect(failureCacheKey(query(&dns.EDNS0_PADDING{Padding: make([]byte, 4000)}), "", nil)).
-					Should(And(HaveLen(sha256.Size), Not(Equal(plain))))
-
-				// A query that came without the option, and gets one from a resolver below
-				Expect(failureCacheKey(query(subnet("192.0.2.0")), "", nil)).Should(Equal(plain))
-
-				// A query that came with the option, whatever a resolver below makes of it
-				sent := subnet("198.51.100.0")
-				with := failureCacheKey(query(sent), "", sent)
-				Expect(with).ShouldNot(Equal(plain))
-				Expect(failureCacheKey(query(subnet("192.0.2.0")), "", sent)).Should(Equal(with))
-				Expect(failureCacheKey(query(), "", sent)).Should(Equal(with))
-
-				// Another upstream group has its own entries
-				Expect(failureCacheKey(query(), "group", nil)).ShouldNot(Equal(plain))
 			})
 
 			It("refuses nothing from the cache of validation failures to a client that sets the CD bit", func() {
@@ -1844,7 +1824,7 @@ var _ = Describe("DNSSECResolver", func() {
 				// A resolver that may make one upstream query for a validation has none left for the DS
 				// RRset of the delegation
 				sutConfig.MaxUpstreamQueries = 1
-				frugal, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+				frugal, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
 				Expect(err).Should(Succeed())
 
 				frugal.Next(mockUpstream)
@@ -1879,7 +1859,7 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(err).Should(Succeed())
 				Expect(told(resp).ExtraText).Should(ContainSubstring("more signature verifications"))
 				Expect(asked[dns.TypeA]).Should(Equal(2))
-				Expect(sut.failureCache.TotalCount()).Should(Equal(0))
+				Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(0))
 
 				// So the next query is asked
 				resp, err = sut.Resolve(ctx, request)
