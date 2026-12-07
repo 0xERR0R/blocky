@@ -1025,13 +1025,10 @@ func (s *Server) resolveQuery(
 	default:
 		var err error
 
+		// An error means that there is no reply: an upstream's failure reply is a response
 		response, err = s.queryResolver.Resolve(ctx, request)
 		if err != nil {
-			if upstreamErr, ok := errors.AsType[*resolver.UpstreamServerError](err); ok {
-				response = &model.Response{Res: upstreamErr.Msg, RType: model.ResponseTypeRESOLVED, Reason: upstreamErr.Error()}
-			} else {
-				return nil, fmt.Errorf("query resolution failed: %w", err)
-			}
+			return nil, fmt.Errorf("query resolution failed: %w", err)
 		}
 
 		// a reply to another question is not passed on under the client's
