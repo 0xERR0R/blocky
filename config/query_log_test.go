@@ -114,6 +114,37 @@ var _ = Describe("QueryLogConfig", func() {
 			Expect(cfg.censoredTarget()).ShouldNot(ContainSubstring("secretpw"))
 			Expect(cfg.censoredTarget()).Should(ContainSubstring(secretObfuscator))
 		})
+
+		DescribeTable("censors only the password, as it is written in the target",
+			func(logType QueryLogType, target, expected string) {
+				cfg := QueryLog{Type: logType, Target: Secret(target)}
+				Expect(cfg.censoredTarget()).Should(Equal(expected))
+			},
+			Entry("percent-encoded password in a URL",
+				QueryLogTypePostgresql,
+				"postgres://blocky:p%40ss%2Fword@db:5432/blocky?sslmode=disable",
+				"postgres://blocky:"+secretObfuscator+"@db:5432/blocky?sslmode=disable"),
+			Entry("password with a percent sign in a DSN without scheme",
+				QueryLogTypeMysql,
+				"blocky:p%40ssword@unix(/run/mysqld/mysqld.sock)/blocky",
+				"blocky:"+secretObfuscator+"@unix(/run/mysqld/mysqld.sock)/blocky"),
+			Entry("password that is also the host and database name",
+				QueryLogTypePostgresql,
+				"postgres://blocky:db@db:5432/db",
+				"postgres://blocky:"+secretObfuscator+"@db:5432/db"),
+			Entry("empty password",
+				QueryLogTypePostgresql,
+				"postgres://blocky:@db:5432/blocky",
+				"postgres://blocky:"+secretObfuscator+"@db:5432/blocky"),
+			Entry("password with ':' and '@', and a '@' in the query",
+				QueryLogTypePostgresql,
+				"postgres://blocky:p:w@rd@[::1]:5432?application_name=a@b",
+				"postgres://blocky:"+secretObfuscator+"@[::1]:5432?application_name=a@b"),
+			Entry("user without a password",
+				QueryLogTypePostgresql,
+				"postgres://blocky@db:5432/blocky",
+				"postgres://blocky@db:5432/blocky"),
+		)
 	})
 
 	Describe("QueryLogType enum", func() {
