@@ -218,6 +218,7 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 	Describe("Ancestors of mapped domains in arpa", func() {
 		BeforeEach(func() {
 			sutConfig.Mapping.Upstreams["0.0.10.In-Addr.Arpa"] = sutConfig.Mapping.Upstreams["other.box"]
+			sutConfig.Mapping.Upstreams[`nas\.floor.home.arpa`] = sutConfig.Mapping.Upstreams["other.box"]
 			sutConfig.Rewrite = map[string]string{"fritz.lan.home.arpa": "fritz.box"}
 		})
 
@@ -234,6 +235,8 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 			Entry("a rewrite key", "fritz.lan.home.arpa.", true),
 			Entry("an ancestor of a rewrite key", "lan.home.arpa.", true),
 			Entry("a sibling of a rewrite key", "other.lan.home.arpa.", false),
+			Entry("the parent of a domain with an escaped dot", "home.arpa.", true),
+			Entry("a name split at an escaped dot", "floor.home.arpa.", false),
 		)
 
 		It("still sends a query for the mapped domain to its upstream", func() {

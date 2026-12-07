@@ -387,6 +387,9 @@ var _ = DescribeTable("addArpaAncestors",
 	Entry("arpa itself", "arpa", []string{}),
 	Entry("name outside arpa", "nas.home.lan", []string{}),
 	Entry("name ending in arpa without a dot", "nas.notarpa", []string{}),
+	Entry("escaped dot in a label", `nas\.floor.home.arpa`, []string{"home.arpa"}),
+	Entry("escaped backslash before a dot", `nas\\.floor.home.arpa`, []string{"floor.home.arpa", "home.arpa"}),
+	Entry("escaped dot before arpa", `nas.home\.arpa`, []string{}),
 )
 
 // haveSOAOwners matches a response whose authority section holds SOA records

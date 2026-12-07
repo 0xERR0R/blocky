@@ -313,7 +313,8 @@ func sudnLocallyServed(request *model.Request, _ *config.SUDN, zone string) *mod
 // addArpaAncestors adds the ancestors of name below `arpa`, if it is a name in
 // `arpa`, to names: the locally-served zones are all in `arpa`, and an ancestor
 // of an existing name exists as well (RFC 8020), even without records of its own.
-// name is lower case, without the trailing dot.
+// name is lower case, in presentation format, without the trailing dot. The
+// walk follows dns.NextLabel, so an escaped dot is not a label boundary.
 func addArpaAncestors(names map[string]struct{}, name string) {
 	const arpa = "arpa"
 
@@ -321,13 +322,18 @@ func addArpaAncestors(names map[string]struct{}, name string) {
 		return
 	}
 
-	for {
-		name = name[strings.IndexByte(name, '.')+1:]
-		if name == arpa {
-			return
-		}
+	var ancestors []string
+	for offset, end := dns.NextLabel(name, 0); !end; offset, end = dns.NextLabel(name, offset) {
+		ancestors = append(ancestors, name[offset:])
+	}
 
-		names[name] = struct{}{}
+	// The last label must be arpa itself, not a label like `home\.arpa`.
+	if len(ancestors) == 0 || ancestors[len(ancestors)-1] != arpa {
+		return
+	}
+
+	for _, ancestor := range ancestors[:len(ancestors)-1] {
+		names[ancestor] = struct{}{}
 	}
 }
 
