@@ -289,6 +289,28 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 				Expect(mockUpstream.UDPCallCount()).Should(Equal(1))
 				Expect(mockUpstream.TCPCallCount()).Should(Equal(1))
 			})
+
+			It("returns the truncated UDP answer when TCP is unreachable", func() {
+				mockUpstream := newMockTCPUDPUpstreamServer(
+					func(req *dns.Msg) *dns.Msg {
+						resp := replyWithRR(req, "example.com. 123 IN A 1.2.3.4")
+						resp.Truncated = true
+
+						return resp
+					},
+					nil, // TCP connections are refused, the handler is never reached
+				)
+
+				sutConfig.Upstream = mockUpstream.StartUDPOnly()
+				sut := newUpstreamResolverUnchecked(sutConfig, nil)
+
+				resp, err := sut.Resolve(ctx, newRequest("example.com.", A))
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(BeDNSRecord("example.com.", A, "1.2.3.4"))
+				Expect(resp.Res.Truncated).Should(BeTrue())
+
+				Expect(mockUpstream.UDPCallCount()).Should(Equal(1))
+			})
 		})
 
 		When("the UDP handler simulates a broken upstream (returns nil)", func() {
@@ -391,6 +413,28 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 
 				_, err := sut.Resolve(ctx, newRequest("example.com.", A))
 				Expect(err).Should(HaveOccurred())
+			})
+
+			It("returns that error for a truncated answer too: its question is compared first", func() {
+				mockUpstream := newMockTCPUDPUpstreamServer(
+					func(req *dns.Msg) *dns.Msg {
+						resp := new(dns.Msg)
+						resp.SetReply(req)
+						resp.Truncated = true
+						resp.Question = []dns.Question{{
+							Name: "wrong.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET,
+						}}
+
+						return resp
+					},
+					nil, // TCP connections are refused, the handler is never reached
+				)
+
+				sutConfig.Upstream = mockUpstream.StartUDPOnly()
+				sut := newUpstreamResolverUnchecked(sutConfig, nil)
+
+				_, err := sut.Resolve(ctx, newRequest("example.com.", A))
+				Expect(err).Should(MatchError(ContainSubstring("question section doesn't match the request")))
 			})
 		})
 	})

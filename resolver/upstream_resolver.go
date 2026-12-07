@@ -500,19 +500,10 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 
 		resp, rtt = tcpResp, tcpRTT
 
-	case resp.Truncated:
-		// Re-ask over TCP, which has no size limit. The original request is sent so we don't
-		// advertise an EDNS0 buffer the client never asked for over the TCP hop.
-		if tcpResp, tcpRTT, tcpErr := r.exchange(ctx, r.tcpClient, msg, upstreamURL); tcpErr == nil {
-			resp, rtt = tcpResp, tcpRTT
-		}
-		// On TCP failure we keep the truncated UDP answer: it is a valid (partial) answer for the
-		// right question, and the downstream `Server` sets the TC bit if it is too big for the
-		// client's transport.
-
 	case !responseMatchesRequest(msg, resp):
-		// The UDP answer can't be trusted at all, so unlike the truncated case it must not be
-		// returned: a TCP failure here fails the whole exchange.
+		// This comes before the TC bit is read: a UDP answer under another question can't be
+		// trusted at all, truncated or not. Unlike a truncated answer to the request it must not
+		// be returned: a TCP failure here fails the whole exchange.
 		tcpResp, tcpRTT, tcpErr := r.exchange(ctx, r.tcpClient, msg, upstreamURL)
 		if tcpErr != nil {
 			return nil, 0, fmt.Errorf(
@@ -520,6 +511,16 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 		}
 
 		resp, rtt = tcpResp, tcpRTT
+
+	case resp.Truncated:
+		// Re-ask over TCP, which has no size limit. The original request is sent so we don't
+		// advertise an EDNS0 buffer the client never asked for over the TCP hop.
+		if tcpResp, tcpRTT, tcpErr := r.exchange(ctx, r.tcpClient, msg, upstreamURL); tcpErr == nil {
+			resp, rtt = tcpResp, tcpRTT
+		}
+		// On TCP failure we keep the truncated UDP answer: it passed responseMatchesRequest in the
+		// case above, so it is a (partial) answer to trust for the request, and the downstream
+		// `Server` sets the TC bit if it is too big for the client's transport.
 	}
 
 	if msg.IsEdns0() == nil {
