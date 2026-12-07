@@ -1592,6 +1592,11 @@ EDNS Client Subnet (ECS) configuration parameters:
 | ecs.ipv4Mask    | int  | no        | 0             | Add ECS option for IPv4 requests if mask is greater than zero (max value 32)                  |
 | ecs.ipv6Mask    | int  | no        | 0             | Add ECS option for IPv6 requests if mask is greater than zero (max value 128)                 |
 
+If `ecs.useAsClient` or a mask is set and `ecs.forward` is not, the ECS option of a client's own query is not sent on
+to the upstream. It is removed, and a mask for the address family of the client sets the subnet of the client's
+address in its place. An option with a prefix length of 0 names no subnet and asks that none be added: it is sent on
+as it is with every setting ([RFC 7871 §7.1.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.2)).
+
 !!! example
 
     ```yaml

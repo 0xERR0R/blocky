@@ -99,24 +99,26 @@ func NewECSResolver(cfg config.ECS) ChainedResolver {
 // sent upstream. Adopting the ECS subnet as the internal client IP (ecs.useAsClient) is handled
 // separately by the ECSClientResolver, which runs above the client-name lookup and the cache.
 func (r *ECSResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
-	if r.cfg.IsEnabled() {
-		_, logger := r.log(ctx)
+	so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
 
-		so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+	// An option with a prefix of 0 names no subnet and says that none is to be added (RFC 7871
+	// §7.1.2): it goes to the upstream as it is, with every setting.
+	if r.cfg.IsEnabled() && (so == nil || so.SourceNetmask > 0) {
+		_, logger := r.log(ctx)
 
 		// Adopting the ECS subnet as the internal client IP (ecs.useAsClient) happens in the
 		// ECSClientResolver, which runs above the client-name lookup and the cache.
 
+		// With an ECS setting on, the client's own option goes to the upstream only with ecs.forward.
+		// Without it the option is removed, whether or not a mask sets another in its place.
+		if so != nil && !r.cfg.Forward {
+			logger.Debug("remove edns0 subnet option")
+			util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](request.Req)
+		}
+
 		// Set the Edns0 subnet option if the client IP is IPv4 or IPv6 and the masks are set in the configuration
 		if r.cfg.IPv4Mask > 0 || r.cfg.IPv6Mask > 0 {
 			r.setSubnet(so, request, logger)
-		}
-
-		// Remove the Edns0 subnet option if the client IP is IPv4 or IPv6 and the corresponding mask is not set
-		// and the forwardEcs option is not enabled
-		if r.cfg.IPv4Mask == 0 && r.cfg.IPv6Mask == 0 && so != nil && !r.cfg.Forward {
-			logger.Debug("remove edns0 subnet option")
-			util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](request.Req)
 		}
 	}
 
