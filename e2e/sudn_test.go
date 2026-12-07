@@ -32,6 +32,8 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 			`A google.com/NOERROR("A 8.8.8.8 300")`,
 			`PTR 1.0.64.100.in-addr.arpa/NOERROR("PTR shared.example. 300")`,
 			`PTR 1.0.128.100.in-addr.arpa/NOERROR("PTR public.example. 300")`,
+			`PTR 1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.d.f.ip6.arpa/NOERROR("PTR ula.example. 300")`,
+			`PTR 1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.c.f.ip6.arpa/NOERROR("PTR nonlocal.example. 300")`,
 			`PTR _matter._tcp.default.service.arpa/NOERROR("PTR device._matter._tcp.default.service.arpa. 300")`,
 			`AAAA host.default.service.arpa/NOERROR("AAAA fd00::1 300")`,
 			`DS service.arpa/NOERROR("DS 12345 8 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF 300")`,
@@ -171,6 +173,35 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 				Expect(doDNSRequest(ctx, blocky, msg)).
 					Should(BeDNSRecord("_matter._tcp.default.service.arpa.", PTR,
 						"device._matter._tcp.default.service.arpa."))
+			})
+		})
+	})
+
+	Describe("RFC 6303 locally assigned unique local addresses", func() {
+		When("SUDN is enabled (default)", func() {
+			BeforeEach(func(ctx context.Context) {
+				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
+					upstreams:
+					  groups:
+					    default:
+					      - moka
+					`))
+				Expect(err).Should(Succeed())
+			})
+
+			It("should return NXDOMAIN for PTR (not forward to upstream)", func(ctx context.Context) {
+				msg := util.NewMsgWithQuestion("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.d.f.ip6.arpa.", PTR)
+				resp, err := doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeNameError))
+				Expect(resp.Answer).Should(BeEmpty())
+			})
+
+			It("should forward PTR of a non-locally assigned address to upstream", func(ctx context.Context) {
+				msg := util.NewMsgWithQuestion("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.c.f.ip6.arpa.", PTR)
+				Expect(doDNSRequest(ctx, blocky, msg)).
+					Should(BeDNSRecord("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.c.f.ip6.arpa.", PTR,
+						"nonlocal.example."))
 			})
 		})
 	})

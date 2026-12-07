@@ -137,6 +137,12 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			entry(A, "1.0.0.10.in-addr.arpa.", dns.RcodeNameError),
 			entry(PTR, "1.0.64.100.in-addr.arpa.", dns.RcodeNameError),
 			entry(PTR, "254.255.127.100.in-addr.arpa.", dns.RcodeNameError),
+			entry(PTR, "1.0.0.0.in-addr.arpa.", dns.RcodeNameError),
+			entry(PTR, "1.2.0.192.in-addr.arpa.", dns.RcodeNameError),
+			entry(PTR, "1.100.51.198.in-addr.arpa.", dns.RcodeNameError),
+			entry(PTR, "1.113.0.203.in-addr.arpa.", dns.RcodeNameError),
+			entry(PTR, "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.d.f.ip6.arpa.", dns.RcodeNameError),
+			entry(PTR, "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa.", dns.RcodeNameError),
 			entry(A, "something.test.", dns.RcodeNameError),
 			entry(A, "something.localhost.", dns.RcodeSuccess, BeDNSRecord("something.localhost.", A, loopbackV4.String())),
 			entry(AAAA, "thing.localhost.", dns.RcodeSuccess, BeDNSRecord("thing.localhost.", AAAA, loopbackV6.String())),
@@ -246,6 +252,35 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			},
 			Entry("100.63.255.254", "254.255.63.100.in-addr.arpa."),
 			Entry("100.128.0.1", "1.0.128.100.in-addr.arpa."),
+		)
+
+		DescribeTable("RFC 6303 reverse zones: the apex is answered locally",
+			func(qType dns.Type, qName string) {
+				resp, err := sut.Resolve(ctx, newRequest(qName, qType))
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(HaveResponseType(ResponseTypeSPECIAL))
+			},
+			Entry("PTR for d.f.ip6.arpa.", PTR, "d.f.ip6.arpa."),
+			Entry("DS for d.f.ip6.arpa.", DS, "d.f.ip6.arpa."),
+			Entry("PTR for 255.255.255.255", PTR, "255.255.255.255.in-addr.arpa."),
+			Entry("PTR for ::", PTR, "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa."),
+		)
+
+		DescribeTable("should forward reverse queries next to the RFC 6303 reverse zones",
+			func(qName string) {
+				resp, err := sut.Resolve(ctx, newRequest(qName, PTR))
+				Expect(err).Should(Succeed())
+				Expect(resp).ShouldNot(HaveResponseType(ResponseTypeSPECIAL))
+			},
+			Entry("1.0.0.1", "1.0.0.1.in-addr.arpa."),
+			Entry("192.0.3.1", "1.3.0.192.in-addr.arpa."),
+			Entry("198.51.101.1", "1.101.51.198.in-addr.arpa."),
+			Entry("203.0.114.1", "1.114.0.203.in-addr.arpa."),
+			Entry("255.255.255.254", "254.255.255.255.in-addr.arpa."),
+			Entry("::2", "2.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa."),
+			// not locally assigned: RFC 6303 section 5 leaves `c.f.ip6.arpa.` out
+			Entry("fc12:3456:789a:1::1", "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.c.f.ip6.arpa."),
+			Entry("2001:db9::1", "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.9.b.d.0.1.0.0.2.ip6.arpa."),
 		)
 
 		// RFC 9462: Discovery of Designated Resolvers (DDR).
