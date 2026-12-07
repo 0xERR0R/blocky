@@ -217,6 +217,7 @@ var _ = Describe("Downloader", func() {
 				Expect(err).Should(MatchError(context.Canceled))
 				Expect(reader).Should(BeNil())
 				Expect(hits.Load()).Should(BeNumerically("==", 1))
+				Expect(failedDownloadCountEvtChannel).Should(HaveLen(1))
 			})
 		})
 		When("DNS resolution of passed URL fails", func() {
