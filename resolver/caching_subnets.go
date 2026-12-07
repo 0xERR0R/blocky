@@ -71,7 +71,7 @@ func (c *subnetCache) SetReloadPublisher(publish func(key string, val *[]byte, t
 func subnetName(option *dns.EDNS0_SUBNET) string {
 	name := strconv.Itoa(int(option.Family)) + "/" + strconv.Itoa(int(option.SourceNetmask)) + "/"
 	if option.SourceNetmask > 0 {
-		name += network(option).Addr().String()
+		name += ClientSubnet(option).Addr().String()
 	}
 
 	return name
@@ -121,7 +121,7 @@ func holds(from *dns.EDNS0_SUBNET, scope int, asked *dns.EDNS0_SUBNET) bool {
 	case scope == noScope:
 		return true
 	case asked != nil && scope > 0 &&
-		network(from).Addr().IsUnspecified() != network(asked).Addr().IsUnspecified():
+		ClientSubnet(from).Addr().IsUnspecified() != ClientSubnet(asked).Addr().IsUnspecified():
 		// A prefix without address bits names no network: the upstream answers it for one of its
 		// choice (RFC 7871 §7.3). An answer for a network is for the queries of its kind only, with
 		// address bits or without; one for every address, with a scope of 0, is for both.
@@ -132,9 +132,9 @@ func holds(from *dns.EDNS0_SUBNET, scope int, asked *dns.EDNS0_SUBNET) bool {
 		return false
 	}
 
-	at, err := network(from).Addr().Prefix(scope)
+	at, err := ClientSubnet(from).Addr().Prefix(scope)
 
-	return err == nil && at.Contains(network(asked).Addr())
+	return err == nil && at.Contains(ClientSubnet(asked).Addr())
 }
 
 // subnetsOf returns the index under key, that of a name and type: the subnets whose answers are
@@ -161,7 +161,7 @@ func (c *subnetCache) subnetsOf(key string) (kept []keptSubnet) {
 
 // keptFor returns the answer that is kept for a query for question with the option asked: the
 // one to a query with that very subnet, or else the one for the longest network that holds the
-// subnet (RFC 7871 §7.3.2), with asked and its scope as the option. See holds for asked nil.
+// subnet (RFC 7871 §7.3.2), with the option of its reply (see told). See holds for asked nil.
 func (r *CachingResolver) keptFor(logger *logrus.Entry, question dns.Question, asked *dns.EDNS0_SUBNET,
 ) (*dns.Msg, time.Duration) {
 	type candidate struct {
@@ -216,10 +216,17 @@ func (r *CachingResolver) keptUnder(logger *logrus.Entry, question dns.Question,
 		return nil, 0
 	}
 
-	if answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](res); answered != nil && asked != nil {
-		util.SetEdns0Option(res, withScope(asked, answered.SourceScope))
-	} else {
+	answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](res)
+
+	switch {
+	case answered == nil || asked == nil:
 		util.RemoveEdns0Record(res)
+	case subnetName(from) == subnetName(asked) || ClientSubnet(from).Addr().IsUnspecified():
+		// An address is told with the answer to this very subnet's query, or to one that named
+		// none either: with another subnet's answer it would be that of another client
+		util.SetEdns0Option(res, told(asked, answered))
+	default:
+		util.SetEdns0Option(res, withScope(asked, answered.SourceScope))
 	}
 
 	return res, ttl
@@ -246,9 +253,45 @@ func scopeOf(res *dns.Msg) int {
 	return int(answered.SourceScope)
 }
 
+// told returns the ECS option of the reply to a query with the option asked that was answered
+// with answered: asked with that scope, and where asked names a prefix and no address, with the
+// address that answered tells (see ToldAddress)
+func told(asked, answered *dns.EDNS0_SUBNET) *dns.EDNS0_SUBNET {
+	scope := answered.SourceScope
+	if scope > 0 && answered.Family != asked.Family {
+		// The scope counts bits of an address of the other family, in which a prefix of 0 goes to
+		// an upstream over that transport (sentTo). Of such an answer the reply says the option's
+		// own prefix, from the cache as the first time. A scope of 0 is 0 in either family.
+		scope = asked.SourceNetmask
+	}
+
+	option := withScope(asked, scope)
+
+	if address := ToldAddress(asked, answered); address != nil {
+		option.Address = address
+	}
+
+	return option
+}
+
+// ToldAddress returns the address that answered, the ECS option of a reply, tells a query whose
+// option asked names a prefix and no address: the one "used to generate the answer" (RFC 7871
+// §7.3), within the prefix of asked. It returns nil where asked names an address, or answered none.
+func ToldAddress(asked, answered *dns.EDNS0_SUBNET) net.IP {
+	if asked.SourceNetmask == 0 || !ClientSubnet(asked).Addr().IsUnspecified() ||
+		answered.Family != asked.Family || answered.SourceNetmask == 0 {
+		return nil
+	}
+
+	within := *answered
+	within.SourceNetmask = asked.SourceNetmask
+
+	return ClientSubnet(&within).Addr().AsSlice()
+}
+
 // replyOption returns the ECS option that the answer res to a query with the option asked is
-// kept with: asked, with the scope of res, or none if res has none or the query had no subnet.
-// The scope of a reply without an answer is taken "as though it were zero" (RFC 7871 §7.4).
+// kept with (see told), or none if res has none or the query had no subnet. The scope of a
+// reply without an answer is taken "as though it were zero" (RFC 7871 §7.4): its address stays.
 func replyOption(asked *dns.EDNS0_SUBNET, res *dns.Msg) *dns.EDNS0_SUBNET {
 	answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](res)
 	if asked == nil || answered == nil {
@@ -256,10 +299,10 @@ func replyOption(asked *dns.EDNS0_SUBNET, res *dns.Msg) *dns.EDNS0_SUBNET {
 	}
 
 	if len(res.Answer) == 0 {
-		return withScope(asked, 0)
+		return withScope(told(asked, answered), 0)
 	}
 
-	return withScope(asked, answered.SourceScope)
+	return told(asked, answered)
 }
 
 // withoutScope gives res, if it is a reply without an answer to a query with the option asked,

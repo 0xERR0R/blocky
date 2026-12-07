@@ -1035,6 +1035,9 @@ func (s *Server) resolveQuery(
 		}
 	}
 
+	// the client as the resolver chain took it, which the scope of a subnet option depends on
+	query.client = resolver.ClientAddress(&s.cfg.ECS, query.subnet, request.ClientIP)
+
 	query.normalizeResponse(response.Res)
 
 	return response, nil

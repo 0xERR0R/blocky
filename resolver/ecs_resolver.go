@@ -224,9 +224,10 @@ func sentTo(query *dns.Msg, to net.IP) *dns.Msg {
 	return sent
 }
 
-// network returns the client subnet that option names: the bits of its address that its source
-// prefix holds. An option that names none gives the Prefix that is not valid.
-func network(option *dns.EDNS0_SUBNET) netip.Prefix {
+// ClientSubnet returns the client subnet that option names: the bits of its address that its
+// source prefix holds, in the address family of its FAMILY field. An option that names none
+// gives the Prefix that is not valid.
+func ClientSubnet(option *dns.EDNS0_SUBNET) netip.Prefix {
 	address, _ := netip.AddrFromSlice(option.Address)
 	if option.Family == ecsFamilyIPv4 {
 		address = address.Unmap()
@@ -258,7 +259,7 @@ func answersSubnetOf(query, reply *dns.Msg) bool {
 
 	// to a prefix without address bits the upstream answers with the address that it used
 	return answered.SourceNetmask == sent.SourceNetmask &&
-		(network(sent).Addr().IsUnspecified() || network(answered) == network(sent))
+		(ClientSubnet(sent).Addr().IsUnspecified() || ClientSubnet(answered) == ClientSubnet(sent))
 }
 
 // asClientOf makes request one of a client of subnet: it comes from the address of the subnet,
@@ -274,6 +275,13 @@ func asClientOf(cfg *config.ECS, request *model.Request, subnet *dns.EDNS0_SUBNE
 	sent := upstreamOption(cfg, request)
 
 	return sent != nil && subnetName(sent) == subnetName(subnet)
+}
+
+// ClientAddress returns the address of the client of a query, in its address family: that of own,
+// the ECS option of the query, when ecs.useAsClient takes it for the client's, and else ip, the
+// address that the query came from. No address gives the Addr that is not valid.
+func ClientAddress(cfg *config.ECS, own *dns.EDNS0_SUBNET, ip net.IP) netip.Addr {
+	return ClientSubnet(clientOption(cfg, own, ip)).Addr()
 }
 
 // maskIP masks the IP with the given mask and return an error if the mask is invalid. The type of
