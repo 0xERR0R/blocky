@@ -963,15 +963,18 @@ type msgWriter interface {
 }
 
 func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWriter) {
-	response, err := s.resolve(ctx, request)
+	// The resolver chain mutates request.Req in place, so capture what the client itself asked for
+	// up front: every reply is formed for that, not for the mutated request.
+	query := newClientQuery(request)
+
+	response, err := s.resolveQuery(ctx, request, query)
 	switch {
 	case errors.Is(err, resolver.ErrRateLimited):
 		return
 	case err != nil:
 		log.FromCtx(ctx).Error("error on processing request:", err)
-		m := new(dns.Msg)
-		m.SetRcode(request.Req, dns.RcodeServerFailure)
-		err := w.WriteMsg(m)
+
+		err := w.WriteMsg(query.failureReply())
 		util.LogOnError(ctx, "can't write message: ", err)
 	default:
 		err := w.WriteMsg(response.Res)
@@ -979,7 +982,16 @@ func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWri
 	}
 }
 
-func (s *Server) resolve(ctx context.Context, request *model.Request) (response *model.Response, rerr error) {
+// resolve returns the response to request, formed for the query as the client sent it.
+func (s *Server) resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
+	return s.resolveQuery(ctx, request, newClientQuery(request))
+}
+
+// resolveQuery returns the response to request, formed for query: request as it was before the
+// resolver chain got it.
+func (s *Server) resolveQuery(
+	ctx context.Context, request *model.Request, query clientQuery,
+) (response *model.Response, rerr error) {
 	defer func() {
 		if val := recover(); val != nil {
 			rerr = fmt.Errorf("panic occurred: %v", val)
@@ -993,10 +1005,6 @@ func (s *Server) resolve(ctx context.Context, request *model.Request) (response 
 	ctx, cancel := util.WithLazyTimeout(ctx, timeoutDuration)
 
 	defer cancel()
-
-	// The resolver chain mutates request.Req in place, so capture what the client itself asked for
-	// up front: the response is normalized against that, not the mutated request.
-	query := newClientQuery(request)
 
 	// Blocky doesn't implement DNS Cookies (RFC 7873), so a Server Cookie a client returns is one
 	// an upstream issued and blocky can neither validate nor reissue it. Forwarding it is worse
@@ -1017,13 +1025,16 @@ func (s *Server) resolve(ctx context.Context, request *model.Request) (response 
 	default:
 		var err error
 
+		// An error means that there is no reply: an upstream's failure reply is a response
 		response, err = s.queryResolver.Resolve(ctx, request)
 		if err != nil {
-			if upstreamErr, ok := errors.AsType[*resolver.UpstreamServerError](err); ok {
-				response = &model.Response{Res: upstreamErr.Msg, RType: model.ResponseTypeRESOLVED, Reason: upstreamErr.Error()}
-			} else {
-				return nil, fmt.Errorf("query resolution failed: %w", err)
-			}
+			return nil, fmt.Errorf("query resolution failed: %w", err)
+		}
+
+		// a reply to another question is not passed on under the client's
+		if !query.asked(response.Res) {
+			return nil, fmt.Errorf("query resolution ended with a reply to another question: %s",
+				util.QuestionToString(response.Res.Question))
 		}
 	}
 
