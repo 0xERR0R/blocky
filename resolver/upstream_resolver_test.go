@@ -760,6 +760,55 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 		})
 	})
 
+	// RFC 7871 §7.1.2: "If there is no ADDRESS set, i.e., SOURCE PREFIX-LENGTH is set to 0, then
+	// FAMILY SHOULD be set to the transport over which the query is sent."
+	Describe("An ECS option with a prefix of no bits", func() {
+		DescribeTable("goes to the upstream in the address family of the upstream's address",
+			func(family uint16, address net.IP) {
+				var got atomic.Pointer[dns.EDNS0_SUBNET]
+
+				sutConfig.Upstream = newTestDOHUpstreamReplying(func(request *dns.Msg) *dns.Msg {
+					got.Store(util.GetEdns0Option[*dns.EDNS0_SUBNET](request))
+
+					return replyWithRR(request, "example.com. 123 IN A 1.2.3.4")
+				})
+				sut := newUpstreamResolverUnchecked(sutConfig, nil)
+				sut.upstreamClient.(*httpUpstreamClient).client.Transport.(*http.Transport).
+					TLSClientConfig.InsecureSkipVerify = true
+
+				request := newRequest("example.com.", A)
+				util.SetEdns0Option(request.Req, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: family, Address: address})
+
+				Expect(sut.Resolve(ctx, request)).Should(BeDNSRecord("example.com.", A, "1.2.3.4"))
+
+				// the upstream of this spec is reached over IPv4
+				Expect(got.Load()).Should(HaveValue(SatisfyAll(
+					HaveField("Family", uint16(1)),
+					HaveField("Address", WithTransform(net.IP.String, Equal("0.0.0.0"))),
+					HaveField("SourceNetmask", uint8(0)),
+				)))
+			},
+			Entry("one of the IPv6 family", uint16(2), net.IPv6zero),
+			Entry("one of the family 0", uint16(0), net.IPv4zero.To4()),
+			Entry("one of the IPv4 family", uint16(1), net.IPv4zero.To4()),
+		)
+
+		It("is made for the address that the query goes to, and an option with a prefix is not changed", func() {
+			query := newRequest("example.com.", A).Req
+			util.SetEdns0Option(query, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, Address: net.IPv4zero.To4()})
+
+			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](sentTo(query, net.ParseIP("2001:db8::53")))).Should(Equal(
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 2, Address: net.IPv6zero}))
+			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](sentTo(query, net.ParseIP("192.0.2.53")))).Should(Equal(
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, Address: net.IPv4zero.To4()}))
+
+			util.SetEdns0Option(query, &dns.EDNS0_SUBNET{
+				Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP("192.0.2.0").To4(),
+			})
+			Expect(sentTo(query, net.ParseIP("2001:db8::53"))).Should(BeIdenticalTo(query))
+		})
+	})
+
 	Describe("EDNS0 UDP buffer floor for upstream queries", func() {
 		When("the client did not request EDNS0", func() {
 			It("advertises the buffer floor upstream but returns no OPT to the client", func() {

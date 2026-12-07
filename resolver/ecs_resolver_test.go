@@ -248,6 +248,128 @@ var _ = Describe("EcsResolver", func() {
 		})
 	})
 
+	When("forwarding is disabled and the query came with a subnet option", func() {
+		// upstreamGets returns the subnet option that goes to the upstream for a query from client
+		// that carries client's full address as its subnet option, or nil if none goes
+		upstreamGets := func(ctx context.Context, client net.IP, family uint16, prefix uint8) *dns.EDNS0_SUBNET {
+			var sent *dns.EDNS0_SUBNET
+
+			request := newRequest("example.com.", A)
+			request.ClientIP = client
+
+			util.SetEdns0Option(request.Req, &dns.EDNS0_SUBNET{
+				Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: prefix, Address: client,
+			})
+
+			m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+				sent = util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+
+				return respondWith(mockAnswer), nil
+			}
+
+			Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+
+			return sent
+		}
+
+		When("the only mask is for IPv6", func() {
+			BeforeEach(func() {
+				sutConfig = config.ECS{IPv6Mask: 64}
+			})
+
+			It("should remove the option of a client with an IPv4 address", func(ctx context.Context) {
+				Expect(upstreamGets(ctx, origIP, ecsFamilyIPv4, ecsMaskIPv4)).Should(BeNil())
+			})
+		})
+
+		When("the only mask is for IPv4", func() {
+			BeforeEach(func() {
+				sutConfig = config.ECS{IPv4Mask: 24}
+			})
+
+			It("should remove the option of a client with an IPv6 address", func(ctx context.Context) {
+				Expect(upstreamGets(ctx, net.ParseIP("2001:db8::68"), ecsFamilyIPv6, ecsMaskIPv6)).Should(BeNil())
+			})
+
+			It("should set the subnet of an IPv4 client's address in its place", func(ctx context.Context) {
+				Expect(upstreamGets(ctx, origIP, ecsFamilyIPv4, ecsMaskIPv4)).Should(HaveValue(SatisfyAll(
+					HaveField("Address", net.ParseIP("1.2.3.0").To4()),
+					HaveField("SourceNetmask", uint8(24)),
+				)))
+			})
+		})
+	})
+
+	// RFC 7871 §7.1.2: "A SOURCE PREFIX-LENGTH value of 0 means that the Recursive Resolver MUST
+	// NOT add the client's address information to its queries."
+	DescribeTable("sends an option with a prefix of no bits on, with a scope of 0, and no subnet of the client's address",
+		func(ctx context.Context, ecs config.ECS, client string) {
+			var sent *dns.EDNS0_SUBNET
+
+			sut = NewECSResolver(ecs).(*ECSResolver)
+			sut.Next(m)
+
+			request := newRequest("example.com.", A)
+			request.ClientIP = net.ParseIP(client)
+
+			addEcsOption(request.Req, net.ParseIP("0.0.0.0").To4(), 0)
+			util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req).SourceScope = 8
+
+			m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+				sent = util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+
+				return respondWith(mockAnswer), nil
+			}
+
+			Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+			Expect(sent).Should(HaveValue(SatisfyAll(
+				HaveField("Family", ecsFamilyIPv4),
+				HaveField("Address", net.ParseIP("0.0.0.0").To4()),
+				HaveField("SourceNetmask", uint8(0)),
+				HaveField("SourceScope", uint8(0)),
+			)))
+		},
+		Entry("without an ECS setting", config.ECS{}, "1.2.3.4"),
+		Entry("with a mask for the address family of the client", config.ECS{IPv4Mask: 24}, "1.2.3.4"),
+		Entry("with that mask and ecs.forward", config.ECS{IPv4Mask: 24, Forward: true}, "1.2.3.4"),
+		Entry("with a mask for the other address family only", config.ECS{IPv6Mask: 56}, "1.2.3.4"),
+		Entry("from a client with an IPv6 address, whose mask is set",
+			config.ECS{IPv4Mask: 24, IPv6Mask: 56}, "2001:db8:1::7"),
+		Entry("with ecs.useAsClient", config.ECS{UseAsClient: true}, "1.2.3.4"),
+	)
+
+	// RFC 7871 §6, SCOPE PREFIX-LENGTH: "In queries, it MUST be set to 0."
+	DescribeTable("sends a client's option on with a scope of 0, whatever scope it came with",
+		func(ctx context.Context, ecs config.ECS) {
+			var sent *dns.EDNS0_SUBNET
+
+			sut = NewECSResolver(ecs).(*ECSResolver)
+			sut.Next(m)
+
+			request := newRequest("example.com.", A)
+			request.ClientIP = origIP
+
+			addEcsOption(request.Req, net.ParseIP("4.3.2.0").To4(), 24)
+			util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req).SourceScope = 8
+
+			m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+				sent = util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+
+				return respondWith(mockAnswer), nil
+			}
+
+			Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+			Expect(sent).Should(HaveValue(SatisfyAll(
+				HaveField("Address", net.ParseIP("4.3.2.0").To4()),
+				HaveField("SourceNetmask", uint8(24)),
+				HaveField("SourceScope", uint8(0)),
+			)))
+		},
+		Entry("without an ECS setting", config.ECS{}),
+		Entry("with ecs.forward", config.ECS{Forward: true}),
+		Entry("with ecs.forward and a mask for the other address family", config.ECS{Forward: true, IPv6Mask: 56}),
+	)
+
 	Context("maskIP", func() {
 		It("should mask IPv4", func() {
 			ip := net.ParseIP("192.168.10.123")
