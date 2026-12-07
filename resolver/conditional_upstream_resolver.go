@@ -8,6 +8,7 @@ import (
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
+	"github.com/miekg/dns"
 
 	"github.com/sirupsen/logrus"
 )
@@ -128,12 +129,14 @@ func (r *ConditionalUpstreamResolver) Resolve(ctx context.Context, request *mode
 	}
 
 	// The mapped resolver failed or had nothing: ask the rest of the chain,
-	// using the original name (`fallbackUpstream`). The name is in a mapped
-	// zone, so the rest of the chain must not deny that it exists.
+	// using the original name (`fallbackUpstream`). Unless the mapped upstream
+	// said the name doesn't exist, the rest of the chain must not deny it.
 	if shouldFallbackUpstream(&r.cfg.RewriterConfig, response, err) {
 		logger.WithField("next_resolver", Name(r.next)).Trace("fallback to next resolver")
 
-		request.HasLocalRecords = true
+		if err != nil || response.Res.Rcode != dns.RcodeNameError {
+			request.HasLocalRecords = true
+		}
 
 		return r.next.Resolve(ctx, request)
 	}

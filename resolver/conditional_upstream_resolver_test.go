@@ -365,6 +365,36 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 					Should(HaveResponseType(ResponseTypeRESOLVED))
 
 				Expect(*seen).Should(Equal("www.source.test."))
+				// the mapped upstream didn't deny the name: the rest of the chain must not either
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
+			})
+		})
+
+		When("the mapped upstream answers NXDOMAIN and fallbackUpstream is set", func() {
+			BeforeEach(func() {
+				nxUpstream := NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) (response *dns.Msg) {
+					response = new(dns.Msg)
+					response.SetRcode(request, dns.RcodeNameError)
+
+					return response
+				})
+
+				sutConfig.FallbackUpstream = true
+				sutConfig.Mapping.Upstreams["nx.box"] = []config.Upstream{nxUpstream.Start()}
+				sutConfig.Rewrite = map[string]string{"source.test": "nx.box"}
+			})
+
+			It("asks the next resolver without marking the name as one with local records", func() {
+				var seen *string
+
+				m, seen = newRecordingResolver(A, "192.192.192.192")
+				sut.Next(m)
+
+				_, err := sut.Resolve(ctx, newRequest("www.source.test.", A))
+				Expect(err).Should(Succeed())
+
+				Expect(*seen).Should(Equal("www.source.test."))
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeFalse())
 			})
 		})
 
