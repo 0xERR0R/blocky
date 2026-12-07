@@ -2174,8 +2174,7 @@ You can configure a custom exclusion set using the `dns64.exclusionSet` paramete
 DNS64 handles DNSSEC as follows:
 
 - **Validation**: With [DNSSEC validation](#dnssec-validation) enabled, the AAAA response and the A response are validated before synthesis, as any other response is (RFC 6147 Section 5.5); if either fails, SERVFAIL is returned and nothing is synthesized. Neither is validated for a client that sets the CD bit: unless it sets the DO bit too, synthesis goes on with the two responses as they are
-- **DO bit**: Copied from original AAAA query to A query (preserves client's DNSSEC request)
-- **CD bit**: Copied from original AAAA query to A query (preserves checking-disabled flag)
+- **A query**: It is the client's AAAA query with the type A. The DO bit (the client's DNSSEC request), the CD bit (checking disabled), the other flags and the EDNS options, such as an [ECS option](#edns-client-subnet-options), go to the upstream as they do with the AAAA query
 - **DO and CD bits both set**: No synthesis, for a client that validates and synthesizes itself (RFC 6147 Section 5.5)
 - **AD bit**: Always **cleared** in synthesized responses (synthesis breaks authentication)
 - **Extended DNS Error**: Synthesized responses include EDE code 4 (Forged Answer)
