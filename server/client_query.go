@@ -50,6 +50,11 @@ type clientQuery struct {
 	// qType is the QTYPE of the query, which drives the "explicitly requested" exception when
 	// DNSSEC records are stripped. Zero when the query carries no question at all.
 	qType uint16
+
+	// padTo is the length that the padded reply may have at most (see pad), and 0 if the reply is
+	// not padded: the server sets it for a padded query that came over an encrypted transport
+	// (see handleReq).
+	padTo int
 }
 
 func newClientQuery(request *model.Request) clientQuery {
@@ -176,6 +181,11 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 	// stub resolvers drop uncompressed answers, and a forwarder in front of blocky may relay the
 	// answer to a client with a smaller buffer than the one it advertised.
 	res.Compress = true
+
+	// last, when the length of the reply is what it will be on the wire
+	if q.padTo > 0 {
+		pad(res, q.padTo)
+	}
 }
 
 // For TCP returns 64k
@@ -191,4 +201,25 @@ func getMaxResponseSize(req *model.Request) int {
 	}
 
 	return dns.MinMsgSize
+}
+
+// paddingBlockSize is the block length of a padded reply: a server "SHOULD pad the
+// corresponding response to a multiple of 468 octets" (RFC 8467 §4.1)
+const paddingBlockSize = 468
+
+// pad adds blocky's own EDNS Padding option to res, the reply to a padded query over DoT or DoH:
+// its length becomes the next multiple of paddingBlockSize, or limit if that is less. A reply
+// that has "fewer than 4 octets left" for the option is not padded (RFC 8467, appendix A.1).
+func pad(res *dns.Msg, limit int) {
+	// an option is its code, its length and its data: the first two are 4 octets
+	const optionHeader = 4
+
+	opt, length := res.IsEdns0(), res.Len()+optionHeader
+	if opt == nil || length > limit {
+		return
+	}
+
+	padding := (paddingBlockSize - length%paddingBlockSize) % paddingBlockSize
+
+	opt.Option = append(opt.Option, &dns.EDNS0_PADDING{Padding: make([]byte, min(padding, limit-length))})
 }
