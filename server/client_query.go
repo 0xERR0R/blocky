@@ -33,6 +33,11 @@ type clientQuery struct {
 	// recursionDesired is the state of the RD bit in the query.
 	recursionDesired bool
 
+	// checkingDisabled is the state of the CD bit in the query. A synthesized reply repeats it,
+	// as RFC 4035 §3.2.2 requires: normalizeResponse only touches the DO and AD bits, and
+	// dns.Msg.SetReply copies CD from the message it is given.
+	checkingDisabled bool
+
 	// qType is the QTYPE of the query, which drives the "explicitly requested" exception when
 	// DNSSEC records are stripped. Zero when the query carries no question at all.
 	qType uint16
@@ -61,6 +66,7 @@ func newClientQuery(request *model.Request) clientQuery {
 		wantsDNSSEC:      do,
 		wantsAD:          do || request.Req.AuthenticatedData,
 		recursionDesired: request.Req.RecursionDesired,
+		checkingDisabled: request.Req.CheckingDisabled,
 		qType:            question.Qtype,
 		id:               request.Req.Id,
 		question:         question,
@@ -81,7 +87,11 @@ func (q clientQuery) servFailReply(msg *dns.Msg) *dns.Msg {
 
 	reply := new(dns.Msg)
 	reply.SetRcode(&dns.Msg{
-		MsgHdr:   dns.MsgHdr{Id: q.id, RecursionDesired: q.recursionDesired},
+		MsgHdr: dns.MsgHdr{
+			Id:               q.id,
+			RecursionDesired: q.recursionDesired,
+			CheckingDisabled: q.checkingDisabled,
+		},
 		Question: []dns.Question{q.question},
 	}, dns.RcodeServerFailure)
 
@@ -89,7 +99,9 @@ func (q clientQuery) servFailReply(msg *dns.Msg) *dns.Msg {
 }
 
 // answersClient reports whether msg carries the ID and the question of the client's query. The name
-// is compared case insensitively, since the chain may have changed its case on the way.
+// is compared case insensitively, since the chain may have changed its case on the way. The class is
+// part of the comparison, as it is in responseMatchesRequest: a reply for a different QCLASS answers
+// a different question, and a client that checks the class would discard it.
 func (q clientQuery) answersClient(msg *dns.Msg) bool {
 	if msg == nil || msg.Id != q.id || len(msg.Question) != 1 {
 		return false
@@ -97,7 +109,9 @@ func (q clientQuery) answersClient(msg *dns.Msg) bool {
 
 	question := msg.Question[0]
 
-	return question.Qtype == q.question.Qtype && strings.EqualFold(question.Name, q.question.Name)
+	return question.Qtype == q.question.Qtype &&
+		question.Qclass == q.question.Qclass &&
+		strings.EqualFold(question.Name, q.question.Name)
 }
 
 // normalizeResponse adapts res to the query the client actually sent. It is the last step before

@@ -51,9 +51,13 @@ var _ = Describe("a SERVFAIL for a lookup the chain ran on the client's behalf",
 		return msg
 	}
 
-	clientRequest := func() *model.Request {
+	clientRequest := func(tweaks ...func(*dns.Msg)) *model.Request {
 		msg := util.NewMsgWithQuestion("www.example.org.", dns.Type(dns.TypeA))
 		msg.Id = 4242
+
+		for _, tweak := range tweaks {
+			tweak(msg)
+		}
 
 		_, req := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolUDP, msg)
 
@@ -99,6 +103,41 @@ var _ = Describe("a SERVFAIL for a lookup the chain ran on the client's behalf",
 			Expect(err).Should(Succeed())
 			Expect(resp.Res).Should(BeIdenticalTo(msg))
 			Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+		})
+	})
+
+	When("the client set the Checking Disabled bit", func() {
+		It("repeats that bit in the SERVFAIL it builds", func() {
+			// RFC 4035 §3.2.2: the CD bit is copied into the response. Dropping it would tell the
+			// client the chain had validated data it never checked.
+			sut := newServerReturning(&resolver.UpstreamServerError{
+				Msg: servFailFor(4711, "dns.example.net.", dns.Type(dns.TypeA)),
+			})
+
+			resp, err := sut.resolve(ctx, clientRequest(func(msg *dns.Msg) {
+				msg.CheckingDisabled = true
+			}))
+			Expect(err).Should(Succeed())
+			Expect(resp.Res.CheckingDisabled).Should(BeTrue())
+		})
+	})
+
+	When("the reply matches the client's ID, name and type but not its class", func() {
+		It("does not treat that reply as the client's own", func() {
+			// A reply for another QCLASS answers another question; a client that checks the class
+			// would discard it just as it discards a different name. Everything else about this
+			// message matches the client's query, so only the class can tell them apart.
+			other := util.NewMsgWithQuestion("www.example.org.", dns.Type(dns.TypeA))
+			other.Question[0].Qclass = dns.ClassCHAOS
+			other.Id = 4242
+			other.SetRcode(other, dns.RcodeServerFailure)
+
+			sut := newServerReturning(&resolver.UpstreamServerError{Msg: other})
+
+			resp, err := sut.resolve(ctx, clientRequest())
+			Expect(err).Should(Succeed())
+			Expect(resp.Res).ShouldNot(BeIdenticalTo(other))
+			Expect(resp.Res.Question[0].Qclass).Should(Equal(uint16(dns.ClassINET)))
 		})
 	})
 })
