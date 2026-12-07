@@ -436,6 +436,22 @@ var _ = Describe("EcsResolver", func() {
 		Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)).Should(BeIdenticalTo(own))
 	})
 
+	DescribeTable("ClientAddress gives the address of a client in its address family",
+		func(ecs config.ECS, option *dns.EDNS0_SUBNET, from, client string) {
+			Expect(ClientAddress(&ecs, option, net.ParseIP(from)).String()).Should(Equal(client))
+		},
+		Entry("the IPv4 address that the query came from, in whatever form", config.ECS{}, nil, "::ffff:192.0.2.1", "192.0.2.1"),
+		Entry("the IPv6 address that the query came from", config.ECS{}, nil, "2001:db8::1", "2001:db8::1"),
+		Entry("the address of the option that ecs.useAsClient takes, in the family of the option",
+			config.ECS{UseAsClient: true},
+			&dns.EDNS0_SUBNET{Family: ecsFamilyIPv6, SourceNetmask: ecsMaskIPv6, Address: net.ParseIP("::ffff:198.51.100.7")},
+			"192.0.2.1", "::ffff:198.51.100.7"),
+		Entry("the address that the query came from when ecs.useAsClient is off",
+			config.ECS{IPv4Mask: 24},
+			&dns.EDNS0_SUBNET{Family: ecsFamilyIPv6, SourceNetmask: ecsMaskIPv6, Address: net.ParseIP("::ffff:198.51.100.7")},
+			"192.0.2.1", "192.0.2.1"),
+	)
+
 	Context("maskIP", func() {
 		It("should mask IPv4", func() {
 			ip := net.ParseIP("192.168.10.123")

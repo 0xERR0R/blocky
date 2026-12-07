@@ -1638,6 +1638,28 @@ counts the queries that each subnet's answer is given to on their own (`caching.
 A reply of an upstream whose ECS option names another subnet than its query had is not taken
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): that upstream has given no reply to the query.
 
+The reply to a query without an ECS option has none, and the reply to a query with an ECS option has that option
+([RFC 7871 §7.2.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.2)). Its scope is never wider than the network
+within which blocky gives the same answer to another client
+([RFC 7871 §7.2.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.1)):
+
+- the whole prefix, when the option names, with a full prefix, the address of the client that blocky answered: the
+  address that the query came from, or the one that `ecs.useAsClient` took from the option. What blocky does by
+  client, such as blocking, is for that address alone;
+- 0, which says every address of the family, only where the answer is tied to no network: no subnet went to the
+  upstream, the upstream's answer has a scope of 0, or the reply has no answer, as a failure to any other client;
+- that of the upstream's answer, when that was made for the network of the option, a part of it or one around it:
+  with `ecs.forward`, or with a mask and an option for the client's own network, also when the answer comes from
+  the cache;
+- the prefix of the subnet that went to the upstream, and no more than the option's own, when the answer was made
+  for another network than the option names: a mask's subnet in the place of the client's, or a subnet that has
+  none of the option's address bits left, and for an option of the other address family its whole prefix.
+
+An option that names a prefix and no address is told the address that its answer was made for, within its prefix,
+with the scope of that answer, or scope 0 for a reply without an answer
+([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): the subnet that a mask sent, or with
+`ecs.forward` the address in the upstream's reply.
+
 !!! example
 
     ```yaml
