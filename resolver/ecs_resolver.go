@@ -99,24 +99,33 @@ func NewECSResolver(cfg config.ECS) ChainedResolver {
 // sent upstream. Adopting the ECS subnet as the internal client IP (ecs.useAsClient) is handled
 // separately by the ECSClientResolver, which runs above the client-name lookup and the cache.
 func (r *ECSResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
-	if r.cfg.IsEnabled() {
-		_, logger := r.log(ctx)
+	so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
 
-		so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+	// SCOPE PREFIX-LENGTH: "In queries, it MUST be set to 0" (RFC 7871 §6), in one that is sent
+	// on as in one that is made here
+	if so != nil {
+		so.SourceScope = ecsSourceScope
+	}
+
+	// An option with a prefix of 0 names no subnet and says that none is to be added (RFC 7871
+	// §7.1.2): it goes to the upstream with every setting, in the address family of the
+	// transport (see sentTo).
+	if r.cfg.IsEnabled() && (so == nil || so.SourceNetmask > 0) {
+		_, logger := r.log(ctx)
 
 		// Adopting the ECS subnet as the internal client IP (ecs.useAsClient) happens in the
 		// ECSClientResolver, which runs above the client-name lookup and the cache.
 
+		// With an ECS setting on, the client's own option goes to the upstream only with ecs.forward.
+		// Without it the option is removed, whether or not a mask sets another in its place.
+		if so != nil && !r.cfg.Forward {
+			logger.Debug("remove edns0 subnet option")
+			util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](request.Req)
+		}
+
 		// Set the Edns0 subnet option if the client IP is IPv4 or IPv6 and the masks are set in the configuration
 		if r.cfg.IPv4Mask > 0 || r.cfg.IPv6Mask > 0 {
 			r.setSubnet(so, request, logger)
-		}
-
-		// Remove the Edns0 subnet option if the client IP is IPv4 or IPv6 and the corresponding mask is not set
-		// and the forwardEcs option is not enabled
-		if r.cfg.IPv4Mask == 0 && r.cfg.IPv6Mask == 0 && so != nil && !r.cfg.Forward {
-			logger.Debug("remove edns0 subnet option")
-			util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](request.Req)
 		}
 	}
 
@@ -149,6 +158,31 @@ func (r *ECSResolver) setSubnet(so *dns.EDNS0_SUBNET, request *model.Request, lo
 		logger.Debugf("set edns0 subnet option address: %s", edsOption.Address)
 		util.SetEdns0Option(request.Req, edsOption)
 	}
+}
+
+// withoutAddress returns the ECS option with "no ADDRESS set, i.e., SOURCE PREFIX-LENGTH is set
+// to 0", for a query that goes to the address to: its "FAMILY SHOULD be set to the transport over
+// which the query is sent". With it the upstream "MUST NOT add the client's address" (RFC 7871 §7.1.2).
+func withoutAddress(to net.IP) *dns.EDNS0_SUBNET {
+	if to.To4() != nil {
+		return &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: ecsFamilyIPv4, Address: net.IPv4zero.To4()}
+	}
+
+	return &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: ecsFamilyIPv6, Address: net.IPv6zero}
+}
+
+// sentTo returns query as it goes to the address to of an upstream: an ECS option with a prefix
+// of 0 is the one for that transport (see withoutAddress). A query without one is not changed.
+func sentTo(query *dns.Msg, to net.IP) *dns.Msg {
+	so := util.GetEdns0Option[*dns.EDNS0_SUBNET](query)
+	if so == nil || so.SourceNetmask > 0 {
+		return query
+	}
+
+	sent := query.Copy()
+	util.SetEdns0Option(sent, withoutAddress(to))
+
+	return sent
 }
 
 // maskIP masks the IP with the given mask and return an error if the mask is invalid
