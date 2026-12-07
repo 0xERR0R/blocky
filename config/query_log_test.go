@@ -144,6 +144,20 @@ var _ = Describe("QueryLogConfig", func() {
 				QueryLogTypePostgresql,
 				"postgres://blocky@db:5432/blocky",
 				"postgres://blocky@db:5432/blocky"),
+			Entry("password as a query parameter",
+				QueryLogTypePostgresql,
+				"postgres://blocky@db:5432/blocky?sslmode=disable&password=p%40ss&application_name=password#password=x",
+				"postgres://blocky@db:5432/blocky?sslmode=disable&password="+secretObfuscator+
+					"&application_name=password#password=x"),
+			Entry("password in the user info and as a query parameter",
+				QueryLogTypePostgresql,
+				"postgres://blocky:secret@db/blocky?password=secret&sslpassword=other",
+				"postgres://blocky:"+secretObfuscator+"@db/blocky?password="+secretObfuscator+
+					"&sslpassword="+secretObfuscator),
+			Entry("query without a password parameter",
+				QueryLogTypeMysql,
+				"blocky@unix(/run/mysqld/mysqld.sock)/blocky?parseTime=true&passwordless",
+				"blocky@unix(/run/mysqld/mysqld.sock)/blocky?parseTime=true&passwordless"),
 		)
 	})
 

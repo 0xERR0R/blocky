@@ -107,19 +107,29 @@ func (c *QueryLog) censoredTarget() string {
 		return secretObfuscator
 	}
 
-	if _, ok := parsed.User.Password(); !ok {
-		return target
+	censored := targetStr
+
+	if _, ok := parsed.User.Password(); ok {
+		censored = censorUserInfoPassword(censored)
 	}
 
+	censored = censorQueryPasswords(censored)
+
+	// Leave out the scheme that was added for parsing
+	return censored[len(targetStr)-len(target):]
+}
+
+// censorUserInfoPassword replaces the password in the user info of rawURL, which must have one.
+func censorUserInfoPassword(rawURL string) string {
 	// Cut the password out where url.Parse found it, instead of searching the target for
 	// the value it returns: that value is percent-decoded, so a password written with an
 	// escape (`p%40ss`) isn't found, and one that is also the host or the database name
 	// is found too often.
 	// The authority follows the first "//" and ends at the path, query or fragment. Its
 	// user info ends at the last '@', and the password starts after the first ':'.
-	authStart := strings.Index(targetStr, "//") + len("//")
+	authStart := strings.Index(rawURL, "//") + len("//")
 
-	authority := targetStr[authStart:]
+	authority := rawURL[authStart:]
 	if end := strings.IndexAny(authority, "/?#"); end != -1 {
 		authority = authority[:end]
 	}
@@ -127,8 +137,38 @@ func (c *QueryLog) censoredTarget() string {
 	passStart := authStart + strings.Index(authority, ":") + 1
 	passEnd := authStart + strings.LastIndex(authority, "@")
 
-	censored := targetStr[:passStart] + secretObfuscator + targetStr[passEnd:]
+	return rawURL[:passStart] + secretObfuscator + rawURL[passEnd:]
+}
 
-	// Leave out the scheme that was added for parsing
-	return censored[len(targetStr)-len(target):]
+// censorQueryPasswords replaces the values of the password parameters in the query of rawURL.
+// PostgreSQL accepts the password as a parameter as well: `postgres://user@host/db?password=secret`.
+func censorQueryPasswords(rawURL string) string {
+	// Same order as url.Parse: the fragment is cut off first, then the query
+	rest, fragment, hasFragment := strings.Cut(rawURL, "#")
+
+	rest, query, hasQuery := strings.Cut(rest, "?")
+	if !hasQuery {
+		return rawURL
+	}
+
+	params := strings.Split(query, "&")
+	for i, param := range params {
+		key, _, hasValue := strings.Cut(param, "=")
+		if !hasValue {
+			continue
+		}
+
+		// A key that can't be unescaped is censored too, rather than risk leaking a secret
+		name, err := url.QueryUnescape(key)
+		if err != nil || name == "password" || name == "sslpassword" {
+			params[i] = key + "=" + secretObfuscator
+		}
+	}
+
+	censored := rest + "?" + strings.Join(params, "&")
+	if hasFragment {
+		censored += "#" + fragment
+	}
+
+	return censored
 }
