@@ -2091,7 +2091,8 @@ DNS64 (RFC 6147) enables IPv6-only clients to access IPv4-only services by synth
 When DNS64 is enabled, Blocky will:
 
 - Intercept AAAA queries and check if native IPv6 records exist
-- If no native AAAA records are found, query for A records
+- If no native AAAA records are found, query for A records, with the client's own query: its flags and its EDNS
+  options, such as an [ECS option](#edns-client-subnet-options), go to the upstream as they do with the AAAA query
 - Synthesize AAAA records by embedding IPv4 addresses into configured IPv6 prefixes
 - Return synthesized AAAA records with proper TTL and DNSSEC handling
 - Preserve CNAME/DNAME chains in synthesized responses
