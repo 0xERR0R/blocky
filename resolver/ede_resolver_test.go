@@ -251,6 +251,45 @@ var _ = Describe("EdeResolver", func() {
 			Entry("the REFUSED of a conditional upstream that has none", ResponseTypeCONDITIONAL, dns.RcodeRefused, nil),
 		)
 
+		// A failure reply that is given again from the cache of resolution failures
+		DescribeTable("leaves a failure reply from blocky's memory its extended errors, and adds Cached Error to a SERVFAIL",
+			func(rcode int, has *dns.EDNS0_EDE, wanted []uint16) {
+				failed := new(dns.Msg)
+				failed.Rcode = rcode
+
+				if has != nil {
+					util.SetEdns0Option(failed, has)
+				}
+
+				next := &mockResolver{}
+				next.On("Resolve", mock.Anything).
+					Return(&Response{Res: failed, RType: ResponseTypeCACHED, Reason: "CACHED FAILURE"}, nil)
+				sut.Next(next)
+
+				resp, err := sut.Resolve(ctx, newRequest("example.com.", A))
+				Expect(err).Should(Succeed())
+
+				codes := []uint16{}
+
+				if opt := resp.Res.IsEdns0(); opt != nil {
+					for _, option := range opt.Option {
+						if ede, ok := option.(*dns.EDNS0_EDE); ok {
+							codes = append(codes, ede.InfoCode)
+						}
+					}
+				}
+
+				Expect(codes).Should(Equal(wanted))
+			},
+			Entry("a SERVFAIL with an extended error, next to it", dns.RcodeServerFailure,
+				&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError},
+				[]uint16{dns.ExtendedErrorCodeNetworkError, dns.ExtendedErrorCodeCachedError}),
+			Entry("a SERVFAIL without one", dns.RcodeServerFailure, nil, []uint16{dns.ExtendedErrorCodeCachedError}),
+			Entry("a REFUSED with an extended error, and nothing else", dns.RcodeRefused,
+				&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited}, []uint16{dns.ExtendedErrorCodeProhibited}),
+			Entry("a REFUSED without one, and none", dns.RcodeRefused, nil, []uint16{}),
+		)
+
 		It("gives the REFUSED of a blocked query the extended error of its type", func() {
 			refused := new(dns.Msg)
 			refused.Rcode = dns.RcodeRefused

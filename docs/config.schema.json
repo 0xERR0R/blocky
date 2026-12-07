@@ -658,6 +658,23 @@
             "1h"
           ]
         },
+        "cacheTimeFailure": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "description": "Time for which a query whose resolution failed is not asked again: from 1s to 5m. For a failure\nthat follows another the time doubles, up to one minute, or up to this time if it is longer.\nA value outside of 1s to 5m is not valid: the default is used, with a warning.",
+          "default": "1s",
+          "examples": [
+            "1s",
+            "30s",
+            "5m"
+          ]
+        },
         "maxItemsCount": {
           "type": "integer",
           "description": "Maximum number of cache entries (soft limit). 0 means unlimited."
