@@ -23,6 +23,26 @@ var (
 	// See Wikipedia for an up-to-date reference:
 	// https://en.wikipedia.org/wiki/Special-use_domain_name
 	sudnHandlers = map[string]sudnHandler{
+		// RFC 6303
+		// https://www.rfc-editor.org/rfc/rfc6303
+		//
+		// The reverse zones of the IANA Locally-Served DNS Zones registry that
+		// no RFC below covers. The loopback zones of sections 4.2 and 4.3 are
+		// left out: they should hold a PTR record for the loopback address.
+		//
+		// Section 4.2
+		"0.in-addr.arpa.":               sudnNXDomain,
+		"2.0.192.in-addr.arpa.":         sudnNXDomain,
+		"100.51.198.in-addr.arpa.":      sudnNXDomain,
+		"113.0.203.in-addr.arpa.":       sudnNXDomain,
+		"255.255.255.255.in-addr.arpa.": sudnNXDomain,
+		// Section 4.3
+		"0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.": sudnNXDomain,
+		// Section 4.4, also RFC 4193 section 4.4
+		"d.f.ip6.arpa.": sudnNXDomain,
+		// Section 4.6
+		"8.b.d.0.1.0.0.2.ip6.arpa.": sudnNXDomain,
+
 		// RFC 6598
 		// https://www.rfc-editor.org/rfc/rfc6598
 		//
