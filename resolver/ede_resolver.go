@@ -66,11 +66,24 @@ func (r *EDEResolver) addExtraReasoning(res *model.Response) {
 		return
 	}
 
+	// An upstream's failure reply keeps the extended errors that it came with and gets none from
+	// its response type, which tells where an answer came from, not why a query failed.
+	if isFailure(res) && mayPassOnUpstreamReply(res.RType) {
+		return
+	}
+
 	edeOption := new(dns.EDNS0_EDE)
 	edeOption.InfoCode = infocode
 	edeOption.ExtraText = truncateText(res.Reason, maxEDETextLength)
 
 	util.SetEdns0Option(res.Res, edeOption)
+}
+
+// mayPassOnUpstreamReply reports whether a response of type rType can be the reply of an
+// upstream that a resolver passes on: that of a default or a conditional upstream. An alias that
+// ends in such a reply has its type.
+func mayPassOnUpstreamReply(rType model.ResponseType) bool {
+	return rType == model.ResponseTypeRESOLVED || rType == model.ResponseTypeCONDITIONAL
 }
 
 // truncateText limits s to at most maxLen bytes, cutting on a UTF-8 rune
