@@ -190,6 +190,36 @@ var _ = Describe("Downloader", func() {
 					Expect(failedDownloadCountEvtChannel).Should(Receive(Equal(server.URL)))
 				})
 		})
+		When("the context is cancelled during a download attempt", func() {
+			BeforeEach(func() {
+				sutConfig = config.Downloader{
+					Timeout:  config.Duration(2 * time.Second),
+					Attempts: 3,
+					Cooldown: config.Duration(2 * time.Second),
+				}
+			})
+			It("stops retrying and returns the cancellation", func(ctx context.Context) {
+				downloadCtx, cancel := context.WithCancel(ctx)
+				DeferCleanup(cancel)
+
+				var hits atomic.Int32
+				cancelServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+					hits.Add(1)
+					cancel()
+					rw.WriteHeader(http.StatusInternalServerError)
+				}))
+				DeferCleanup(cancelServer.Close)
+
+				start := time.Now()
+				reader, err := sut.DownloadFile(downloadCtx, cancelServer.URL)
+
+				Expect(time.Since(start)).Should(BeNumerically("<", time.Second))
+				Expect(err).Should(MatchError(context.Canceled))
+				Expect(reader).Should(BeNil())
+				Expect(hits.Load()).Should(BeNumerically("==", 1))
+				Expect(failedDownloadCountEvtChannel).Should(HaveLen(1))
+			})
+		})
 		When("DNS resolution of passed URL fails", func() {
 			BeforeEach(func() {
 				sutConfig = config.Downloader{
