@@ -392,18 +392,8 @@ func (b *ListCache) parseFile(ctx context.Context, opener SourceOpener, resultCh
 		return hosts.ForEach(func(host string) error {
 			count++
 
-			// For IPs, we want to ensure the string is the Go representation so that when
-			// we compare responses, a same IP matches, even if it was written differently
-			// in the list. The cheap MightBeIP pre-check avoids calling net.ParseIP on
-			// the vast majority of entries, which are domain names.
-			if parsers.MightBeIP(host) {
-				if ip := net.ParseIP(host); ip != nil {
-					host = ip.String()
-				}
-			}
-
 			select {
-			case resultCh <- host:
+			case resultCh <- canonicalizeIP(host):
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()
@@ -435,4 +425,15 @@ func (b *ListCache) parseFile(ctx context.Context, opener SourceOpener, resultCh
 	logger().Info("import succeeded")
 
 	return nil
+}
+
+// canonicalizeIP makes equivalent IP spellings match without parsing ordinary domain names.
+func canonicalizeIP(host string) string {
+	if parsers.MightBeIP(host) {
+		if ip := net.ParseIP(host); ip != nil {
+			return ip.String()
+		}
+	}
+
+	return host
 }
