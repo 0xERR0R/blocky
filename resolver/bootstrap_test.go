@@ -418,7 +418,7 @@ var _ = Describe("Bootstrap", Label("bootstrap"), func() {
 
 		When("upstream returns an error response", func() {
 			It("an error is returned", func() {
-				bootstrapResponse := &dns.Msg{Rcode: dns.RcodeServerFailure}
+				bootstrapResponse := &dns.Msg{Rcode: dns.RcodeNameError}
 
 				bootstrapUpstream.On("Resolve", mock.Anything).Return(&model.Response{Res: bootstrapResponse}, nil)
 
@@ -428,6 +428,55 @@ var _ = Describe("Bootstrap", Label("bootstrap"), func() {
 				Expect(err.Error()).Should(ContainSubstring("no such host"))
 				Expect(ips).Should(BeEmpty())
 			})
+		})
+
+		When("upstream answers the A query with a failure reply", func() {
+			// answer answers the A query with a reply that has the RCODE a, and the AAAA query with aaaa
+			answer := func(a int, aaaa *dns.Msg) {
+				bootstrapUpstream.On("Resolve", mock.Anything)
+				bootstrapUpstream.ResponseFn = func(request *dns.Msg) *dns.Msg {
+					if request.Question[0].Qtype == dns.TypeAAAA {
+						return aaaa
+					}
+
+					return &dns.Msg{Rcode: a}
+				}
+			}
+
+			DescribeTable("the error names the failure when the host has no address",
+				func(a int, aaaa *dns.Msg, named string) {
+					answer(a, aaaa)
+
+					ips, err := sut.resolve(ctx, "host.example", config.IPVersionDual.QTypes())
+
+					Expect(err).Should(MatchError(ContainSubstring(
+						"DNS query failed for host.example (type A): the upstream answered " + named)))
+					Expect(err).ShouldNot(MatchError(ContainSubstring("no such host")))
+					Expect(ips).Should(BeEmpty())
+				},
+				Entry("SERVFAIL, and the AAAA query got SERVFAIL too",
+					dns.RcodeServerFailure, &dns.Msg{Rcode: dns.RcodeServerFailure}, "SERVFAIL"),
+				Entry("SERVFAIL, and the host has no AAAA record", dns.RcodeServerFailure, &dns.Msg{}, "SERVFAIL"),
+				Entry("REFUSED, and the host has no AAAA record", dns.RcodeRefused, &dns.Msg{}, "REFUSED"),
+				Entry("NOTIMP, and the AAAA query got REFUSED",
+					dns.RcodeNotImplemented, &dns.Msg{Rcode: dns.RcodeRefused}, "NOTIMP"),
+			)
+
+			DescribeTable("the addresses of the AAAA query are used",
+				func(a int) {
+					aaaa, err := util.NewMsgWithAnswer("host.example.", 123, AAAA, net.IPv6loopback.String())
+					Expect(err).Should(Succeed())
+
+					answer(a, aaaa)
+
+					ips, err := sut.resolve(ctx, "host.example", config.IPVersionDual.QTypes())
+
+					Expect(err).Should(Succeed())
+					Expect(ips).Should(Equal([]net.IP{net.IPv6loopback}))
+				},
+				Entry("after SERVFAIL", dns.RcodeServerFailure),
+				Entry("after REFUSED", dns.RcodeRefused),
+			)
 		})
 
 		When("called from another UpstreamResolver", func() {
@@ -537,7 +586,7 @@ var _ = Describe("Bootstrap", Label("bootstrap"), func() {
 			})
 
 			It("errors for unknown host", func() {
-				bootstrapResponse := &dns.Msg{Rcode: dns.RcodeServerFailure}
+				bootstrapResponse := &dns.Msg{Rcode: dns.RcodeNameError}
 
 				bootstrapUpstream.On("Resolve", mock.Anything).Return(&model.Response{Res: bootstrapResponse}, nil)
 

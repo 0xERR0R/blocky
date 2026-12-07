@@ -29,6 +29,10 @@ type MockDoQUpstreamServer struct {
 	transport *quic.Transport
 	udpConn   *net.UDPConn
 	answerFn  func(request *dns.Msg) (response *dns.Msg)
+
+	// replyFn returns the message that is sent as it is, if it is set: what answerFn returns
+	// is made the reply to the request first (see mockReply)
+	replyFn func(request *dns.Msg) *dns.Msg
 }
 
 func NewMockDoQUpstreamServer() *MockDoQUpstreamServer {
@@ -48,6 +52,22 @@ func (t *MockDoQUpstreamServer) WithAnswerError(errorCode int) *MockDoQUpstreamS
 	t.answerFn = errorAnswerFn(errorCode)
 
 	return t
+}
+
+// WithReply makes the server send what fn returns as it is, so that a reply can be one that
+// does not fit its query.
+func (t *MockDoQUpstreamServer) WithReply(fn func(request *dns.Msg) *dns.Msg) *MockDoQUpstreamServer {
+	t.replyFn = fn
+
+	return t
+}
+
+func (t *MockDoQUpstreamServer) reply(request *dns.Msg) *dns.Msg {
+	if t.replyFn != nil {
+		return t.replyFn(request)
+	}
+
+	return mockReply(request, t.answerFn(request))
 }
 
 func (t *MockDoQUpstreamServer) GetCallCount() int {
@@ -178,7 +198,7 @@ func (t *MockDoQUpstreamServer) handleStream(stream *quic.Stream) {
 
 	t.callCount.Add(1)
 
-	response := mockReply(msg, t.answerFn(msg))
+	response := t.reply(msg)
 
 	packed, err := response.Pack()
 	panicOnError("can't serialize message", err)
