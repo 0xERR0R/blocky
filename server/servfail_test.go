@@ -73,22 +73,15 @@ var _ = Describe("Server with an upstream that answers SERVFAIL", func() {
 
 	// expectAliasFailure expects r to be the SERVFAIL that customDNS answers the query q for an
 	// alias with when the target of the alias gets SERVFAIL: a response of the resolver chain,
-	// without the CNAME record. It has the extended DNS error of the upstream's SERVFAIL for the
-	// target if the query for the target has an OPT record, which validation gives it.
-	expectAliasFailure := func(withError bool) func(q, r *dns.Msg) {
-		return func(q, r *dns.Msg) {
-			GinkgoHelper()
-			Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
-			Expect(r.Id).Should(Equal(q.Id))
-			Expect(r.Question).Should(Equal(q.Question))
-			Expect(r.Answer).Should(BeEmpty())
-
-			if withError {
-				Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(Equal(ede))
-			} else {
-				Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(BeNil())
-			}
-		}
+	// without the CNAME record, and with the extended DNS error of the upstream's SERVFAIL for
+	// the target, whose query is the client's with its EDNS
+	expectAliasFailure := func(q, r *dns.Msg) {
+		GinkgoHelper()
+		Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
+		Expect(r.Id).Should(Equal(q.Id))
+		Expect(r.Question).Should(Equal(q.Question))
+		Expect(r.Answer).Should(BeEmpty())
+		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(Equal(ede))
 	}
 
 	// expectUpstreamFailure expects r to be the SERVFAIL that the upstream answered the query q with
@@ -124,7 +117,7 @@ var _ = Describe("Server with an upstream that answers SERVFAIL", func() {
 			cfg.CustomDNS.Mapping = config.CustomDNSMapping{"alias.example.org": {&dns.CNAME{Target: "target.example.net."}}}
 			cfg.DNSSEC.Validate = validate
 
-			expectAliasFailure(validate)(serve(ctx, cfg)("alias.example.org."))
+			expectAliasFailure(serve(ctx, cfg)("alias.example.org."))
 		},
 		Entry("from a default upstream", false, false),
 		Entry("from a conditional upstream", true, false),
