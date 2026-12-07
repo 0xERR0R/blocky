@@ -210,20 +210,30 @@ type cacheFinalizer struct {
 	tmp      *os.File
 	finalize func()
 	done     bool
+	readErr  error // A later EOF cannot make an interrupted download complete.
 }
 
 func (f *cacheFinalizer) Read(p []byte) (int, error) {
+	if f.readErr != nil {
+		return 0, f.readErr
+	}
+
 	n, err := f.tee.Read(p)
-	if errors.Is(err, io.EOF) && !f.done {
+	if f.done || err == nil {
+		return n, err
+	}
+	if errors.Is(err, io.EOF) {
 		f.done = true
 		f.finalize()
+	} else {
+		f.readErr = err
 	}
 
 	return n, err
 }
 
 func (f *cacheFinalizer) Close() error {
-	if !f.done {
+	if !f.done && f.readErr == nil {
 		// Drain whatever the consumer left unread through the tee so the cache file
 		// holds the complete body. io.Copy treats io.EOF as success; any other error
 		// (cancelled context, mid-stream reset) leaves done=false and the temp file is
