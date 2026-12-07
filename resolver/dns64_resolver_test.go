@@ -1006,6 +1006,44 @@ var _ = Describe("DNS64Resolver", func() {
 			Expect(opt.Do()).Should(BeTrue()) // DO bit copied
 		})
 
+		It("asks for the A records with the client's query: its AD flag, its buffer size and its EDNS options", func() {
+			subnet := &dns.EDNS0_SUBNET{
+				Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP("198.51.100.0").To4(),
+			}
+
+			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+			request.AuthenticatedData = true
+			request.SetEdns0(1232, false)
+			request.IsEdns0().Option = []dns.EDNS0{subnet}
+
+			aaaaResponse := new(dns.Msg)
+			aaaaResponse.SetReply(request)
+
+			var capturedAReq *model.Request
+			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+				if req.Req.Question[0].Qtype == dns.TypeA {
+					capturedAReq = req
+				}
+
+				return true
+			})).Return(&model.Response{Res: aaaaResponse}, nil).Twice()
+
+			_, err := sut.Resolve(ctx, &model.Request{Req: request})
+			Expect(err).Should(Succeed())
+
+			Expect(capturedAReq).ShouldNot(BeNil())
+			Expect(capturedAReq.Req.Question).Should(Equal([]dns.Question{
+				{Name: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET},
+			}))
+			Expect(capturedAReq.Req.AuthenticatedData).Should(BeTrue())
+			Expect(capturedAReq.Req.IsEdns0().UDPSize()).Should(BeNumerically("==", 1232))
+			Expect(capturedAReq.Req.IsEdns0().Do()).Should(BeFalse())
+			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](capturedAReq.Req)).Should(Equal(subnet))
+
+			// the client's own query is as it was
+			Expect(request.Question[0].Qtype).Should(Equal(dns.TypeAAAA))
+		})
+
 		It("should clear AD bit in synthesized response", func() {
 			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
 

@@ -18,9 +18,6 @@ const (
 	// WellKnownDNS64Prefix Well-known DNS64 prefix (RFC 6052)
 	WellKnownDNS64Prefix = "64:ff9b::/96"
 
-	// DNS constants
-	edns0BufferSize = 4096 // RFC 6891 standard EDNS0 buffer size
-
 	// RFC 6147 §5.1.7: TTL limit of a synthesized AAAA RR when the AAAA response has no SOA
 	noSOASynthesisTTL = 600
 	ipv6Length        = 16
@@ -203,22 +200,14 @@ func (r *DNS64Resolver) synthesizeFromA(
 	aaaaResponse *model.Response,
 	logger *logrus.Entry,
 ) (*model.Response, error) {
-	// Create new A query for same name
-	aReq := util.NewMsgWithQuestion(originalRequest.Req.Question[0].Name, dns.Type(dns.TypeA))
-
-	// Copy DNSSEC flags from original AAAA query
-	if originalRequest.Req.IsEdns0() != nil {
-		aReq.SetEdns0(edns0BufferSize, originalRequest.Req.IsEdns0().Do())
-	}
-	aReq.CheckingDisabled = originalRequest.Req.CheckingDisabled
-	aReq.RecursionDesired = originalRequest.Req.RecursionDesired
-
-	// Resolve the A input in the same client view and retain the cache retry state.
-	aRequest := *originalRequest
-	aRequest.Req = aReq
+	// The A query is the client's AAAA query with the other type: its flags and its OPT record
+	// go with it, so the address that is synthesized from is the one this client gets for the
+	// name. It is resolved in the same client view and retains the cache retry state.
+	aQuestion := originalRequest.Req.Question[0]
+	aQuestion.Qtype = dns.TypeA
 
 	// Send A query through next resolver
-	aResponse, err := r.next.Resolve(ctx, &aRequest)
+	aResponse, err := r.next.Resolve(ctx, requestFor(originalRequest, aQuestion))
 	if err != nil {
 		logger.Debugf("A query failed: %v", err)
 
