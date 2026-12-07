@@ -197,7 +197,7 @@ func (r *ParallelBestResolver) Resolve(ctx context.Context, request *model.Reque
 		return nil, fmt.Errorf("resolution failed: %w", errors.Join(collectedErrors...))
 	}
 
-	return r.retryWithDifferent(ctx, logger, request, resolvers)
+	return r.retryWithDifferent(ctx, logger, request, resolvers, collectedErrors)
 }
 
 func evaluateResponses(
@@ -232,8 +232,12 @@ func evaluateResponses(
 	return nil, collectedErrors
 }
 
+// retryWithDifferent asks another resolver than resolvers, which gave no reply: firstErrors are
+// their errors. If the second try gives none either, the error has those of both tries, as the
+// other strategies return the errors of every upstream that they asked.
 func (r *ParallelBestResolver) retryWithDifferent(
 	ctx context.Context, logger *logrus.Entry, request *model.Request, resolvers []*upstreamResolverStatus,
+	firstErrors []error,
 ) (*model.Response, error) {
 	// second try (if retryWithDifferentResolver == true)
 	resolver := weightedRandom(*r.resolvers.Load(), resolvers)
@@ -241,7 +245,7 @@ func (r *ParallelBestResolver) retryWithDifferent(
 
 	resp, err := resolver.resolve(ctx, request)
 	if err != nil {
-		return nil, fmt.Errorf("resolution retry failed: %w", err)
+		return nil, fmt.Errorf("resolution retry failed: %w", errors.Join(append(firstErrors, err)...))
 	}
 
 	logger.WithFields(logrus.Fields{

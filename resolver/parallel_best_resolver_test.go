@@ -476,6 +476,24 @@ var _ = Describe("ParallelBestResolver", Label("parallelBestResolver"), func() {
 						Expect(err).Should(HaveOccurred())
 					})
 				})
+				When("neither of two upstreams gives a reply", func() {
+					BeforeEach(func() {
+						// nil makes the mock send what no client can read
+						noReply := func(*dns.Msg) *dns.Msg { return nil }
+
+						upstreams = []config.Upstream{
+							NewMockUDPUpstreamServer().WithAnswerFn(noReply).Start(),
+							NewMockUDPUpstreamServer().WithAnswerFn(noReply).Start(),
+						}
+					})
+					It("should return the errors of both tries, whichever was asked first", func() {
+						_, err := sut.Resolve(ctx, newRequest("example.com.", A))
+						Expect(err).Should(MatchError(SatisfyAll(
+							ContainSubstring(upstreams[0].String()),
+							ContainSubstring(upstreams[1].String()),
+						)))
+					})
+				})
 			})
 			When("only 1 upstream resolvers is defined", func() {
 				BeforeEach(func() {
