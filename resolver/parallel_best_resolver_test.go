@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/0xERR0R/blocky/config"
 	. "github.com/0xERR0R/blocky/helpertest"
@@ -285,6 +286,50 @@ var _ = Describe("ParallelBestResolver", Label("parallelBestResolver"), func() {
 					Expect(err).Should(HaveOccurred())
 				})
 			})
+
+			// A reply that reports a failure is no answer, whatever its RCODE: it does not win the race
+			for _, rcode := range []int{dns.RcodeRefused, dns.RcodeNotImplemented, dns.RcodeFormatError} {
+				When("one resolver answers "+dns.RcodeToString[rcode]+" at once and the other answers later", func() {
+					BeforeEach(func() {
+						failing := NewMockUDPUpstreamServer().WithAnswerError(rcode)
+						slow := NewMockUDPUpstreamServer().
+							WithAnswerRR("example.com 123 IN A 123.124.122.123").
+							WithDelay(timeout / 2)
+						upstreams = []config.Upstream{failing.Start(), slow.Start()}
+					})
+					It("Should use the answer of the other, and choose the one that failed less often", func() {
+						Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+							Should(
+								SatisfyAll(
+									BeDNSRecord("example.com.", A, "123.124.122.123"),
+									HaveReturnCode(dns.RcodeSuccess),
+								))
+
+						for _, resolver := range *sut.resolvers.Load() {
+							failed := resolver.resolver.(*UpstreamResolver).Upstream().String() == upstreams[0].String()
+							lastError := resolver.lastErrorTime.Load().(time.Time)
+
+							Expect(lastError.After(time.Unix(0, 0))).Should(Equal(failed))
+						}
+					})
+				})
+			}
+
+			When("both resolvers answer with a failure, each with another one", func() {
+				BeforeEach(func() {
+					// the resolver that is configured first answers later than the other
+					first := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeRefused).WithDelay(timeout / 2)
+					second := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeNotImplemented)
+
+					upstreams = []config.Upstream{first.Start(), second.Start()}
+				})
+				It("Should return the failure of the one that is configured first, although it comes last", func() {
+					for range 4 {
+						Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+							Should(SatisfyAll(HaveNoAnswer(), HaveReturnCode(dns.RcodeRefused)))
+					}
+				})
+			})
 		})
 		When("only 1 upstream resolvers is defined", func() {
 			BeforeEach(func() {
@@ -492,6 +537,39 @@ var _ = Describe("ParallelBestResolver", Label("parallelBestResolver"), func() {
 							ContainSubstring(upstreams[0].String()),
 							ContainSubstring(upstreams[1].String()),
 						)))
+					})
+				})
+
+				// A reply that reports a failure is no answer, whatever its RCODE: another upstream is asked
+				for _, rcode := range []int{dns.RcodeRefused, dns.RcodeNotImplemented, dns.RcodeFormatError} {
+					When("one answers "+dns.RcodeToString[rcode]+" and the other answers", func() {
+						BeforeEach(func() {
+							failing := NewMockUDPUpstreamServer().WithAnswerError(rcode)
+							answering := NewMockUDPUpstreamServer().WithAnswerRR("example.com 123 IN A 123.124.122.1")
+
+							upstreams = []config.Upstream{failing.Start(), answering.Start()}
+						})
+						It("Should return the answer of the other, whichever is asked first", func() {
+							for range 20 {
+								Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+									Should(BeDNSRecord("example.com.", A, "123.124.122.1"))
+							}
+						})
+					})
+				}
+
+				When("both answer with a failure, each with another one", func() {
+					BeforeEach(func() {
+						first := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeRefused)
+						second := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeNotImplemented)
+
+						upstreams = []config.Upstream{first.Start(), second.Start()}
+					})
+					It("Should return the failure of the one that is configured first, whichever is asked first", func() {
+						for range 20 {
+							Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+								Should(SatisfyAll(HaveNoAnswer(), HaveReturnCode(dns.RcodeRefused)))
+						}
 					})
 				})
 			})

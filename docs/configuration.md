@@ -348,6 +348,24 @@ Currently available strategies:
   Although the `random` strategy might be slower than the `parallel_best` strategy, it offers more privacy since each request is sent to a single upstream.
 - `strict`: blocky forwards the request in a strict order. If the first upstream does not respond, the second is asked, and so on.
 
+An upstream that answers with a failure has failed for the query, like one that does not respond, whatever protocol
+it is asked over: `parallel_best` waits for the other upstream of the race, `random` and `strict` ask the next one,
+and the weighting of `parallel_best` and `random` makes the upstream less likely to be chosen for the next hour. A
+failure is a reply with SERVFAIL, REFUSED or any other RCODE than NOERROR, NXDOMAIN and YXDOMAIN. If none of the
+upstreams that were asked has an answer, the client gets such a reply, with its RCODE and its extended DNS errors:
+that of the upstream that comes first in the configuration of the group, of those that sent one, whichever of them
+answered first.
+
+!!! warning
+
+    An upstream that blocks a name by answering REFUSED (another Blocky with `blockType: refused`, AdGuard Home in its
+    `refused` mode) is not final next to an upstream that answers: `strict` asks the next upstream for the blocked
+    name, `parallel_best` and `random` take another upstream's answer, and the upstream that blocks is chosen far less
+    often for an hour after each block. A REFUSED says that this server does not answer the query
+    ([RFC 9520 §2](https://www.rfc-editor.org/rfc/rfc9520#section-2)), not that the name must not resolve. To keep
+    such a filter final, make it the only upstream of its group, let it block with an answer (NXDOMAIN or the zero
+    address), or block in this Blocky.
+
 !!! example
 
     ```yaml

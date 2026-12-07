@@ -1,7 +1,14 @@
 package resolver
 
 import (
-	"github.com/0xERR0R/blocky/model"
+	"context"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/0xERR0R/blocky/config"
+	. "github.com/0xERR0R/blocky/helpertest"
+	. "github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
@@ -13,7 +20,7 @@ var _ = DescribeTable("isFailure: a response with any RCODE that is no answer is
 		res := new(dns.Msg)
 		res.Rcode = rcode
 
-		Expect(isFailure(&model.Response{Res: res})).Should(Equal(failure))
+		Expect(isFailure(&Response{Res: res})).Should(Equal(failure))
 	},
 	Entry("NOERROR", dns.RcodeSuccess, false),
 	Entry("NXDOMAIN", dns.RcodeNameError, false),
@@ -99,4 +106,137 @@ var _ = Describe("failureFor", func() {
 
 		Expect(failureFor(query, reply).Extra).Should(BeEmpty())
 	})
+})
+
+// What follows from the SERVFAIL of an upstream is the same whatever protocol the upstream is
+// asked over. The upstreams of these specs answer every query with SERVFAIL, at once.
+var _ = Describe("An upstream that answers SERVFAIL", func() {
+	const address = "192.0.2.1"
+
+	// failingUpstream starts such an upstream and returns the resolver for it, and how often the
+	// upstream was asked
+	type failingUpstream = func() (resolver *UpstreamResolver, asked func() int)
+
+	resolverFor := func(upstream config.Upstream) *UpstreamResolver {
+		return newUpstreamResolverUnchecked(newUpstreamConfig(upstream, defaultUpstreamsConfig), systemResolverBootstrap)
+	}
+
+	overHTTPS := func() (*UpstreamResolver, func() int) {
+		var asked atomic.Int32
+
+		servFail := errorAnswerFn(dns.RcodeServerFailure)
+
+		resolver := resolverFor(newTestDOHUpstream(func(request *dns.Msg) *dns.Msg {
+			asked.Add(1)
+
+			return servFail(request)
+		}))
+		resolver.upstreamClient.(*httpUpstreamClient).client.Transport.(*http.Transport).
+			TLSClientConfig.InsecureSkipVerify = true
+
+		return resolver, func() int { return int(asked.Load()) }
+	}
+
+	overQUIC := func() (*UpstreamResolver, func() int) {
+		upstream := NewMockDoQUpstreamServer().WithAnswerError(dns.RcodeServerFailure)
+
+		resolver := resolverFor(upstream.Start())
+		resolver.upstreamClient.(*quicUpstreamClient).tlsConfig.InsecureSkipVerify = true
+
+		return resolver, upstream.GetCallCount
+	}
+
+	// answering returns the resolver for an upstream that answers with an address, once wait has
+	// returned
+	answering := func(wait func()) *UpstreamResolver {
+		answer := rrAnswerFn("example.com. 300 IN A " + address)
+
+		return resolverFor(NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+			wait()
+
+			return answer(request)
+		}).Start())
+	}
+
+	atOnce := func() {}
+
+	group := func(strategy config.UpstreamStrategy) config.UpstreamGroup {
+		cfg := defaultUpstreamsConfig
+		cfg.Strategy = strategy
+
+		return config.NewUpstreamGroup("test", cfg, nil)
+	}
+
+	DescribeTable("counts as a failure of the upstream, which is chosen less often after it",
+		func(ctx context.Context, failing failingUpstream) {
+			resolver, _ := failing()
+			status := newUpstreamResolverStatus(resolver)
+			before := time.Now()
+
+			Expect(status.resolve(ctx, newRequest("example.com.", A))).Should(HaveReturnCode(dns.RcodeServerFailure))
+			Expect(status.lastErrorTime.Load()).Should(BeTemporally(">=", before))
+		},
+		Entry("over HTTPS", overHTTPS),
+		Entry("over QUIC", overQUIC),
+	)
+
+	DescribeTable("loses the race of parallel_best against an answer that comes later",
+		func(ctx context.Context, failing failingUpstream) {
+			resolver, asked := failing()
+
+			// The other upstream of the race answers when the failing one was asked, and then later
+			// than a SERVFAIL takes to come back: the SERVFAIL is the first response of the race
+			var failedFirst atomic.Bool
+
+			later := func() {
+				for range 100 {
+					if asked() > 0 {
+						failedFirst.Store(true)
+
+						break
+					}
+
+					time.Sleep(time.Millisecond)
+				}
+
+				time.Sleep(timeout / 2)
+			}
+
+			sut := newParallelBestResolver(
+				group(config.UpstreamStrategyParallelBest), []Resolver{resolver, answering(later)})
+
+			Expect(sut.Resolve(ctx, newRequest("example.com.", A))).Should(BeDNSRecord("example.com.", A, address))
+			Expect(failedFirst.Load()).Should(BeTrue(), "the failing upstream answers when it is asked: before the other did")
+		},
+		Entry("over HTTPS", overHTTPS),
+		Entry("over QUIC", overQUIC),
+	)
+
+	DescribeTable("makes strict ask the next upstream",
+		func(ctx context.Context, failing failingUpstream) {
+			resolver, asked := failing()
+			sut := newStrictResolver(group(config.UpstreamStrategyStrict), []Resolver{resolver, answering(atOnce)})
+
+			Expect(sut.Resolve(ctx, newRequest("example.com.", A))).Should(BeDNSRecord("example.com.", A, address))
+			Expect(asked()).Should(BeNumerically(">=", 1))
+		},
+		Entry("over HTTPS", overHTTPS),
+		Entry("over QUIC", overQUIC),
+	)
+
+	DescribeTable("makes random ask the other upstream",
+		func(ctx context.Context, failing failingUpstream) {
+			resolver, asked := failing()
+			sut := newParallelBestResolver(group(config.UpstreamStrategyRandom), []Resolver{resolver, answering(atOnce)})
+
+			// random asks one of the two first, each as likely as the other until one has failed:
+			// the query is sent until the failing one was asked
+			for tries := 0; asked() == 0; tries++ {
+				Expect(tries).Should(BeNumerically("<", 100))
+				Expect(sut.Resolve(ctx, newRequest("example.com.", A))).Should(BeDNSRecord("example.com.", A, address))
+			}
+		},
+		Entry("over HTTPS", overHTTPS),
+		Entry("over QUIC", overQUIC),
+	)
 })

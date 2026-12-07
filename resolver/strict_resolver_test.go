@@ -237,6 +237,67 @@ var _ = Describe("StrictResolver", Label("strictResolver"), func() {
 				})
 			})
 		})
+		// A reply that reports a failure is no answer, whatever its RCODE: the next upstream is asked
+		for _, rcode := range []int{dns.RcodeRefused, dns.RcodeNotImplemented, dns.RcodeFormatError} {
+			When("the first upstream answers "+dns.RcodeToString[rcode], func() {
+				// failing answers with the failure reply and an extended DNS error
+				failing := func() config.Upstream {
+					return NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+						response := new(dns.Msg)
+						response.SetRcode(request, rcode)
+						util.SetEdns0Option(response, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited})
+
+						return response
+					}).Start()
+				}
+
+				When("the next upstream answers", func() {
+					BeforeEach(func() {
+						next := NewMockUDPUpstreamServer().WithAnswerRR("example.com 123 IN A 123.124.122.123")
+
+						upstreams = []config.Upstream{failing(), next.Start()}
+					})
+					It("returns the answer of the next upstream", func() {
+						Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+							Should(SatisfyAll(
+								BeDNSRecord("example.com.", A, "123.124.122.123"),
+								HaveReturnCode(dns.RcodeSuccess),
+							))
+					})
+				})
+
+				When("the next upstream gives no reply", func() {
+					BeforeEach(func() {
+						upstreams = []config.Upstream{failing(), {Host: "wrong"}}
+					})
+					It("returns the failure reply of the first, with its extended DNS error", func() {
+						request := newRequest("example.com.", A)
+						request.Req.SetEdns0(1232, false)
+
+						resp, err := sut.Resolve(ctx, request)
+						Expect(err).Should(Succeed())
+						Expect(resp.Res.Rcode).Should(Equal(rcode))
+						Expect(util.GetEdns0Option[*dns.EDNS0_EDE](resp.Res)).Should(
+							HaveField("InfoCode", dns.ExtendedErrorCodeProhibited))
+					})
+				})
+			})
+		}
+
+		When("the first upstream gives no reply and the others answer with a failure, each with another one", func() {
+			BeforeEach(func() {
+				first := NewMockUDPUpstreamServer().WithAnswerFn(func(*dns.Msg) *dns.Msg { return nil })
+				second := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeRefused)
+				third := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeNotImplemented)
+
+				upstreams = []config.Upstream{first.Start(), second.Start(), third.Start()}
+			})
+			It("returns the failure of the one that is configured first of those that sent one", func() {
+				Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+					Should(SatisfyAll(HaveNoAnswer(), HaveReturnCode(dns.RcodeRefused)))
+			})
+		})
+
 		When("an upstream answers SERVFAIL", func() {
 			// servFail answers SERVFAIL with an extended DNS error, so a test can tell the
 			// upstream's message from one blocky made itself.

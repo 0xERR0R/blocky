@@ -160,8 +160,7 @@ func newTestDOHUpstream(fn func(request *dns.Msg) (response *dns.Msg),
 		err = msg.Unpack(body)
 		panicOnError("can't deserialize message: ", err)
 
-		response := fn(msg)
-		response.SetReply(msg)
+		response := mockReply(msg, fn(msg))
 
 		b, err := response.Pack()
 
