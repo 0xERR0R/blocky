@@ -29,6 +29,13 @@ var _ = Describe("StrictResolver", Label("strictResolver"), func() {
 		cancelFn context.CancelFunc
 		timeout  = 200 * time.Millisecond
 
+		// tooLate is when an upstream that is to time out answers: after the last of the three
+		// attempts for a query, which are one timeout and a millisecond apart, has given up. An
+		// answer after twice the timeout would come a millisecond before the deadline of the next
+		// attempt, which has the same message ID and takes it if its socket happens to get the
+		// port that the socket of the attempt before had.
+		tooLate = 4 * timeout
+
 		testUpstream1 *MockUDPUpstreamServer
 		testUpstream2 *MockUDPUpstreamServer
 	)
@@ -164,7 +171,7 @@ var _ = Describe("StrictResolver", Label("strictResolver"), func() {
 					BeforeEach(func() {
 						testUpstream1 = NewMockUDPUpstreamServer().
 							WithAnswerRR("example.com 123 IN A 123.124.122.1").
-							WithDelay(2 * timeout)
+							WithDelay(tooLate)
 
 						testUpstream2 := NewMockUDPUpstreamServer().WithAnswerRR("example.com 123 IN A 123.124.122.2")
 
@@ -185,11 +192,11 @@ var _ = Describe("StrictResolver", Label("strictResolver"), func() {
 					JustBeforeEach(func() {
 						testUpstream1 = NewMockUDPUpstreamServer().
 							WithAnswerRR("example.com 123 IN A 123.124.122.1").
-							WithDelay(2 * timeout)
+							WithDelay(tooLate)
 
 						testUpstream2 = NewMockUDPUpstreamServer().
 							WithAnswerRR("example.com 123 IN A 123.124.122.2").
-							WithDelay(2 * timeout)
+							WithDelay(tooLate)
 
 						upstreams = []config.Upstream{testUpstream1.Start(), testUpstream2.Start()}
 					})
@@ -266,7 +273,7 @@ var _ = Describe("StrictResolver", Label("strictResolver"), func() {
 				BeforeEach(func() {
 					slow := NewMockUDPUpstreamServer().
 						WithAnswerRR("example.com 123 IN A 123.124.122.2").
-						WithDelay(2 * timeout)
+						WithDelay(tooLate)
 
 					upstreams = []config.Upstream{servFail(), slow.Start()}
 				})
