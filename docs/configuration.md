@@ -1735,20 +1735,21 @@ the client gets:
 
 - Both validations together stay within the limits of one (see [DoS Protection](#dos-protection)), and a response
   whose validation ran out of one of them is not asked for again.
-- A response is not asked for again either when a DNSKEY or DS lookup of its validation ended without a reply,
-  whatever else is wrong with the response: asking again would make that lookup again and wait for it again. The
-  upstream made its own tries for it (RFC 9520 §3.1), and the client gets its SERVFAIL after one wait for them.
+- A response is not asked for again either when a DNSKEY or DS lookup of its validation ended without a reply or
+  with a reply that reports a failure, such as SERVFAIL or REFUSED, whatever else is wrong with the response:
+  asking again would make that lookup again and wait for it again. The upstream made its own tries for it (RFC 9520
+  §3.1), and the client gets its SERVFAIL after one wait for them.
 - The cache holds the second response in the place of the first, if it is one that can be cached.
-- A query that fails validation twice, because its second response failed too or did not come, or once for want of
-  a reply to a lookup, is answered SERVFAIL for the next second, with the EDE code of that failure, without
-  further upstream queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2 and §3.4). Each time it
-  fails so again within a minute after that, with no response that validated in between, the time doubles, up to a
-  minute: a failure that passes costs a second, and one that stays is asked once a minute. The two times are not
-  configurable. Blocky keeps up to 1000 such queries, each for the upstream group of its client and in the form in
-  which it was sent: a query for the same name and type with other flags, another class or other EDNS data is
-  asked as usual, and so is one of a client that sets the CD bit. A validation that ran out of its limits (see
-  [DoS Protection](#dos-protection)) is not kept. Other names of a zone that fails validation cost two upstream
-  queries and two validations each.
+- A query that fails validation twice, because its second response failed too or did not come, or once because a
+  lookup got no reply (or one that reports a failure), is answered SERVFAIL for the next second, with the EDE code
+  of that failure, without further upstream queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2
+  and §3.4). Each time it fails so again within a minute after that, with no response that validated in between,
+  the time doubles, up to a minute: a failure that passes costs a second, and one that stays is asked once a
+  minute. The two times are not configurable. Blocky keeps up to 1000 such queries, each for the upstream group of
+  its client and in the form in which it was sent: a query for the same name and type with other flags, another
+  class or other EDNS data is asked as usual, and so is one of a client that sets the CD bit. A validation that ran
+  out of its limits (see [DoS Protection](#dos-protection)) is not kept. Other names of a zone that fails
+  validation cost two upstream queries and two validations each.
 - With [DNS64](#dns64), the AAAA response and the A response that AAAA records are synthesized from are validated
   one after the other, each as a response of its own, with a second ask and limits of its own (see
   [DoS Protection](#dos-protection)). When one of the two fails validation, the client gets its SERVFAIL, and
@@ -1759,21 +1760,22 @@ Validation needs an upstream resolver that passes on every DNSSEC record of an a
 of a proof out of both responses, the query is answered SERVFAIL although the zone is signed correctly, and nothing
 that Blocky could ask differently changes that.
 
-A DNSKEY or DS lookup fails when it gets no reply, or a reply that does not answer it: a truncated one, one with
-an error code such as SERVFAIL, one without the DNSKEY records of the zone, or, for DS records, one with neither
-the records nor NSEC/NSEC3 records that deny them. Blocky asks once more for a reply that came and did not answer,
-within `maxUpstreamQueries`. A lookup whose two tries both got such a reply is followed by the second ask for the
-response, as any validation failure is; a lookup whose first or second try got no reply is not. Blocky caches
-nothing of a zone for a lookup that failed: only the query that needed it gets SERVFAIL, and the next query, after
-the refusal described above, validates again. Records that came and do not verify are different: when the last
-validation for a query finds them so, their zone is Bogus for a minute. The EDE code of the SERVFAIL tells the
-reason, for the response that was validated last:
+A DNSKEY or DS lookup fails when it gets no reply, or a reply that does not answer it: a truncated one, one without the
+DNSKEY records of the zone, or, for DS records, one with neither the records nor NSEC/NSEC3 records that deny them. A
+reply that reports a failure, with SERVFAIL, REFUSED or any other code than NOERROR, NXDOMAIN and YXDOMAIN, counts as no
+reply: with it the upstream says that it failed, after its own tries. Blocky asks once more for a reply that came and
+did not answer, within `maxUpstreamQueries`. A lookup whose two tries both got such a reply is followed by the second
+ask for the response, as any validation failure is; a lookup whose first or second try got no reply is not. Blocky
+caches nothing of a zone for a lookup that failed: only the query that needed it gets SERVFAIL, and the next query,
+after the refusal described above, validates again. Records that came and do not verify are different: when the last
+validation for a query finds them so, their zone is Bogus for a minute. The EDE code of the SERVFAIL tells the reason,
+for the response that was validated last:
 
 | EDE code                           | Reason                                                                                         |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `22 (No Reachable Authority)`      | A DNSKEY or DS lookup got no reply from the upstream: an error or a timeout                    |
-| `23 (Network Error)`               | The reply to a DNSKEY or DS lookup came truncated, or the reply to a DS lookup had an error code such as SERVFAIL or REFUSED |
-| `9 (DNSKEY Missing)`               | The reply to a DNSKEY lookup had an error code such as SERVFAIL, or did not hold the DNSKEY records of the zone |
+| `22 (No Reachable Authority)`      | A DNSKEY or DS lookup got no reply from the upstream (an error or a timeout), or one that reports a failure, such as SERVFAIL or REFUSED |
+| `23 (Network Error)`               | The reply to a DNSKEY or DS lookup came truncated, or the reply to a DS lookup had the code YXDOMAIN |
+| `9 (DNSKEY Missing)`               | The reply to a DNSKEY lookup had the code YXDOMAIN, or did not hold the DNSKEY records of the zone |
 | `12 (NSEC Missing)`                | The reply to a DS lookup held neither the DS records nor NSEC/NSEC3 records that deny them     |
 | `10 (RRSIGs Missing)`              | A record set of a signed zone came without signature                                           |
 | `7 (Signature Expired)`            | Every signature of a record set verifies, and has expired                                      |
