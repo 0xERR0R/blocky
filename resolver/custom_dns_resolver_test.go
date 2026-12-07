@@ -11,6 +11,7 @@ import (
 	. "github.com/0xERR0R/blocky/helpertest"
 	"github.com/0xERR0R/blocky/log"
 	. "github.com/0xERR0R/blocky/model"
+	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -464,6 +465,187 @@ var _ = Describe("CustomDNSResolver", func() {
 					))
 			})
 		})
+		Describe("A CNAME whose target the next resolver resolves", func() {
+			rr := func(s string) dns.RR {
+				GinkgoHelper()
+
+				record, err := dns.NewRR(s)
+				Expect(err).Should(Succeed())
+
+				return record
+			}
+
+			subnet := func(scope uint8) *dns.EDNS0_SUBNET {
+				return &dns.EDNS0_SUBNET{
+					Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, SourceScope: scope,
+					Address: net.ParseIP("198.51.100.0").To4(),
+				}
+			}
+
+			// answerTarget makes the next resolver answer the query for the target with what reply
+			// returns for it
+			answerTarget := func(reply func(query *dns.Msg) *dns.Msg) {
+				m = &mockResolver{}
+				m.On("Resolve", mock.Anything)
+				m.ResolveFn = func(_ context.Context, req *Request) (*Response, error) {
+					return &Response{Res: reply(req.Req), RType: ResponseTypeRESOLVED, Reason: "RESOLVED"}, nil
+				}
+				sut.Next(m)
+			}
+
+			// address answers the target's address, as an upstream does: with records in every
+			// section, the scope of the answer and AD
+			address := func(query *dns.Msg) *dns.Msg {
+				res := new(dns.Msg).SetReply(query)
+				res.AuthenticatedData = true
+				res.Answer = []dns.RR{rr("example.com. 300 IN A 192.0.2.1")}
+				res.Ns = []dns.RR{rr("example.com. 300 IN NS ns.example.com.")}
+				res.Extra = []dns.RR{rr("ns.example.com. 300 IN A 192.0.2.53")}
+				res.SetEdns0(4096, false)
+				res.IsEdns0().Option = []dns.EDNS0{subnet(24)}
+
+				return res
+			}
+
+			// noSuchName answers that the target does not exist
+			noSuchName := func(query *dns.Msg) *dns.Msg {
+				res := new(dns.Msg).SetRcode(query, dns.RcodeNameError)
+				res.Ns = []dns.RR{rr("com. 300 IN SOA ns.example. host.example. 1 7200 3600 1209600 300")}
+
+				return res
+			}
+
+			cname := BeDNSRecord("cname.example.", CNAME, "example.com.")
+			cname2 := BeDNSRecord("cname2.example.", CNAME, "cname.example.")
+
+			BeforeEach(func() {
+				// an alias for an alias: cname2.example -> cname.example -> example.com
+				cfg.Zone.RRs["cname2.example."] = config.CustomDNSEntries{
+					&dns.CNAME{Target: "cname.example", Hdr: dns.RR_Header{Ttl: zoneTTL}},
+				}
+			})
+
+			DescribeTable("ends with the reply for the target, the CNAME in front of its answer",
+				func(alias string, cnames []any) {
+					answerTarget(address)
+
+					request := newRequest(alias, A)
+					request.Req.SetEdns0(1232, false)
+					request.Req.IsEdns0().Option = []dns.EDNS0{subnet(0)}
+
+					resp, err := sut.Resolve(ctx, request)
+					Expect(err).Should(Succeed())
+					Expect(resp).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCUSTOMDNS),
+						HaveReason("CUSTOM DNS"),
+						HaveReturnCode(dns.RcodeSuccess),
+					))
+					Expect(resp.Res.Id).Should(Equal(request.Req.Id))
+					Expect(resp.Res.Question).Should(Equal(request.Req.Question))
+
+					Expect(resp.Res.Answer).Should(HaveExactElements(
+						append(cnames, BeDNSRecord("example.com.", A, "192.0.2.1"))...))
+					Expect(resp.Res.Ns).Should(HaveLen(1))
+					Expect(resp.Res.Ns[0].String()).Should(Equal(rr("example.com. 300 IN NS ns.example.com.").String()))
+					Expect(resp.Res.Extra[0]).Should(BeDNSRecord("ns.example.com.", A, "192.0.2.53"))
+
+					// the scope of the upstream's answer is the scope of this one
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(subnet(24)))
+
+					// the CNAME is not signed, so the answer as a whole is not authenticated
+					Expect(resp.Res.AuthenticatedData).Should(BeFalse())
+				},
+				Entry("for one CNAME", "cname.example.", []any{cname}),
+				Entry("for a CNAME to another CNAME of the mapping", "cname2.example.", []any{cname2, cname}),
+			)
+
+			DescribeTable("ends in NXDOMAIN, with the CNAME and the authority section, when the target does not exist",
+				func(alias string, cnames []any) {
+					answerTarget(noSuchName)
+
+					request := newRequest(alias, A)
+
+					resp, err := sut.Resolve(ctx, request)
+					Expect(err).Should(Succeed())
+					Expect(resp).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCUSTOMDNS),
+						HaveReturnCode(dns.RcodeNameError),
+					))
+					Expect(resp.Res.Id).Should(Equal(request.Req.Id))
+					Expect(resp.Res.Question).Should(Equal(request.Req.Question))
+					Expect(resp.Res.Answer).Should(HaveExactElements(cnames...))
+					Expect(resp.Res.Ns).Should(HaveLen(1))
+					Expect(resp.Res.Ns[0].Header().Rrtype).Should(Equal(dns.TypeSOA))
+				},
+				Entry("for one CNAME", "cname.example.", []any{cname}),
+				Entry("for a CNAME to another CNAME of the mapping", "cname2.example.", []any{cname2, cname}),
+			)
+
+			It("ends in the REFUSED of a target that is blocked, as a blocked response with its reason", func() {
+				m = &mockResolver{}
+				m.On("Resolve", mock.Anything)
+				m.ResolveFn = func(_ context.Context, req *Request) (*Response, error) {
+					refused := new(dns.Msg).SetRcode(req.Req, dns.RcodeRefused)
+
+					return &Response{Res: refused, RType: ResponseTypeBLOCKED, Reason: "BLOCKED (ads)"}, nil
+				}
+				sut.Next(m)
+
+				Expect(sut.Resolve(ctx, newRequest("cname.example.", A))).Should(
+					SatisfyAll(
+						HaveNoAnswer(),
+						HaveResponseType(ResponseTypeBLOCKED),
+						HaveReason("BLOCKED (ads)"),
+						HaveReturnCode(dns.RcodeRefused),
+					))
+			})
+
+			// The reply that the alias ends in has the extended DNS errors of the response for the
+			// target, which say why it failed, and its response type and reason.
+			DescribeTable("ends in the failure of the target, without records",
+				func(alias string, rcode int, extendedError *dns.EDNS0_EDE) {
+					answerTarget(func(query *dns.Msg) *dns.Msg {
+						res := new(dns.Msg).SetRcode(query, rcode)
+
+						if extendedError != nil {
+							res.SetEdns0(dns.DefaultMsgSize, false)
+							res.IsEdns0().Option = []dns.EDNS0{extendedError}
+						}
+
+						return res
+					})
+
+					request := newRequest(alias, A)
+
+					resp, err := sut.Resolve(ctx, request)
+					Expect(err).Should(Succeed())
+					Expect(resp).Should(
+						SatisfyAll(
+							HaveNoAnswer(),
+							HaveResponseType(ResponseTypeRESOLVED),
+							HaveReason("RESOLVED"),
+							HaveReturnCode(rcode),
+						))
+					Expect(resp.Res.Id).Should(Equal(request.Req.Id))
+					Expect(resp.Res.Question).Should(Equal(request.Req.Question))
+
+					if extendedError != nil {
+						Expect(resp.Res.IsEdns0().Option).Should(ConsistOf(extendedError))
+					} else {
+						Expect(resp.Res.Extra).Should(BeEmpty())
+					}
+				},
+				Entry("SERVFAIL, with the extended DNS error of the response for the target",
+					"cname.example.", dns.RcodeServerFailure, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}),
+				Entry("SERVFAIL, without an extended DNS error when the response for the target has none",
+					"cname.example.", dns.RcodeServerFailure, nil),
+				Entry("REFUSED", "cname.example.", dns.RcodeRefused, nil),
+				Entry("NOTIMP", "cname.example.", dns.RcodeNotImplemented, nil),
+				Entry("SERVFAIL through another CNAME of the mapping",
+					"cname2.example.", dns.RcodeServerFailure, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}),
+			)
+		})
+
 		When("Querying other record types", func() {
 			It("Returns an SRV response", func() {
 				Expect(sut.Resolve(ctx, newRequest("srv", SRV))).
@@ -888,6 +1070,59 @@ var _ = Describe("CustomDNSResolver", func() {
 					Should(HaveResponseType(ResponseTypeRESOLVED))
 
 				Expect(*seen).Should(Equal("www.loop.test."))
+			})
+		})
+
+		When("a mapped CNAME is followed for a rewritten name and fallbackUpstream is set", func() {
+			var asked []string
+
+			// answerTarget makes the next resolver answer the query for the target of the CNAME,
+			// example.com, with rcode, and every other query with NOERROR
+			answerTarget := func(rcode int) {
+				m = &mockResolver{}
+				m.On("Resolve", mock.Anything)
+				m.ResolveFn = func(_ context.Context, req *Request) (*Response, error) {
+					asked = append(asked, req.Req.Question[0].Name)
+
+					res := new(dns.Msg).SetReply(req.Req)
+					if req.Req.Question[0].Name == "example.com." {
+						res.Rcode = rcode
+					}
+
+					return &Response{Res: res, RType: ResponseTypeRESOLVED, Reason: "RESOLVED"}, nil
+				}
+				sut.Next(m)
+			}
+
+			BeforeEach(func() {
+				asked = nil
+				cfg.FallbackUpstream = true
+				cfg.Rewrite["alias.test"] = "cname.example"
+			})
+
+			DescribeTable("should ask the next resolver with the original name when the target ends in a failure",
+				func(rcode int) {
+					answerTarget(rcode)
+
+					Expect(sut.Resolve(ctx, newRequest("www.alias.test.", A))).
+						Should(SatisfyAll(HaveResponseType(ResponseTypeRESOLVED), HaveReturnCode(dns.RcodeSuccess)))
+
+					Expect(asked).Should(Equal([]string{"example.com.", "www.alias.test."}))
+				},
+				Entry("SERVFAIL", dns.RcodeServerFailure),
+				Entry("REFUSED", dns.RcodeRefused),
+			)
+
+			It("should answer NXDOMAIN under the original name, and not ask again, when the target does not exist", func() {
+				answerTarget(dns.RcodeNameError)
+
+				resp, err := sut.Resolve(ctx, newRequest("www.alias.test.", A))
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(SatisfyAll(HaveResponseType(ResponseTypeCUSTOMDNS), HaveReturnCode(dns.RcodeNameError)))
+				Expect(resp.Res.Question[0].Name).Should(Equal("www.alias.test."))
+				Expect(resp.Res.Answer).Should(HaveExactElements(BeDNSRecord("www.alias.test.", CNAME, "example.com.")))
+
+				Expect(asked).Should(Equal([]string{"example.com."}))
 			})
 		})
 

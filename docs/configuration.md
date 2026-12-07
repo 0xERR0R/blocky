@@ -758,6 +758,19 @@ The target resolution in step 2 goes through the regular resolver chain. If
 [rebinding protection](#dns-rebinding-protection) is enabled and the target resolves to a
 private IP via the general upstreams, add the target name to its allowlist.
 
+The query for the CNAME is answered with what the resolution of the target ends with, as a client gets it that
+follows the CNAME itself ([RFC 6604 §3](https://www.rfc-editor.org/rfc/rfc6604#section-3)):
+
+- An answer for the target comes with the CNAME record in front of its records, with its authority and additional
+  sections and with the EDNS options of the reply, as for a name without a CNAME. The AD flag is not set: the CNAME
+  record is not signed.
+- If the target does not exist, the answer is NXDOMAIN, with the CNAME record and the authority section of the
+  reply for the target ([RFC 2308 §2.1](https://www.rfc-editor.org/rfc/rfc2308#section-2.1)).
+- If the resolution of the target fails, with SERVFAIL, REFUSED or another RCODE that is no answer, the query is
+  answered with that RCODE and the extended DNS errors of the reply, without the CNAME record. A target that Blocky
+  blocks with `blockType: refused` ends the query in that block, with its reason. With a `rewrite` and
+  `fallbackUpstream`, the original query is sent to the upstream resolver instead.
+
 ### Reverse DNS
 
 Blocky automatically creates reverse DNS (PTR) records for all defined A and AAAA records. This allows reverse lookups from IP addresses to domain names.
