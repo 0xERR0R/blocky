@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync/atomic"
@@ -243,10 +244,15 @@ func (b *ListCache) createCacheForGroup(
 	})
 
 	err := producers.Wait()
+	if ctxErr := producersGrp.Ctx().Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, errSourceRead) {
+		// Even a nonempty replacement can be just a prefix of one of its sources.
+		return err
+	}
 	if err != nil && !hasEntries.Load() {
-		// Only fail the group if no entries were parsed at all
-		// If we have entries from some sources, proceed even if other sources had errors
-		// Transient errors will be retried on the next refresh cycle
+		// For other source errors, retain the best-effort import policy.
 		return fmt.Errorf("failed to parse any entries for group %s: %w", group, err)
 	}
 
@@ -338,6 +344,23 @@ func (b *ListCache) localSeedSources(dir string) map[string][]config.BytesSource
 	return out
 }
 
+var errSourceRead = errors.New("list source read failed")
+
+// sourceReader distinguishes incomplete input from errors parsing its contents.
+type sourceReader struct {
+	r   io.Reader
+	err error
+}
+
+func (s *sourceReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		s.err = err
+	}
+
+	return n, err
+}
+
 // downloads file (or reads local file) and writes each line in the file to the result channel
 func (b *ListCache) parseFile(ctx context.Context, opener SourceOpener, resultCh chan<- string) error {
 	count := 0
@@ -359,7 +382,8 @@ func (b *ListCache) parseFile(ctx context.Context, opener SourceOpener, resultCh
 	}
 	defer r.Close()
 
-	p := parsers.AllowErrors(parsers.Hosts(r), b.cfg.MaxErrorsPerSource)
+	source := &sourceReader{r: r}
+	p := parsers.AllowErrors(parsers.Hosts(source), b.cfg.MaxErrorsPerSource)
 	p.OnErr(func(err error) {
 		logger().Warnf("parse error: %s, trying to continue", err)
 	})
@@ -383,6 +407,9 @@ func (b *ListCache) parseFile(ctx context.Context, opener SourceOpener, resultCh
 			return nil
 		})
 	})
+	if source.err != nil {
+		return fmt.Errorf("%w for %s: %w", errSourceRead, opener, source.err)
+	}
 	if err != nil {
 		// Don't log cancelation: it was caused by another goroutine failing
 		if !errors.Is(err, context.Canceled) {

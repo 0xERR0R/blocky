@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing/iotest"
 
 	"github.com/0xERR0R/blocky/cache/stringcache"
 	"github.com/0xERR0R/blocky/config"
@@ -142,6 +143,50 @@ var _ = Describe("ListCache", func() {
 
 				group = sut.Match("blocked1.com", []string{"gr1"})
 				Expect(group).Should(BeEmpty())
+			})
+		})
+		When("a source body is interrupted during refresh", func() {
+			BeforeEach(func() {
+				mockDownloader = NewMockFileDownloader(GinkgoT())
+				mockDownloader.On("DownloadFile", mock.Anything, mock.Anything).
+					Return(io.NopCloser(strings.NewReader("old-head.example\nold-tail.example\n")), nil).Once()
+				lists = map[string][]config.BytesSource{
+					"ads": {mockListSource(), config.TextBytesSource("healthy.example")},
+				}
+			})
+
+			It("keeps the active group and accepts a later complete smaller list", func() {
+				groups := []string{"ads"}
+				Expect(sut.Match("old-tail.example", groups)).To(HaveKey("ads"))
+				body := io.MultiReader(strings.NewReader("new-prefix.example\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
+				mockDownloader.On("DownloadFile", mock.Anything, mock.Anything).Return(io.NopCloser(body), nil).Once()
+
+				refreshErr := sut.Refresh(ctx)
+				Expect(sut.Match("old-tail.example", groups)).To(HaveKey("ads"))
+				Expect(sut.Match("new-prefix.example", groups)).To(BeEmpty())
+				Expect(errors.Is(refreshErr, io.ErrUnexpectedEOF)).To(BeTrue())
+
+				mockDownloader.On("DownloadFile", mock.Anything, mock.Anything).
+					Return(io.NopCloser(strings.NewReader("replacement.example\n")), nil).Once()
+				Expect(sut.Refresh(ctx)).To(Succeed())
+				Expect(sut.Match("old-tail.example", groups)).To(BeEmpty())
+				Expect(sut.Match("replacement.example", groups)).To(HaveKey("ads"))
+			})
+
+			It("keeps the active group when the refresh context is canceled mid-read", func() {
+				refreshCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				r, w := io.Pipe()
+				mockDownloader.On("DownloadFile", mock.Anything, mock.Anything).Return(r, nil).Once()
+				go func() {
+					_, _ = io.WriteString(w, "new-prefix.example\n")
+					cancel()
+					_ = w.Close()
+				}()
+				err := sut.Refresh(refreshCtx)
+				Expect(sut.Match("old-tail.example", []string{"ads"})).To(HaveKey("ads"))
+				Expect(sut.Match("new-prefix.example", []string{"ads"})).To(BeEmpty())
+				Expect(errors.Is(err, context.Canceled)).To(BeTrue())
 			})
 		})
 		When("List has invalid lines", func() {
@@ -532,7 +577,7 @@ var _ = Describe("ListCache", func() {
 })
 
 var _ = Describe("ListCache.seedFromDisk", func() {
-	It("populates the group cache from on-disk bodies before any download", func(ctx context.Context) {
+	It("retains the disk seed when the first network refresh is interrupted", func(ctx context.Context) {
 		dir := GinkgoT().TempDir()
 		url := "http://example.com/list.txt"
 		Expect(os.WriteFile(cacheFilePath(dir, url), []byte("seeded.com\n"), 0o600)).Should(Succeed())
@@ -545,6 +590,7 @@ var _ = Describe("ListCache.seedFromDisk", func() {
 
 		sut := &ListCache{
 			groupedCache: grouped,
+			refreshSem:   make(chan struct{}, 1),
 			cfg: config.SourceLoading{
 				Downloads: config.Downloader{CachePath: dir},
 			},
@@ -556,6 +602,13 @@ var _ = Describe("ListCache.seedFromDisk", func() {
 		sut.seedFromDisk(ctx)
 
 		Expect(sut.Match("seeded.com", []string{"ads"})).Should(HaveKey("ads"))
+		download := NewMockFileDownloader(GinkgoT())
+		body := io.MultiReader(strings.NewReader("partial.com\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
+		download.On("DownloadFile", mock.Anything, url).Return(io.NopCloser(body), nil).Once()
+		sut.downloader = download
+		Expect(sut.Refresh(ctx)).To(HaveOccurred())
+		Expect(sut.Match("seeded.com", []string{"ads"})).To(HaveKey("ads"))
+		Expect(sut.Match("partial.com", []string{"ads"})).To(BeEmpty())
 	})
 
 	It("also seeds inline and file sources that share a group with an HTTP source", func(ctx context.Context) {
