@@ -1728,6 +1728,285 @@ var _ = Describe("Running DNS server", func() {
 			})
 		})
 
+		When("the query or the response has an EDNS Client Subnet option", func() {
+			// The upstream answers a query that has a subnet with the scope of its answer. The
+			// subnet is the client's, as it came or under a shorter prefix, or one that blocky
+			// added from ecs.ipv4Mask.
+			subnet := func(scope uint8) *dns.EDNS0_SUBNET {
+				return &dns.EDNS0_SUBNET{
+					Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, SourceScope: scope,
+					Address: net.ParseIP("192.0.2.0").To4(),
+				}
+			}
+
+			address := func(ip string) *dns.EDNS0_SUBNET {
+				return &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 32, Address: net.ParseIP(ip).To4()}
+			}
+
+			// scoped returns the option of the client as a reply has it, with the given scope
+			scoped := func(option *dns.EDNS0_SUBNET, scope uint8) *dns.EDNS0_SUBNET {
+				own := *option
+				own.SourceScope = scope
+
+				return &own
+			}
+
+			chainWithUpstreamSubnet := func(req *model.Request) *dns.Msg {
+				res := chainResponse.SetReply(req.Req)
+				res.SetEdns0(4096, false)
+				util.SetEdns0Option(res, subnet(24))
+
+				return res
+			}
+
+			// resolveThrough returns the response to a query of the client 192.0.2.1 with the
+			// option clientSubnet, or without one, as the server forms it from what chain returns
+			resolveThrough := func(chain func(*model.Request) *dns.Msg, clientSubnet *dns.EDNS0_SUBNET) *model.Response {
+				s := newServerWithChain(chain)
+
+				clientMsg := util.NewMsgWithQuestion("example.com.", A)
+				clientMsg.SetEdns0(1232, false)
+				if clientSubnet != nil {
+					util.SetEdns0Option(clientMsg, clientSubnet)
+				}
+
+				_, req := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolUDP, clientMsg)
+
+				resp, err := s.resolve(ctx, req)
+				Expect(err).Should(Succeed())
+
+				return resp
+			}
+
+			resolveWith := func(clientSubnet *dns.EDNS0_SUBNET) *model.Response {
+				return resolveThrough(chainWithUpstreamSubnet, clientSubnet)
+			}
+
+			It("passes the upstream's on, with its scope, to a client that sent one", func() {
+				resp := resolveWith(subnet(0))
+
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(subnet(24)))
+			})
+
+			It("does not pass it on to a client that sent none, and keeps the OPT record", func() {
+				resp := resolveWith(nil)
+
+				Expect(resp.Res).ShouldNot(HaveEdnsOption(dns.EDNS0SUBNET))
+				Expect(resp.Res.IsEdns0()).ShouldNot(BeNil())
+			})
+
+			It("returns the client's own option with that scope when blocky sent the subnet on under a shorter prefix", func() {
+				resp := resolveWith(address("192.0.2.77"))
+
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(scoped(address("192.0.2.77"), 24)))
+			})
+
+			// chainWith returns a chain whose reply has the ECS option answered, or none
+			chainWith := func(answered *dns.EDNS0_SUBNET) func(*model.Request) *dns.Msg {
+				return func(req *model.Request) *dns.Msg {
+					res := chainResponse.SetReply(req.Req)
+					res.SetEdns0(4096, false)
+
+					if answered != nil {
+						util.SetEdns0Option(res, answered)
+					}
+
+					return res
+				}
+			}
+
+			// RFC 7871 §7.3: "In a response to a query that specified only SOURCE PREFIX-LENGTH for
+			// privacy masking, the FAMILY and ADDRESS fields MUST contain the appropriate non-zero
+			// information that the Authoritative Nameserver used to generate the answer"
+			DescribeTable("tells a query that names a prefix and no address the address of its answer, with that scope",
+				func(family uint16, prefix uint8, zeros, used net.IP) {
+					masked := &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: prefix, Address: zeros}
+					answered := &dns.EDNS0_SUBNET{
+						Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: prefix, SourceScope: prefix, Address: used,
+					}
+
+					resp := resolveThrough(chainWith(answered), masked)
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(answered))
+				},
+				Entry("of an IPv4 prefix", uint16(1), uint8(24), net.IPv4zero.To4(), net.ParseIP("192.0.2.0").To4()),
+				Entry("of an IPv6 prefix", uint16(2), uint8(56), net.IPv6zero, net.ParseIP("2001:db8:f00d::")),
+			)
+
+			// told returns the option that tells address under prefix, with scope
+			told := func(address string, prefix, scope uint8) *dns.EDNS0_SUBNET {
+				family, ip := uint16(1), net.ParseIP(address).To4()
+				if strings.Contains(address, ":") {
+					family, ip = 2, net.ParseIP(address)
+				}
+
+				return &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: prefix, SourceScope: scope, Address: ip}
+			}
+
+			// RFC 7871 §6: the source prefix of a reply "mirrors the same value as in the queries"
+			DescribeTable("tells such a query, under its own prefix, the address and the scope of an answer for another prefix",
+				func(masked, answered, reply *dns.EDNS0_SUBNET) {
+					resp := resolveThrough(chainWith(answered), masked)
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(reply))
+				},
+				Entry("a shorter one, IPv4", told("0.0.0.0", 24, 0), told("192.0.0.0", 16, 16), told("192.0.0.0", 24, 16)),
+				Entry("a shorter one, IPv6", told("::", 64, 0), told("2001:db8:f00d::", 56, 56), told("2001:db8:f00d::", 64, 56)),
+				Entry("a longer one: the address within its prefix", told("0.0.0.0", 16, 0), subnet(24), told("192.0.0.0", 16, 24)),
+			)
+
+			// RFC 7871 §7.3.1: a scope that is longer than the source prefix is for that subnet's queries alone
+			It("has the scope of an upstream's answer for a part of the option's network, which is longer than its prefix", func() {
+				resp := resolveThrough(chainWith(subnet(24)), told("192.0.0.0", 16, 0))
+
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(told("192.0.0.0", 16, 24)))
+			})
+
+			DescribeTable("says the scope 0, for every address, only of a reply that is tied to no network",
+				func(masked *dns.EDNS0_SUBNET, reply func(req *model.Request) *dns.Msg, told *dns.EDNS0_SUBNET) {
+					resp := resolveThrough(reply, masked)
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(told))
+				},
+				Entry("no option in the reply: no subnet went upstream", told("0.0.0.0", 16, 0), chainWith(nil), told("0.0.0.0", 16, 0)),
+				Entry("the upstream's answer has the scope 0", address("192.0.2.77"), chainWith(subnet(0)),
+					scoped(address("192.0.2.77"), 0)),
+				Entry("a reply without an answer, which still tells its address (RFC 7871 §7.4)", told("0.0.0.0", 24, 0),
+					func(req *model.Request) *dns.Msg {
+						res := new(dns.Msg).SetRcode(req.Req, dns.RcodeNameError)
+						res.SetEdns0(4096, false)
+						util.SetEdns0Option(res, subnet(24))
+
+						return res
+					}, told("192.0.2.0", 24, 0)),
+			)
+
+			DescribeTable("says the prefix of the subnet that went upstream, and no more than the option's own, "+
+				"when the answer was made for another network than the option names",
+				func(own, answered *dns.EDNS0_SUBNET, scope uint8) {
+					resp := resolveThrough(chainWith(answered), own)
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(scoped(own, scope)))
+				},
+				Entry("a subnet that a mask set in the place of the client's", address("198.51.100.77"), subnet(24), uint8(24)),
+				Entry("a subnet that has none of the option's address bits, answered for a network of the upstream's choice",
+					told("::ffff:198.51.100.8", 128, 0), told("2001:db8:f00d::", 56, 56), uint8(56)),
+				Entry("a shorter option than that subnet", told("198.51.0.0", 16, 0), subnet(24), uint8(16)),
+				Entry("an option of the other address family: its whole prefix", told("2001:db8::", 56, 0), subnet(24), uint8(56)),
+				Entry("an option with a prefix of 0 that went upstream in the IPv4 family: that prefix, as from the cache",
+					told("::", 0, 0), told("0.0.0.0", 0, 24), uint8(0)),
+				Entry("such an option that went upstream in the IPv6 family", told("0.0.0.0", 0, 0), told("::", 0, 56), uint8(0)),
+			)
+
+			DescribeTable("returns the client's own option with the scope 0 for a reply that does not depend on a subnet",
+				func(reply func(req *model.Request) *dns.Msg) {
+					resp := resolveThrough(reply, address("198.51.100.77"))
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(scoped(address("198.51.100.77"), 0)))
+				},
+				Entry("an answer without the option, as an upstream gives that got no subnet", func(req *model.Request) *dns.Msg {
+					res := chainResponse.SetReply(req.Req)
+					res.SetEdns0(4096, false)
+
+					return res
+				}),
+				Entry("an answer without an OPT record, as the cache and blocky's own answers have none", func(req *model.Request) *dns.Msg {
+					return chainResponse.SetReply(req.Req)
+				}),
+				Entry("a failure reply", func(req *model.Request) *dns.Msg {
+					return new(dns.Msg).SetRcode(req.Req, dns.RcodeRefused)
+				}),
+			)
+
+			DescribeTable("returns the client's own option with its whole prefix as the scope when blocky answered for that address",
+				func(reply func(req *model.Request) *dns.Msg) {
+					// what ecs.useAsClient does: the address of the option is the client
+					asClient := func(req *model.Request) *dns.Msg {
+						req.ClientIP = net.ParseIP("192.0.2.77")
+
+						return reply(req)
+					}
+
+					resp := resolveThrough(asClient, address("192.0.2.77"))
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(scoped(address("192.0.2.77"), 32)))
+				},
+				Entry("with an answer of its own", func(req *model.Request) *dns.Msg {
+					return chainResponse.SetReply(req.Req)
+				}),
+				Entry("with an upstream's answer for a wider network", chainWithUpstreamSubnet),
+			)
+
+			// RFC 7871 §6: "FAMILY, 2 octets, indicates the family of the address contained in the option"
+			When("an option of the IPv6 family has an IPv4-mapped address", func() {
+				mapped := func(ip string, prefix, scope uint8) *dns.EDNS0_SUBNET {
+					return &dns.EDNS0_SUBNET{
+						Code: dns.EDNS0SUBNET, Family: 2, SourceNetmask: prefix, SourceScope: scope, Address: net.ParseIP(ip),
+					}
+				}
+
+				It("has the scope of an upstream's answer for its subnet, an IPv6 one", func() {
+					resp := resolveThrough(chainWith(mapped("::ffff:192.0.2.0", 120, 120)), mapped("::ffff:192.0.2.0", 120, 0))
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(mapped("::ffff:192.0.2.0", 120, 120)))
+				})
+
+				DescribeTable("names the client's address only when ecs.useAsClient took it for that",
+					func(useAsClient bool, scope uint8) {
+						s := newServerWithChain(func(req *model.Request) *dns.Msg {
+							if useAsClient {
+								req.ClientIP = net.ParseIP("::ffff:192.0.2.1")
+							}
+
+							return chainResponse.SetReply(req.Req)
+						})
+						s.cfg.ECS.UseAsClient = useAsClient
+
+						clientMsg := util.NewMsgWithQuestion("example.com.", A)
+						clientMsg.SetEdns0(1232, false)
+						util.SetEdns0Option(clientMsg, mapped("::ffff:192.0.2.1", 128, 0))
+
+						_, req := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolUDP, clientMsg)
+
+						resp, err := s.resolve(ctx, req)
+						Expect(err).Should(Succeed())
+						Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).
+							Should(Equal(mapped("::ffff:192.0.2.1", 128, scope)))
+					},
+					Entry("with it, the whole prefix is the scope", true, uint8(128)),
+					Entry("without it, the query came from an IPv4 address: the scope 0", false, uint8(0)),
+				)
+			})
+
+			It("returns the option of a client that tells no subnet, a prefix of no bits", func() {
+				// what "dig +subnet=0" sends: an address family of 0, no prefix and no address
+				noSubnet := &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET}
+
+				resp := resolveThrough(func(req *model.Request) *dns.Msg {
+					res := chainResponse.SetReply(req.Req)
+					res.SetEdns0(4096, false)
+					util.SetEdns0Option(res, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET})
+
+					return res
+				}, noSubnet)
+
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(noSubnet))
+			})
+
+			It("gives the server's own SERVFAIL the option of the query, with the scope 0", func() {
+				clientMsg := util.NewMsgWithQuestion("example.com.", A)
+				clientMsg.SetEdns0(1232, false)
+				util.SetEdns0Option(clientMsg, address("198.51.100.77"))
+
+				_, req := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolUDP, clientMsg)
+
+				reply := newClientQuery(req).failureReply()
+
+				Expect(reply.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](reply)).Should(Equal(scoped(address("198.51.100.77"), 0)))
+			})
+		})
+
 		When("the client left the DO bit clear", func() {
 			// RFC 4035 section 3.2.1: the DNSSEC records the chain requested upstream on the
 			// client's behalf must not be added to the response of a client that didn't ask.

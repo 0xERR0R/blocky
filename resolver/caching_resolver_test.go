@@ -1298,11 +1298,15 @@ var _ = Describe("CachingResolver", func() {
 		var (
 			scopeOf  func(subnet *dns.EDNS0_SUBNET) int
 			lifetime uint
+			// used is the address that the upstream tells a query whose option names none, if any
+			used net.IP
+			// over is the address of the upstream, if it is to get the option as it is sent there
+			over net.IP
 			// noData has the upstream answer NOERROR without an answer
 			noData bool
 		)
 
-		BeforeEach(func() { scopeOf, lifetime, noData = nil, 300, false })
+		BeforeEach(func() { scopeOf, lifetime, noData, used, over = nil, 300, false, nil, nil })
 
 		// withSubnet returns a request that has the client subnet address/prefix as its ECS option
 		withSubnet := func(address string, prefix uint8) *Request {
@@ -1330,7 +1334,12 @@ var _ = Describe("CachingResolver", func() {
 			m = &mockResolver{ResolveFn: func(_ context.Context, req *Request) (*Response, error) {
 				address := "203.0.113.1"
 
-				subnet := util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+				query := req.Req
+				if over != nil {
+					query = sentTo(query, over)
+				}
+
+				subnet := util.GetEdns0Option[*dns.EDNS0_SUBNET](query)
 				if subnet != nil {
 					address = "192.0.2.6"
 					if subnet.Family == 1 {
@@ -1353,6 +1362,11 @@ var _ = Describe("CachingResolver", func() {
 				if subnet != nil && told != noOption {
 					echo := *subnet
 					echo.SourceScope = uint8(told)
+
+					if used != nil && subnet.Address.IsUnspecified() {
+						echo.Address = used
+					}
+
 					util.SetEdns0Option(res, &echo)
 				}
 
@@ -1488,6 +1502,104 @@ var _ = Describe("CachingResolver", func() {
 			Entry("0: every subnet of the address family", 0,
 				cached("192.0.2.0"), cached("192.0.2.0"), cached("192.0.2.0")),
 		)
+
+		// RFC 7871 §7.3: to a query "that specified only SOURCE PREFIX-LENGTH for privacy masking"
+		// the reply tells the address "used to generate the answer"
+		It("keeps the address that the upstream told a query with a prefix and no address, for that query", func() {
+			chain(config.ECS{Forward: true}, 24, dns.RcodeSuccess)
+
+			used = net.ParseIP("192.0.2.0").To4()
+
+			for range 2 {
+				response, err := sut.Resolve(ctx, withSubnet("0.0.0.0", 24))
+				Expect(err).Should(Succeed())
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
+					HaveField("Address", WithTransform(net.IP.String, Equal("192.0.2.0"))),
+					HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(24))))
+			}
+
+			Expect(m.Calls).Should(HaveLen(1))
+		})
+
+		// RFC 7871 §7.4: the scope of a reply without an answer is taken as 0; its address is told all the same
+		It("keeps the address that the upstream told such a query in a reply without an answer, with the scope 0", func() {
+			chain(config.ECS{Forward: true}, 24, dns.RcodeSuccess)
+
+			used, noData = net.ParseIP("192.0.2.0").To4(), true
+
+			for range 2 {
+				response, err := sut.Resolve(ctx, withSubnet("0.0.0.0", 24))
+				Expect(err).Should(Succeed())
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
+					HaveField("Address", WithTransform(net.IP.String, Equal("192.0.2.0"))),
+					HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(0))))
+			}
+		})
+
+		It("tells such a query the address of the answer that a shorter prefix without an address got", func() {
+			chain(config.ECS{Forward: true}, 16, dns.RcodeSuccess)
+
+			used = net.ParseIP("192.0.0.0").To4()
+
+			Expect(sut.Resolve(ctx, withSubnet("0.0.0.0", 16))).Should(answered("0.0.0.0"))
+
+			response, err := sut.Resolve(ctx, withSubnet("0.0.0.0", 24))
+			Expect(err).Should(Succeed())
+			Expect(response).Should(cached("0.0.0.0"))
+			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
+				HaveField("Address", WithTransform(net.IP.String, Equal("192.0.0.0"))),
+				HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(16))))
+		})
+
+		It("tells such a query no address with the answer for every network that another subnet's query got", func() {
+			chain(config.ECS{Forward: true}, 0, dns.RcodeSuccess)
+
+			Expect(sut.Resolve(ctx, withSubnet("198.51.100.0", 24))).Should(answered("198.51.100.0"))
+
+			response, err := sut.Resolve(ctx, withSubnet("0.0.0.0", 24))
+			Expect(err).Should(Succeed())
+			Expect(response).Should(cached("198.51.100.0"))
+			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
+				HaveField("Address", WithTransform(net.IP.String, Equal("0.0.0.0"))),
+				HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(0))))
+		})
+
+		// RFC 7871 §7.1.2: an option with a prefix of 0 goes to the upstream in the address family of
+		// the transport, and the scope of the answer counts the bits of an address of that family
+		DescribeTable("keeps the answer that a query with a prefix of 0 got in the other address family, with the scope 0",
+			func(address string, family uint16, upstream string, scope int) {
+				chain(config.ECS{Forward: true}, scope, dns.RcodeSuccess)
+
+				over = net.ParseIP(upstream)
+
+				Expect(sut.Resolve(ctx, withSubnet(address, 0))).Should(HaveResponseType(ResponseTypeRESOLVED))
+
+				response, err := sut.Resolve(ctx, withSubnet(address, 0))
+				Expect(err).Should(Succeed())
+				Expect(response).Should(HaveResponseType(ResponseTypeCACHED))
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
+					HaveField("Family", family), HaveField("SourceNetmask", uint8(0)), HaveField("SourceScope", uint8(0))))
+
+				Expect(m.Calls).Should(HaveLen(1))
+			},
+			Entry("an IPv6 option over IPv4", "::", uint16(2), "192.0.2.53", 24),
+			Entry("an IPv4 option over IPv6, with a scope that IPv4 has not", "0.0.0.0", uint16(1), "2001:db8::53", 56),
+		)
+
+		// RFC 7871 §7.4: a reply without an answer is tied to no network, of either address family
+		It("tells a query of the other address family the scope 0 with a reply without an answer", func() {
+			chain(config.ECS{Forward: true}, 16, dns.RcodeSuccess)
+
+			used, noData = net.ParseIP("192.0.0.0").To4(), true
+
+			Expect(sut.Resolve(ctx, withSubnet("0.0.0.0", 16))).Should(HaveResponseType(ResponseTypeRESOLVED))
+
+			response, err := sut.Resolve(ctx, withSubnet("2001:db8::", 56))
+			Expect(err).Should(Succeed())
+			Expect(response).Should(HaveResponseType(ResponseTypeCACHED))
+			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
+				HaveField("Family", uint16(2)), HaveField("SourceNetmask", uint8(56)), HaveField("SourceScope", uint8(0))))
+		})
 
 		// the index says when an answer ends as exactly as the cache below does
 		It("answers from the answer for a network until that answer ends", func() {
