@@ -174,18 +174,20 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 			m.Opcode, m.Rcode = msg.Opcode, dns.RcodeNotImplemented
 		}
 
-		util.LogOnError(httpReq.Context(), "can't write message: ", httpMsgWriter{rw}.WriteMsg(m))
+		util.LogOnError(httpReq.Context(), "can't write message: ", httpMsgWriter{rw: rw}.WriteMsg(m))
 
 		return
 	}
 
 	ctx, dnsReq := newRequestFromHTTP(httpReq.Context(), httpReq, msg, s.cfg.ParsedTrustedProxies()...)
 
-	s.handleReq(ctx, dnsReq, httpMsgWriter{rw})
+	s.handleReq(ctx, dnsReq, httpMsgWriter{rw: rw, encrypted: httpReq.TLS != nil})
 }
 
 type httpMsgWriter struct {
 	rw http.ResponseWriter
+	// encrypted says that the request came over TLS that this server ends
+	encrypted bool
 }
 
 func (r httpMsgWriter) WriteMsg(msg *dns.Msg) error {

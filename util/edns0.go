@@ -9,7 +9,8 @@ import (
 
 // EDNS0Option is an interface for all EDNS0 options as type constraint for generics.
 type EDNS0Option interface {
-	*dns.EDNS0_SUBNET | *dns.EDNS0_EDE | *dns.EDNS0_LOCAL | *dns.EDNS0_NSID | *dns.EDNS0_COOKIE | *dns.EDNS0_UL
+	*dns.EDNS0_SUBNET | *dns.EDNS0_EDE | *dns.EDNS0_LOCAL | *dns.EDNS0_NSID | *dns.EDNS0_COOKIE | *dns.EDNS0_UL |
+		*dns.EDNS0_PADDING
 	Option() uint16
 }
 

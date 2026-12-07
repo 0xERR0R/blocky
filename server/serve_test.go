@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 	"time"
 
@@ -119,13 +120,19 @@ func serveUDP(ctx context.Context, cfg *config.Config) func(q *dns.Msg) *dns.Msg
 	}
 }
 
-// recordingWriter keeps the reply that the server writes to a client of a DNS listener
+// recordingWriter keeps the reply that the server writes to a client of a DNS listener. With a
+// connection state it is the writer of a DNS over TLS connection.
 type recordingWriter struct {
 	reply *dns.Msg
+	state *tls.ConnectionState
 }
 
 func (w *recordingWriter) WriteMsg(m *dns.Msg) error {
 	w.reply = m
 
 	return nil
+}
+
+func (w *recordingWriter) ConnectionState() *tls.ConnectionState {
+	return w.state
 }
