@@ -1683,6 +1683,51 @@ var _ = Describe("Running DNS server", func() {
 			})
 		})
 
+		When("the client and the upstream sent other options that are between two hosts only", func() {
+			// A TCP keepalive timeout (RFC 7828), padding (RFC 7830) and the identifier of a
+			// server (NSID, RFC 5001) are between the two hosts of one hop, as a DNS Cookie is:
+			// the client's are not for an upstream, and an upstream's are not for the client. An
+			// option that is about the query passes in both directions.
+			var upstreamRequest *dns.Msg
+
+			aboutTheQuery := &dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{1}}
+
+			options := func() []dns.EDNS0 {
+				return []dns.EDNS0{
+					&dns.EDNS0_TCP_KEEPALIVE{Code: dns.EDNS0TCPKEEPALIVE, Timeout: 100},
+					&dns.EDNS0_NSID{Code: dns.EDNS0NSID, Nsid: "6e73"},
+					aboutTheQuery,
+					&dns.EDNS0_PADDING{Padding: make([]byte, 8)},
+				}
+			}
+
+			chainWithUpstreamOptions := func(req *model.Request) *dns.Msg {
+				upstreamRequest = req.Req.Copy()
+
+				res := chainResponse.SetReply(req.Req)
+				res.SetEdns0(4096, false)
+				res.IsEdns0().Option = options()
+
+				return res
+			}
+
+			It("sends none of them on to the upstream and passes none of the upstream's on to the client", func() {
+				s := newServerWithChain(chainWithUpstreamOptions)
+
+				clientMsg := util.NewMsgWithQuestion("example.com.", A)
+				clientMsg.SetEdns0(1232, false)
+				clientMsg.IsEdns0().Option = options()
+
+				_, req := newRequest(ctx, net.ParseIP("1.2.3.4"), "", model.RequestProtocolTCP, clientMsg)
+
+				resp, err := s.resolve(ctx, req)
+				Expect(err).Should(Succeed())
+
+				Expect(upstreamRequest.IsEdns0().Option).Should(Equal([]dns.EDNS0{aboutTheQuery}))
+				Expect(resp.Res.IsEdns0().Option).Should(Equal([]dns.EDNS0{aboutTheQuery}))
+			})
+		})
+
 		When("the client left the DO bit clear", func() {
 			// RFC 4035 section 3.2.1: the DNSSEC records the chain requested upstream on the
 			// client's behalf must not be added to the response of a client that didn't ask.
