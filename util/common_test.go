@@ -359,6 +359,21 @@ var _ = Describe("Common function tests", func() {
 		})
 	})
 
+	DescribeTable("IsFailureRcode: every RCODE but NOERROR, NXDOMAIN and YXDOMAIN says that the server failed",
+		func(rcode int, failure bool) {
+			Expect(IsFailureRcode(rcode)).Should(Equal(failure))
+		},
+		Entry("NOERROR", dns.RcodeSuccess, false),
+		Entry("NXDOMAIN", dns.RcodeNameError, false),
+		Entry("YXDOMAIN", dns.RcodeYXDomain, false),
+		Entry("SERVFAIL", dns.RcodeServerFailure, true),
+		Entry("REFUSED", dns.RcodeRefused, true),
+		Entry("NOTIMP", dns.RcodeNotImplemented, true),
+		Entry("FORMERR", dns.RcodeFormatError, true),
+		Entry("NOTAUTH", dns.RcodeNotAuth, true),
+		Entry("BADVERS, an extended RCODE", dns.RcodeBadVers, true),
+	)
+
 	Describe("ExtractRecords", func() {
 		When("DNS message contains mixed record types", func() {
 			var msg *dns.Msg
