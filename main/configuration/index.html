@@ -5621,6 +5621,12 @@ the block.</p>
 Some RFCs have optional recommendations, which are configurable as described below.
 However, you can completely deactivate the blocking of SUDN by setting enable to false.
 Warning! You should only disable this if your upstream <abbr title="Domain Name System">DNS</abbr> server is local, as it shouldn't be disabled for remote upstreams.</p>
+<p>This includes reverse lookups for addresses that have no names in the public <abbr title="Domain Name System">DNS</abbr>
+(<a href="https://www.rfc-editor.org/rfc/rfc6303">RFC 6303</a>): private and shared IPv4 addresses, IPv4 and IPv6 link-local
+addresses, locally assigned IPv6 unique local addresses (<code>fd00::/8</code>), the documentation prefixes <code>192.0.2.0/24</code>,
+<code>198.51.100.0/24</code>, <code>203.0.113.0/24</code> and <code>2001:db8::/32</code>, <code>0.0.0.0/8</code>, <code>255.255.255.255</code> and <code>::</code>. They are answered
+locally with <abbr title="Non-Existence Domain">NXDOMAIN</abbr> and never forwarded upstream. If a local server has names for such addresses, for example the
+router of a LAN, map the reverse zone to it with <a href="#conditional-dns-resolution"><code>conditional</code></a>.</p>
 <p>This also covers <a href="https://www.rfc-editor.org/rfc/rfc9462">RFC 9462 (Discovery of Designated Resolvers)</a>: queries
 for any name in <code>resolver.arpa.</code> (e.g. <code>_dns.resolver.arpa.</code>) are answered locally with NODATA and never
 forwarded upstream. Without this, stub resolvers (notably recent iOS/Android) can pick up a DDR answer from the
