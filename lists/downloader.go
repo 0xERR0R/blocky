@@ -110,6 +110,7 @@ func (d *httpDownloader) download(ctx context.Context, link string, reqHeader ht
 	var result *downloadResponse
 
 	err := retry.New(
+		retry.Context(ctx),
 		retry.Attempts(d.cfg.Attempts),
 		retry.DelayType(retry.FixedDelay),
 		retry.Delay(d.cfg.Cooldown.ToDuration()),
