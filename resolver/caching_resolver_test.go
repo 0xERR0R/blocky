@@ -1206,6 +1206,22 @@ var _ = Describe("CachingResolver", func() {
 			})
 		})
 
+		When("the upstream answers the reload with SERVFAIL", func() {
+			It("caches nothing and logs no error, as for a client's query that gets SERVFAIL", func() {
+				upstream := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeServerFailure).Start()
+				sut.Next(newUpstreamResolverUnchecked(
+					newUpstreamConfig(upstream, defaultUpstreamsConfig), systemResolverBootstrap))
+
+				logger, hook := log.NewMockEntry()
+				logCtx, _ := log.NewCtx(ctx, logger)
+
+				packed, ttl := sut.reloadCacheEntry(logCtx, cacheKey)
+				Expect(packed).Should(BeNil())
+				Expect(ttl).Should(BeZero())
+				Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring("can't prefetch")))
+			})
+		})
+
 		When("the reloaded response is truncated", func() {
 			BeforeEach(func() {
 				mockAnswer, _ = util.NewMsgWithAnswer("example.com.", 123, A, "1.2.3.4")

@@ -59,6 +59,9 @@ You can also browse the interactive API documentation (RapiDoc) documentation [o
       could not obtain a trustworthy answer — so it is a resolution error, not a block, and is
       counted as `errors` together with queries a resolver failed outright.
 
+    A reply with which an upstream reports a failure, such as SERVFAIL or REFUSED, is a response: it
+    counts under the category of its response type, not `errors`.
+
     The `blocked` / `filtered` split also applies to the `perHour` series, which carries both.
     Together with `dropped` (rate-limited), the categories above partition every query, so they
     always add up to `queries`.

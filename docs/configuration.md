@@ -348,6 +348,27 @@ Currently available strategies:
   Although the `random` strategy might be slower than the `parallel_best` strategy, it offers more privacy since each request is sent to a single upstream.
 - `strict`: blocky forwards the request in a strict order. If the first upstream does not respond, the second is asked, and so on.
 
+An upstream that answers with a failure has failed for the query, like one that does not respond, whatever protocol
+it is asked over: `parallel_best` waits for the other upstream of the race, `random` and `strict` ask the next one,
+and the weighting of `parallel_best` and `random` makes the upstream less likely to be chosen for the next hour. A
+failure is a reply with SERVFAIL, REFUSED or any other RCODE than NOERROR, NXDOMAIN and YXDOMAIN. If none of the
+upstreams that were asked has an answer, the client gets such a reply, with its RCODE and its extended DNS errors:
+that of the upstream that comes first in the configuration of the group, of those that sent one, whichever of them
+answered first. An upstream that answers the test query at startup with SERVFAIL counts as not functional (see
+`upstreams.init.strategy`), whatever protocol it is asked over. With another failure it does not: the test asks for
+`example.com`, a name that the upstream may not be there for, and a reply such as REFUSED says that about the query
+and not about the server.
+
+!!! warning
+
+    An upstream that blocks a name by answering REFUSED (another Blocky with `blockType: refused`, AdGuard Home in its
+    `refused` mode) is not final next to an upstream that answers: `strict` asks the next upstream for the blocked
+    name, `parallel_best` and `random` take another upstream's answer, and the upstream that blocks is chosen far less
+    often for an hour after each block. A REFUSED says that this server does not answer the query
+    ([RFC 9520 §2](https://www.rfc-editor.org/rfc/rfc9520#section-2)), not that the name must not resolve. To keep
+    such a filter final, make it the only upstream of its group, let it block with an answer (NXDOMAIN or the zero
+    address), or block in this Blocky.
+
 !!! example
 
     ```yaml
@@ -757,6 +778,19 @@ When a CNAME record is defined and a query matches that record, blocky will:
 The target resolution in step 2 goes through the regular resolver chain. If
 [rebinding protection](#dns-rebinding-protection) is enabled and the target resolves to a
 private IP via the general upstreams, add the target name to its allowlist.
+
+The query for the CNAME is answered with what the resolution of the target ends with, as a client gets it that
+follows the CNAME itself ([RFC 6604 §3](https://www.rfc-editor.org/rfc/rfc6604#section-3)):
+
+- An answer for the target comes with the CNAME record in front of its records, with its authority and additional
+  sections and with the EDNS options of the reply, as for a name without a CNAME. The AD flag is not set: the CNAME
+  record is not signed.
+- If the target does not exist, the answer is NXDOMAIN, with the CNAME record and the authority section of the
+  reply for the target ([RFC 2308 §2.1](https://www.rfc-editor.org/rfc/rfc2308#section-2.1)).
+- If the resolution of the target fails, with SERVFAIL, REFUSED or another RCODE that is no answer, the query is
+  answered with that RCODE and the extended DNS errors of the reply, without the CNAME record. A target that Blocky
+  blocks with `blockType: refused` ends the query in that block, with its reason. With a `rewrite` and
+  `fallbackUpstream`, the original query is sent to the upstream resolver instead.
 
 ### Reverse DNS
 
@@ -1624,6 +1658,7 @@ When DNSSEC validation is enabled, Blocky will:
 - Accept as the answer only the records that answer the question: those of the queried name and type, or the CNAME chain that leads to them, with a response code that fits. For a DS query, the CNAME record of the queried name is the answer too if the response holds nothing else: a name that has a CNAME record has no other data, so it is no delegation (RFC 1034 §3.6.2). A response that goes on to the target of the CNAME must hold the DS records of the target or the proof that it has none
 - Leave an NS record set without signature in the authority section, which some forwarders add to their answers, out of the validation instead of failing the response for it, and remove it from a response that gets the AD flag
 - Return the answer to a query for RRSIG records without validating it, and without the AD flag: nothing signs these records
+- Pass on a reply with which the upstream reports a failure (SERVFAIL, REFUSED or any other RCODE than NOERROR, NXDOMAIN and YXDOMAIN) without validating it, with its RCODE and its extended DNS errors: it is no answer, and no validation failure
 - Return SERVFAIL for responses that fail validation (Bogus): those with invalid DNSSEC signatures and, for a name below a trust anchor, those whose validation cannot be completed, for example because a DNSKEY or DS lookup fails (RFC 4035 §5.5). Before that, the upstream is asked for the response once more (see [Validation Results](#validation-results))
 - Return the data without validating it, and without the AD flag, to a client that set the Checking Disabled (CD) bit, since that client validates itself (RFC 4035 §3.2.2)
 - Set the Authenticated Data (AD) flag only after successful validation
@@ -1721,20 +1756,21 @@ the client gets:
 
 - Both validations together stay within the limits of one (see [DoS Protection](#dos-protection)), and a response
   whose validation ran out of one of them is not asked for again.
-- A response is not asked for again either when a DNSKEY or DS lookup of its validation ended without a reply,
-  whatever else is wrong with the response: asking again would make that lookup again and wait for it again. The
-  upstream made its own tries for it (RFC 9520 §3.1), and the client gets its SERVFAIL after one wait for them.
+- A response is not asked for again either when a DNSKEY or DS lookup of its validation ended without a reply or
+  with a reply that reports a failure, such as SERVFAIL or REFUSED, whatever else is wrong with the response:
+  asking again would make that lookup again and wait for it again. The upstream made its own tries for it (RFC 9520
+  §3.1), and the client gets its SERVFAIL after one wait for them.
 - The cache holds the second response in the place of the first, if it is one that can be cached.
-- A query that fails validation twice, because its second response failed too or did not come, or once for want of
-  a reply to a lookup, is answered SERVFAIL for the next second, with the EDE code of that failure, without
-  further upstream queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2 and §3.4). Each time it
-  fails so again within a minute after that, with no response that validated in between, the time doubles, up to a
-  minute: a failure that passes costs a second, and one that stays is asked once a minute. The two times are not
-  configurable. Blocky keeps up to 1000 such queries, each for the upstream group of its client and in the form in
-  which it was sent: a query for the same name and type with other flags, another class or other EDNS data is
-  asked as usual, and so is one of a client that sets the CD bit. A validation that ran out of its limits (see
-  [DoS Protection](#dos-protection)) is not kept. Other names of a zone that fails validation cost two upstream
-  queries and two validations each.
+- A query that fails validation twice, because its second response failed too or did not come, or once because a
+  lookup got no reply (or one that reports a failure), is answered SERVFAIL for the next second, with the EDE code
+  of that failure, without further upstream queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2
+  and §3.4). Each time it fails so again within a minute after that, with no response that validated in between,
+  the time doubles, up to a minute: a failure that passes costs a second, and one that stays is asked once a
+  minute. The two times are not configurable. Blocky keeps up to 1000 such queries, each for the upstream group of
+  its client and in the form in which it was sent: a query for the same name and type with other flags, another
+  class or other EDNS data is asked as usual, and so is one of a client that sets the CD bit. A validation that ran
+  out of its limits (see [DoS Protection](#dos-protection)) is not kept. Other names of a zone that fails
+  validation cost two upstream queries and two validations each.
 - With [DNS64](#dns64), the AAAA response and the A response that AAAA records are synthesized from are validated
   one after the other, each as a response of its own, with a second ask and limits of its own (see
   [DoS Protection](#dos-protection)). When one of the two fails validation, the client gets its SERVFAIL, and
@@ -1745,21 +1781,22 @@ Validation needs an upstream resolver that passes on every DNSSEC record of an a
 of a proof out of both responses, the query is answered SERVFAIL although the zone is signed correctly, and nothing
 that Blocky could ask differently changes that.
 
-A DNSKEY or DS lookup fails when it gets no reply, or a reply that does not answer it: a truncated one, one with
-an error code such as SERVFAIL, one without the DNSKEY records of the zone, or, for DS records, one with neither
-the records nor NSEC/NSEC3 records that deny them. Blocky asks once more for a reply that came and did not answer,
-within `maxUpstreamQueries`. A lookup whose two tries both got such a reply is followed by the second ask for the
-response, as any validation failure is; a lookup whose first or second try got no reply is not. Blocky caches
-nothing of a zone for a lookup that failed: only the query that needed it gets SERVFAIL, and the next query, after
-the refusal described above, validates again. Records that came and do not verify are different: when the last
-validation for a query finds them so, their zone is Bogus for a minute. The EDE code of the SERVFAIL tells the
-reason, for the response that was validated last:
+A DNSKEY or DS lookup fails when it gets no reply, or a reply that does not answer it: a truncated one, one without the
+DNSKEY records of the zone, or, for DS records, one with neither the records nor NSEC/NSEC3 records that deny them. A
+reply that reports a failure, with SERVFAIL, REFUSED or any other code than NOERROR, NXDOMAIN and YXDOMAIN, counts as no
+reply: with it the upstream says that it failed, after its own tries. Blocky asks once more for a reply that came and
+did not answer, within `maxUpstreamQueries`. A lookup whose two tries both got such a reply is followed by the second
+ask for the response, as any validation failure is; a lookup whose first or second try got no reply is not. Blocky
+caches nothing of a zone for a lookup that failed: only the query that needed it gets SERVFAIL, and the next query,
+after the refusal described above, validates again. Records that came and do not verify are different: when the last
+validation for a query finds them so, their zone is Bogus for a minute. The EDE code of the SERVFAIL tells the reason,
+for the response that was validated last:
 
 | EDE code                           | Reason                                                                                         |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `22 (No Reachable Authority)`      | A DNSKEY or DS lookup got no reply from the upstream: an error or a timeout                    |
-| `23 (Network Error)`               | The reply to a DNSKEY or DS lookup came truncated, or the reply to a DS lookup had an error code such as SERVFAIL or REFUSED |
-| `9 (DNSKEY Missing)`               | The reply to a DNSKEY lookup had an error code such as SERVFAIL, or did not hold the DNSKEY records of the zone |
+| `22 (No Reachable Authority)`      | A DNSKEY or DS lookup got no reply from the upstream (an error or a timeout), or one that reports a failure, such as SERVFAIL or REFUSED |
+| `23 (Network Error)`               | The reply to a DNSKEY or DS lookup came truncated, or the reply to a DS lookup had the code YXDOMAIN |
+| `9 (DNSKEY Missing)`               | The reply to a DNSKEY lookup had the code YXDOMAIN, or did not hold the DNSKEY records of the zone |
 | `12 (NSEC Missing)`                | The reply to a DS lookup held neither the DS records nor NSEC/NSEC3 records that deny them     |
 | `10 (RRSIGs Missing)`              | A record set of a signed zone came without signature                                           |
 | `7 (Signature Expired)`            | Every signature of a record set verifies, and has expired                                      |

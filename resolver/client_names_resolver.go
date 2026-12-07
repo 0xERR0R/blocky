@@ -157,6 +157,12 @@ func (r *ClientNamesResolver) resolveClientNames(ctx context.Context, ip net.IP)
 	resp, err := r.externalResolver.Resolve(ctx, &model.Request{
 		Req: util.NewMsgWithQuestion(reverse, dns.Type(dns.TypePTR)),
 	})
+	if err == nil && isFailure(resp) {
+		// The upstream failed, as when it gives no reply. The client is then known by its IP for
+		// as long as that is cached, so the failure is logged.
+		err = failureError(resp.Res.Rcode)
+	}
+
 	if err != nil {
 		logger.Error("can't resolve client name: ", err)
 
