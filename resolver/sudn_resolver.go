@@ -39,17 +39,17 @@ var (
 		// left out: they should hold a PTR record for the loopback address.
 		//
 		// Section 4.2
-		"0.in-addr.arpa.":               sudnNXDomain,
-		"2.0.192.in-addr.arpa.":         sudnNXDomain,
-		"100.51.198.in-addr.arpa.":      sudnNXDomain,
-		"113.0.203.in-addr.arpa.":       sudnNXDomain,
-		"255.255.255.255.in-addr.arpa.": sudnNXDomain,
+		"0.in-addr.arpa.":               sudnLocallyServed,
+		"2.0.192.in-addr.arpa.":         sudnLocallyServed,
+		"100.51.198.in-addr.arpa.":      sudnLocallyServed,
+		"113.0.203.in-addr.arpa.":       sudnLocallyServed,
+		"255.255.255.255.in-addr.arpa.": sudnLocallyServed,
 		// Section 4.3
-		"0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.": sudnNXDomain,
+		"0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.": sudnLocallyServed,
 		// Section 4.4, also RFC 4193 section 4.4
-		"d.f.ip6.arpa.": sudnNXDomain,
+		"d.f.ip6.arpa.": sudnLocallyServed,
 		// Section 4.6
-		"8.b.d.0.1.0.0.2.ip6.arpa.": sudnNXDomain,
+		"8.b.d.0.1.0.0.2.ip6.arpa.": sudnLocallyServed,
 
 		// RFC 6598
 		// https://www.rfc-editor.org/rfc/rfc6598

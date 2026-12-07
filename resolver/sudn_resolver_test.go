@@ -227,6 +227,10 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			Entry("PTR for 169.254.0.1", PTR, "1.0.254.169.in-addr.arpa.", "254.169.in-addr.arpa."),
 			Entry("PTR for fe80::1", PTR,
 				"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f.ip6.arpa.", "8.e.f.ip6.arpa."),
+			Entry("PTR for fd12:3456:789a:1::1", PTR,
+				"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.d.f.ip6.arpa.", "d.f.ip6.arpa."),
+			Entry("PTR for 192.0.2.1", PTR, "1.2.0.192.in-addr.arpa.", "2.0.192.in-addr.arpa."),
+			Entry("PTR for 0.0.0.1", PTR, "1.0.0.0.in-addr.arpa.", "0.in-addr.arpa."),
 			Entry("DS below the apex of 10.in-addr.arpa.", DS, "0.10.in-addr.arpa.", "10.in-addr.arpa."),
 			Entry("A under home.arpa.", A, "something.home.arpa.", "home.arpa."),
 			Entry("PTR under service.arpa. in mixed case", PTR,
@@ -250,6 +254,7 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			Entry("NS for service.arpa.", dns.Type(dns.TypeNS), "service.arpa.", "service.arpa."),
 			Entry("PTR for 10.in-addr.arpa.", PTR, "10.in-addr.arpa.", "10.in-addr.arpa."),
 			Entry("PTR for 64.100.in-addr.arpa.", PTR, "64.100.in-addr.arpa.", "64.100.in-addr.arpa."),
+			Entry("PTR for 255.255.255.255", PTR, "255.255.255.255.in-addr.arpa.", "255.255.255.255.in-addr.arpa."),
 		)
 
 		DescribeTable("locally-served reverse zones: NODATA without SOA for DS at the apex (no forwarding)",
@@ -266,6 +271,7 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			Entry("10.in-addr.arpa.", "10.in-addr.arpa."),
 			Entry("168.192.in-addr.arpa. in mixed case", "168.192.In-Addr.Arpa."),
 			Entry("8.e.f.ip6.arpa.", "8.e.f.ip6.arpa."),
+			Entry("d.f.ip6.arpa.", "d.f.ip6.arpa."),
 		)
 
 		DescribeTable("locally-served zones: NODATA with the zone's SOA for a name with local records",
@@ -286,6 +292,8 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			Entry("AAAA under home.arpa.", AAAA, "nas.home.arpa.", "home.arpa."),
 			Entry("SOA for 192.168.1.1", dns.Type(dns.TypeSOA), "1.1.168.192.in-addr.arpa.", "168.192.in-addr.arpa."),
 			Entry("A for 10.0.0.1", A, "1.0.0.10.in-addr.arpa.", "10.in-addr.arpa."),
+			Entry("A for fd00::5", A,
+				"5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa.", "d.f.ip6.arpa."),
 		)
 
 		DescribeTable("locally-served zones: SOA at the apex",
