@@ -1006,13 +1006,10 @@ func (s *Server) resolveQuery(
 
 	defer cancel()
 
-	// Blocky doesn't implement DNS Cookies (RFC 7873), so a Server Cookie a client returns is one
-	// an upstream issued and blocky can neither validate nor reissue it. Forwarding it is worse
-	// than dropping it: it is likely to reach a different upstream than the one that issued it
-	// (`parallel_best` picks at random), which can't validate it either and may answer BADCOOKIE.
-	// The OPT record itself is kept, since it still carries the DO bit and the buffer size the
-	// client advertised.
-	util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_COOKIE](request.Req)
+	// An option that is between two hosts only (a DNS Cookie, a TCP keepalive timeout, padding,
+	// NSID) is not sent on to an upstream, which is another host. The OPT record and its other
+	// options are kept. Every query that a resolver makes for the client is made from this one.
+	util.RemoveEdns0HopOptions(request.Req)
 
 	switch {
 	case len(request.Req.Question) != 1:
