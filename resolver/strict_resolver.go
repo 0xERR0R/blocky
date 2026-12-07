@@ -112,8 +112,7 @@ func (r *StrictResolver) Resolve(ctx context.Context, request *model.Request) (*
 		return failure, nil
 	}
 
-	// Keep the upstreams' errors, as parallel_best does: an upstream's SERVFAIL comes as an
-	// UpstreamServerError, and the server answers the client with its message.
+	// Keep the upstreams' errors, as parallel_best does
 	return nil, fmt.Errorf("resolution was not successful, no resolver returned an answer in time: %w",
 		errors.Join(errs...))
 }

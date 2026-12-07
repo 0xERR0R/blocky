@@ -1028,14 +1028,15 @@ var _ = Describe("DNSSECResolver", func() {
 					Entry("FORMERR", dns.RcodeFormatError),
 				}
 
-				DescribeTable("it is passed on as the failure it is, built for the query, and no failure is kept",
+				DescribeTable("it is passed on without validating it, and no failure is kept",
 					func(rcode int) {
-						failure := failureReply(rcode)
-						replies = []*dns.Msg{failure, {Answer: signed(a)}}
+						replies = []*dns.Msg{failureReply(rcode), {Answer: signed(a)}}
 
 						resp := resolve()
 						Expect(resp.RType).Should(Equal(model.ResponseTypeRESOLVED))
-						Expect(resp.Res).Should(Equal(failureFor(request.Req, failure)))
+						Expect(resp.Res.Rcode).Should(Equal(rcode))
+						Expect(util.GetEdns0Option[*dns.EDNS0_EDE](resp.Res)).Should(
+							HaveField("InfoCode", dns.ExtendedErrorCodeNetworkError))
 						Expect(asked[dns.TypeA]).Should(Equal(1), "a failure reply is not asked for again")
 						Expect(asked[dns.TypeDNSKEY]).Should(Equal(0), "a failure reply is not validated")
 						Expect(sut.failureCache.TotalCount()).Should(Equal(0))
@@ -1045,17 +1046,6 @@ var _ = Describe("DNSSECResolver", func() {
 						Expect(resp.Res.Rcode).Should(Equal(dns.RcodeSuccess))
 						Expect(resp.Res.AuthenticatedData).Should(BeTrue())
 						Expect(asked[dns.TypeA]).Should(Equal(2))
-					},
-					failures,
-				)
-
-				DescribeTable("it is passed on like that for a client that set CD",
-					func(rcode int) {
-						failure := failureReply(rcode)
-						replies = []*dns.Msg{failure}
-						request.Req.CheckingDisabled = true
-
-						Expect(resolve().Res).Should(Equal(failureFor(request.Req, failure)))
 					},
 					failures,
 				)

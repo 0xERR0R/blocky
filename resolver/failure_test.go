@@ -13,6 +13,7 @@ import (
 	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 var _ = DescribeTable("isFailure: a response with any RCODE that is no answer is a failure reply",
@@ -121,6 +122,12 @@ var _ = Describe("An upstream that answers SERVFAIL", func() {
 		return newUpstreamResolverUnchecked(newUpstreamConfig(upstream, defaultUpstreamsConfig), systemResolverBootstrap)
 	}
 
+	overUDP := func() (*UpstreamResolver, func() int) {
+		upstream := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeServerFailure)
+
+		return resolverFor(upstream.Start()), upstream.GetCallCount
+	}
+
 	overHTTPS := func() (*UpstreamResolver, func() int) {
 		var asked atomic.Int32
 
@@ -167,6 +174,54 @@ var _ = Describe("An upstream that answers SERVFAIL", func() {
 		return config.NewUpstreamGroup("test", cfg, nil)
 	}
 
+	// The SERVFAIL is a response of the resolver chain, not an error: the counters, the
+	// statistics and the query log, which are above the upstream in the chain, take it as one
+	It("is accounted for as a response with RCODE SERVFAIL, not as an error", func(ctx context.Context) {
+		statistics := NewStatsResolver(ctx, config.Statistics{Enable: true})
+		counters := NewMetricsResolver(config.Metrics{Enable: true, EnableClientLabel: true})
+
+		queryLogConfig := config.QueryLog{
+			Type:             config.QueryLogTypeConsole,
+			CreationAttempts: 1,
+			CreationCooldown: config.Duration(time.Millisecond),
+		}
+		queryLogConfig.SetDefaults()
+
+		queryLog, err := NewQueryLoggingResolver(ctx, queryLogConfig)
+		Expect(err).Should(Succeed())
+
+		logged := &ShutdownRecordingWriter{}
+		queryLog.writer = logged
+
+		upstream, _ := overUDP()
+
+		resp, err := Chain(statistics, queryLog, counters, upstream).
+			Resolve(ctx, newRequestWithClient("example.com.", A, "192.0.2.53", "client"))
+		Expect(err).Should(Succeed())
+		Expect(resp).Should(SatisfyAll(HaveResponseType(ResponseTypeRESOLVED), HaveReturnCode(dns.RcodeServerFailure)))
+
+		Expect(testutil.ToFloat64(counters.totalErrors)).Should(BeZero())
+		Expect(testutil.ToFloat64(counters.totalResponse.WithLabelValues(resp.Reason, "SERVFAIL", "RESOLVED"))).
+			Should(BeNumerically("==", 1))
+		Expect(testutil.ToFloat64(counters.totalClientResponse.WithLabelValues("client", "RESOLVED"))).
+			Should(BeNumerically("==", 1))
+		Expect(testutil.ToFloat64(counters.totalClientResponse.WithLabelValues("client", responseTypeErr))).
+			Should(BeZero())
+
+		Eventually(func() int { return statistics.Stats().Summary.Queries }).Should(Equal(1))
+
+		counted := statistics.Stats()
+		Expect(counted.Summary.Errors).Should(BeZero())
+		Expect(counted.ByResponseType).Should(HaveKeyWithValue("RESOLVED", 1))
+		Expect(counted.ByResponseCode).Should(HaveKeyWithValue("SERVFAIL", 1))
+
+		// Shutdown writes what the query log has queued
+		Expect(queryLog.Shutdown(ctx)).Should(Succeed())
+		Expect(logged.entries).Should(HaveLen(1))
+		Expect(logged.entries[0]).Should(SatisfyAll(
+			HaveField("ResponseType", "RESOLVED"), HaveField("ResponseCode", "SERVFAIL")))
+	})
+
 	DescribeTable("counts as a failure of the upstream, which is chosen less often after it",
 		func(ctx context.Context, failing failingUpstream) {
 			resolver, _ := failing()
@@ -176,6 +231,18 @@ var _ = Describe("An upstream that answers SERVFAIL", func() {
 			Expect(status.resolve(ctx, newRequest("example.com.", A))).Should(HaveReturnCode(dns.RcodeServerFailure))
 			Expect(status.lastErrorTime.Load()).Should(BeTemporally(">=", before))
 		},
+		Entry("over UDP", overUDP),
+		Entry("over HTTPS", overHTTPS),
+		Entry("over QUIC", overQUIC),
+	)
+
+	DescribeTable("fails the test query that an upstream is checked with at startup",
+		func(ctx context.Context, failing failingUpstream) {
+			resolver, _ := failing()
+
+			Expect(resolver.testResolve(ctx)).Should(MatchError(ContainSubstring("the upstream answered SERVFAIL")))
+		},
+		Entry("over UDP", overUDP),
 		Entry("over HTTPS", overHTTPS),
 		Entry("over QUIC", overQUIC),
 	)

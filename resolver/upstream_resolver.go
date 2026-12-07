@@ -474,32 +474,10 @@ func (r *dnsUpstreamClient) callExternal(
 			return nil, 0, fmt.Errorf("TCP DNS exchange failed to %s: %w", upstreamURL, err)
 		}
 
-		return resp, rtt, servFailToError(resp)
+		return resp, rtt, nil
 	}
 
 	return r.exchangeUDPWithTCPFallback(ctx, msg, upstreamURL)
-}
-
-// servFailToError returns an UpstreamServerError if resp is a SERVFAIL, so no other resolver tries
-// to reuse the response; nil otherwise.
-func servFailToError(resp *dns.Msg) error {
-	if resp.Rcode == dns.RcodeServerFailure {
-		return &UpstreamServerError{resp}
-	}
-
-	return nil
-}
-
-// exchange performs a single DNS exchange and maps an upstream SERVFAIL to an UpstreamServerError.
-func (r *dnsUpstreamClient) exchange(
-	ctx context.Context, client *dns.Client, msg *dns.Msg, upstreamURL string,
-) (*dns.Msg, time.Duration, error) {
-	resp, rtt, err := client.ExchangeContext(ctx, msg, upstreamURL)
-	if err == nil {
-		err = servFailToError(resp)
-	}
-
-	return resp, rtt, err
 }
 
 // exchangeUDPWithTCPFallback queries the upstream over UDP first and only re-queries over TCP when
@@ -516,14 +494,14 @@ func (r *dnsUpstreamClient) exchange(
 func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 	ctx context.Context, msg *dns.Msg, upstreamURL string,
 ) (*dns.Msg, time.Duration, error) {
-	resp, rtt, err := r.exchange(ctx, r.udpClient, udpRequestWithBufferFloor(msg), upstreamURL)
+	resp, rtt, err := r.udpClient.ExchangeContext(ctx, udpRequestWithBufferFloor(msg), upstreamURL)
 
 	switch {
 	case err != nil:
-		// Hard UDP failure (timeout, network error, SERVFAIL): re-ask over TCP, which may still work
+		// Hard UDP failure (timeout, network error): re-ask over TCP, which may still work
 		// on networks where UDP/53 is blocked or dropped. On TCP failure, return the UDP result —
 		// it's the primary transport, so its error is the more representative one.
-		tcpResp, tcpRTT, tcpErr := r.exchange(ctx, r.tcpClient, msg, upstreamURL)
+		tcpResp, tcpRTT, tcpErr := r.tcpClient.ExchangeContext(ctx, msg, upstreamURL)
 		if tcpErr != nil {
 			return resp, rtt, err
 		}
@@ -531,11 +509,9 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 		resp, rtt = tcpResp, tcpRTT
 
 	case !isReplyTo(msg, resp):
-		// This comes before the TC bit is read: a UDP answer under another question can't be
-		// trusted at all, truncated or not. Unlike a truncated answer to the request it must not
-		// be returned: a TCP failure here fails the whole exchange. What TCP returns is compared
-		// with the request in Resolve, as the reply of every transport is.
-		tcpResp, tcpRTT, tcpErr := r.exchange(ctx, r.tcpClient, msg, upstreamURL)
+		// This comes before the TC bit and the RCODE are read: a UDP message under another question
+		// can't be trusted at all. It must not be returned: a TCP failure here fails the exchange.
+		tcpResp, tcpRTT, tcpErr := r.tcpClient.ExchangeContext(ctx, msg, upstreamURL)
 		if tcpErr != nil {
 			return nil, 0, fmt.Errorf(
 				"UDP response question section doesn't match the request and TCP fallback failed: %w", tcpErr)
@@ -547,7 +523,15 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 		// Re-ask over TCP, which has no size limit, with the original request. If TCP gives no reply,
 		// or a message that is not the reply to the request, the truncated UDP answer is kept: the
 		// downstream `Server` sets the TC bit if it is too big for the client's transport.
-		tcpResp, tcpRTT, tcpErr := r.exchange(ctx, r.tcpClient, msg, upstreamURL)
+		tcpResp, tcpRTT, tcpErr := r.tcpClient.ExchangeContext(ctx, msg, upstreamURL)
+		if tcpErr == nil && isReplyTo(msg, tcpResp) {
+			resp, rtt = tcpResp, tcpRTT
+		}
+
+	case resp.Rcode == dns.RcodeServerFailure:
+		// The upstream failed over UDP: re-ask over TCP, as a server may fail over one transport
+		// only. That is particular to SERVFAIL. If TCP gives no reply, the UDP SERVFAIL is returned.
+		tcpResp, tcpRTT, tcpErr := r.tcpClient.ExchangeContext(ctx, msg, upstreamURL)
 		if tcpErr == nil && isReplyTo(msg, tcpResp) {
 			resp, rtt = tcpResp, tcpRTT
 		}
@@ -675,7 +659,13 @@ func (r *UpstreamResolver) testResolve(ctx context.Context) error {
 	// example.com MUST always resolve. See SUDN resolver
 	request := newRequest(exampleDomain, dns.Type(dns.TypeA))
 
-	_, err := r.Resolve(ctx, request)
+	// Of the failure replies only SERVFAIL fails the test: a server for a local zone answers
+	// REFUSED for the test's name, which says nothing of the server (RFC 1035 §4.1.1).
+	response, err := r.Resolve(ctx, request)
+	if err == nil && response.Res.Rcode == dns.RcodeServerFailure {
+		err = failureError(response.Res.Rcode)
+	}
+
 	if err != nil {
 		return fmt.Errorf("test query to example.com failed: %w", err)
 	}
@@ -740,6 +730,12 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 		})
 	if err != nil {
 		return nil, fmt.Errorf("all %d attempts to resolve via upstream %s failed: %w", retryAttempts, r.cfg.String(), err)
+	}
+
+	// An upstream's failure reply is a response, on every transport: no error holds a reply. It
+	// is built for the query that was asked (see failureFor).
+	if util.IsFailureRcode(resp.Rcode) {
+		resp = failureFor(request.Req, resp)
 	}
 
 	return &model.Response{Res: resp, Reason: r.reason}, nil

@@ -195,7 +195,7 @@ func (r *DNSSECResolver) answer(
 	// Validate DNSSEC if the validator is available
 	if validates {
 		if reason := skipValidationReason(request, response); reason != "" {
-			passUnvalidated(request, response)
+			response.Res.AuthenticatedData = false
 			logger.Debugf("skipping DNSSEC validation for %s: %s", reason, request.Req.Question[0].Name)
 
 			return response, nil
@@ -487,17 +487,6 @@ func markAuthentic(msg *dns.Msg, lifetimes dnssec.Lifetimes) {
 	msg.Extra = slices.DeleteFunc(slices.Clone(msg.Extra), func(rr dns.RR) bool {
 		return rr.Header().Rrtype != dns.TypeOPT
 	})
-}
-
-// passUnvalidated prepares response to be passed on to the client of request without
-// validation. AD is cleared, since nothing was authenticated. A failure reply is passed on as
-// the failure it is, built for the query (see failureFor), also for a client that set CD.
-func passUnvalidated(request *model.Request, response *model.Response) {
-	response.Res.AuthenticatedData = false
-
-	if isFailure(response) {
-		response.Res = failureFor(request.Req, response.Res)
-	}
 }
 
 // skipValidationReason returns why a response is passed on without validation (with AD cleared,

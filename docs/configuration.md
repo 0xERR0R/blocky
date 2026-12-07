@@ -354,7 +354,10 @@ and the weighting of `parallel_best` and `random` makes the upstream less likely
 failure is a reply with SERVFAIL, REFUSED or any other RCODE than NOERROR, NXDOMAIN and YXDOMAIN. If none of the
 upstreams that were asked has an answer, the client gets such a reply, with its RCODE and its extended DNS errors:
 that of the upstream that comes first in the configuration of the group, of those that sent one, whichever of them
-answered first.
+answered first. An upstream that answers the test query at startup with SERVFAIL counts as not functional (see
+`upstreams.init.strategy`), whatever protocol it is asked over. With another failure it does not: the test asks for
+`example.com`, a name that the upstream may not be there for, and a reply such as REFUSED says that about the query
+and not about the server.
 
 !!! warning
 

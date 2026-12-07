@@ -330,6 +330,31 @@ var _ = Describe("ParallelBestResolver", Label("parallelBestResolver"), func() {
 					}
 				})
 			})
+
+			When("one resolver answers SERVFAIL", func() {
+				servFail := func() config.Upstream {
+					return NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeServerFailure).Start()
+				}
+
+				When("the other gives no reply", func() {
+					BeforeEach(func() {
+						upstreams = []config.Upstream{servFail(), {Host: "wrong"}}
+					})
+					It("Should return the SERVFAIL as the response", func() {
+						Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+							Should(SatisfyAll(HaveNoAnswer(), HaveReturnCode(dns.RcodeServerFailure)))
+					})
+				})
+				When("the other answers SERVFAIL too", func() {
+					BeforeEach(func() {
+						upstreams = []config.Upstream{servFail(), servFail()}
+					})
+					It("Should return a SERVFAIL as the response", func() {
+						Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+							Should(SatisfyAll(HaveNoAnswer(), HaveReturnCode(dns.RcodeServerFailure)))
+					})
+				})
+			})
 		})
 		When("only 1 upstream resolvers is defined", func() {
 			BeforeEach(func() {
@@ -569,6 +594,20 @@ var _ = Describe("ParallelBestResolver", Label("parallelBestResolver"), func() {
 						for range 20 {
 							Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
 								Should(SatisfyAll(HaveNoAnswer(), HaveReturnCode(dns.RcodeRefused)))
+						}
+					})
+				})
+
+				When("one answers SERVFAIL and the other gives no reply", func() {
+					BeforeEach(func() {
+						servFail := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeServerFailure)
+
+						upstreams = []config.Upstream{servFail.Start(), {Host: "wrong"}}
+					})
+					It("Should return the SERVFAIL as the response, whichever is asked first", func() {
+						for range 8 {
+							Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+								Should(SatisfyAll(HaveNoAnswer(), HaveReturnCode(dns.RcodeServerFailure)))
 						}
 					})
 				})
