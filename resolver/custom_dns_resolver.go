@@ -192,9 +192,28 @@ func (r *CustomDNSResolver) LookupReverse(ip net.IP) []string {
 	return names
 }
 
+// markLocalName marks request as one for a name with local records when it asks for
+// the reverse name of a mapped address, or for an ancestor in `arpa` of a mapped name,
+// a reverse name or a rewrite key: the name exists, so the next resolver must not deny it.
+func (r *CustomDNSResolver) markLocalName(request *model.Request, view *customDNSView) {
+	reverseAddresses, arpaAncestors := r.reverseAddresses, r.arpaAncestors
+	if view != nil {
+		reverseAddresses, arpaAncestors = view.reverseAddresses, view.arpaAncestors
+	}
+
+	question := request.Req.Question[0]
+
+	if _, ok := reverseAddresses[strings.ToLower(question.Name)]; ok {
+		request.HasLocalRecords = true
+	}
+
+	if _, ok := arpaAncestors[util.ExtractDomain(question)]; ok {
+		request.HasLocalRecords = true
+	}
+}
+
 // handleReverseDNS answers a PTR query for the reverse name of a mapped address. A query
-// for another type at such a name goes to the next resolver, marked as one for a name
-// that exists.
+// for another type at such a name goes to the next resolver (see markLocalName).
 func (r *CustomDNSResolver) handleReverseDNS(request *model.Request, view *customDNSView) *model.Response {
 	question := request.Req.Question[0]
 
@@ -211,8 +230,6 @@ func (r *CustomDNSResolver) handleReverseDNS(request *model.Request, view *custo
 	}
 
 	if question.Qtype != dns.TypePTR {
-		request.HasLocalRecords = true
-
 		return nil
 	}
 
@@ -411,15 +428,7 @@ func (r *CustomDNSResolver) Resolve(ctx context.Context, request *model.Request)
 
 	view := r.clientView(request)
 
-	arpaAncestors := r.arpaAncestors
-	if view != nil {
-		arpaAncestors = view.arpaAncestors
-	}
-
-	// the name exists, so the next resolver must not deny it
-	if _, ok := arpaAncestors[util.ExtractDomain(request.Req.Question[0])]; ok {
-		request.HasLocalRecords = true
-	}
+	r.markLocalName(request, view)
 
 	reverseResp := r.handleReverseDNS(request, view)
 	if reverseResp != nil {
@@ -579,7 +588,10 @@ func (r *CustomDNSResolver) processCNAME(
 	}
 
 	if !handled {
-		// the target is outside the mapping: resolve it via the rest of the chain
+		// the target is outside the mapping: resolve it via the rest of the chain,
+		// which must not deny it if it is a reverse name or an ancestor of a mapped name
+		r.markLocalName(targetRequest, view)
+
 		logger.WithField("next_resolver", Name(r.next)).Trace("go to next resolver")
 
 		if targetResp, err = r.next.Resolve(ctx, targetRequest); err != nil {
