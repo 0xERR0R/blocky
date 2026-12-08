@@ -370,6 +370,72 @@ var _ = Describe("EcsResolver", func() {
 		Entry("with ecs.forward and a mask for the other address family", config.ECS{Forward: true, IPv6Mask: 56}),
 	)
 
+	// RFC 7871 §6: "FAMILY, 2 octets, indicates the family of the address contained in the option"
+	DescribeTable("takes an IPv4-mapped address in an option of the IPv6 family for an IPv6 address",
+		func(ctx context.Context, ecs config.ECS, address string, prefix uint8, sentAddress string, sentPrefix uint8) {
+			var sent *dns.EDNS0_SUBNET
+
+			sut = NewECSResolver(ecs).(*ECSResolver)
+			sut.Next(m)
+
+			request := newRequest("example.com.", A)
+			request.ClientIP = net.ParseIP("198.51.100.7")
+
+			util.SetEdns0Option(request.Req, &dns.EDNS0_SUBNET{
+				Code: dns.EDNS0SUBNET, Family: ecsFamilyIPv6, SourceNetmask: prefix, Address: net.ParseIP(address),
+			})
+
+			m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+				sent = util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+
+				return respondWith(mockAnswer), nil
+			}
+
+			Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+			Expect(sent).Should(HaveValue(SatisfyAll(
+				HaveField("Family", ecsFamilyIPv6),
+				HaveField("Address", net.ParseIP(sentAddress)),
+				HaveField("SourceNetmask", sentPrefix),
+			)))
+		},
+		Entry("that is sent on: the IPv6 mask sets its subnet", config.ECS{Forward: true, IPv4Mask: 24, IPv6Mask: 56},
+			"::ffff:198.51.0.0", uint8(112), "::", uint8(56)),
+		Entry("that is sent on with full masks", config.ECS{Forward: true, IPv4Mask: 32, IPv6Mask: 128},
+			"::ffff:198.51.100.7", uint8(128), "::ffff:198.51.100.7", uint8(128)),
+		Entry("that ecs.useAsClient took for the client's", config.ECS{UseAsClient: true, IPv4Mask: 24, IPv6Mask: 56},
+			"::ffff:198.51.100.7", uint8(128), "::", uint8(56)),
+	)
+
+	It("sends the query on as a copy, so that a second ask of the request gets the same subnet", func(ctx context.Context) {
+		var sent []*dns.EDNS0_SUBNET
+
+		sut = NewECSResolver(config.ECS{UseAsClient: true, IPv4Mask: 24, IPv6Mask: 120}).(*ECSResolver)
+		sut.Next(m)
+
+		// what ecs.useAsClient made of the request: the client's address is that of its option
+		own := &dns.EDNS0_SUBNET{
+			Code: dns.EDNS0SUBNET, Family: ecsFamilyIPv6, SourceNetmask: ecsMaskIPv6, Address: net.ParseIP("::ffff:203.0.113.9"),
+		}
+		request := newRequest("example.com.", A)
+		request.ClientIP = own.Address
+		util.SetEdns0Option(request.Req, own)
+
+		m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+			sent = append(sent, util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req))
+
+			return respondWith(mockAnswer), nil
+		}
+
+		Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+		Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+
+		Expect(sent).Should(HaveExactElements(
+			HaveValue(SatisfyAll(HaveField("Family", ecsFamilyIPv6), HaveField("SourceNetmask", uint8(120)))),
+			HaveValue(SatisfyAll(HaveField("Family", ecsFamilyIPv6), HaveField("SourceNetmask", uint8(120)))),
+		))
+		Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)).Should(BeIdenticalTo(own))
+	})
+
 	Context("maskIP", func() {
 		It("should mask IPv4", func() {
 			ip := net.ParseIP("192.168.10.123")
@@ -378,6 +444,18 @@ var _ = Describe("EcsResolver", func() {
 			mip, err := maskIP(ip, mask)
 			Expect(err).Should(Succeed())
 			Expect(mip).Should(Equal(net.ParseIP("192.168.10.0").To4()))
+		})
+
+		It("should mask an IPv4-mapped address as an IPv6 address with an IPv6 mask", func() {
+			mip, err := maskIP(net.ParseIP("::ffff:192.168.10.123"), config.ECSv6Mask(120))
+			Expect(err).Should(Succeed())
+			Expect(mip).Should(HaveLen(net.IPv6len))
+			Expect(mip).Should(Equal(net.ParseIP("::ffff:192.168.10.0")))
+		})
+
+		It("should not mask an address that is none of the mask's address family", func() {
+			_, err := maskIP(net.ParseIP("2001:db8::1"), config.ECSv4Mask(24))
+			Expect(err).Should(HaveOccurred())
 		})
 	})
 })
