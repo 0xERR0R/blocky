@@ -457,7 +457,7 @@ var _ = Describe("RebindingProtectionResolver", func() {
 			dnssecRes, err := NewDNSSECResolver(ctx, config.DNSSEC{
 				Validate:     true,
 				TrustAnchors: []string{unrelatedDNSSECAnchor},
-			}, m)
+			}, config.ECS{}, m)
 			Expect(err).Should(Succeed())
 
 			chained := Chain(sut, dnssecRes, m)
