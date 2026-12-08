@@ -64,6 +64,12 @@ type CachingResolver struct {
 	// dnssec.validate — unsigned caches shouldn't grow with RRSIGs.
 	prefetchDO bool
 
+	// ecs says with which ECS option a query goes to the upstream (see upstreamOption), and with
+	// that for which queries its answer is kept. subnets is resultCache without what a decorator
+	// puts above it: the cache of this instance, with the index of each name (see subnetCache).
+	ecs     config.ECS
+	subnets *subnetCache
+
 	resultCache cache.ExpiringCache[[]byte]
 
 	compiledExclusions []*regexp.Regexp
@@ -73,14 +79,16 @@ type CachingResolver struct {
 func NewCachingResolver(ctx context.Context,
 	cfg config.Caching,
 	dnssecCfg config.DNSSEC,
+	ecsCfg config.ECS,
 	decorator CacheDecorator,
 ) (*CachingResolver, error) {
-	return newCachingResolver(ctx, cfg, dnssecCfg, decorator, true)
+	return newCachingResolver(ctx, cfg, dnssecCfg, ecsCfg, decorator, true)
 }
 
 func newCachingResolver(ctx context.Context,
 	cfg config.Caching,
 	dnssecCfg config.DNSSEC,
+	ecsCfg config.ECS,
 	decorator CacheDecorator,
 	emitMetricEvents bool,
 ) (*CachingResolver, error) {
@@ -89,9 +97,12 @@ func newCachingResolver(ctx context.Context,
 		typed:            withType("caching"),
 		emitMetricEvents: emitMetricEvents,
 		prefetchDO:       dnssecCfg.Validate,
+		ecs:              ecsCfg,
 	}
 
 	configureCaches(ctx, c, &cfg)
+	c.subnets = &subnetCache{ExpiringCache: c.resultCache}
+	c.resultCache = c.subnets
 	err := configureExclusions(c, &cfg)
 
 	if decorator != nil {
@@ -111,12 +122,6 @@ func configureCaches(ctx context.Context, c *CachingResolver, cfg *config.Cachin
 		CleanupInterval: defaultCachingCleanUpInterval,
 		MaxSize:         uint(cfg.MaxItemsCount),
 		Shards:          cache.ShardCount(),
-		OnCacheHitFn: func(key string) {
-			cacheHits.Inc()
-		},
-		OnCacheMissFn: func(key string) {
-			cacheMisses.Inc()
-		},
 		OnAfterPutFn: func(newSize int) {
 			c.publishMetricsIfEnabled(evt.CachingResultCacheChanged, newSize)
 		},
@@ -167,6 +172,16 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, cacheKey string)
 	qType, domainName := util.ExtractCacheKey(cacheKey)
 	ctx, logger := r.log(ctx)
 
+	// The key of an answer to a query with a client subnet names the subnet. The index of a name
+	// has no name of one: it is not reloaded, as every answer that is kept writes it anew.
+	var subnet *dns.EDNS0_SUBNET
+
+	if name, domain, found := strings.Cut(strings.TrimPrefix(domainName, forSubnets), forSubnets); found {
+		if subnet, domainName = subnetOf(name), domain; subnet == nil {
+			return nil, 0
+		}
+	}
+
 	logger.Debugf("prefetching '%s' (%s)", util.Obfuscate(domainName), qType)
 
 	req := newRequest(dns.Fqdn(domainName), qType)
@@ -177,6 +192,11 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, cacheKey string)
 	// (which would then fail re-validation as bogus on the next hit).
 	if r.prefetchDO {
 		req.Req.SetEdns0(ednsUDPSize, true)
+	}
+
+	// A reload asks as a client of the subnet that the answer was asked for with
+	if subnet != nil && !asClientOf(&r.ecs, req, subnet) {
+		return nil, 0
 	}
 
 	response, err := r.next.Resolve(ctx, req)
@@ -202,8 +222,10 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, cacheKey string)
 		return nil, 0
 	}
 
-	packed, err := packForCache(ctx, msg)
-	if err != nil {
+	// The cache below keeps what a reload returns itself, so the subnet of the answer is put into
+	// the index of its name here
+	packed, err := packForCache(ctx, msg, replyOption(subnet, msg))
+	if err != nil || !r.subnets.note(cacheKey, &packed, ttl) {
 		return nil, 0
 	}
 
@@ -235,7 +257,7 @@ func (r *CachingResolver) Resolve(ctx context.Context, request *model.Request) (
 
 	question := request.Req.Question[0]
 	domain := util.ExtractDomain(question)
-	cacheKey := util.GenerateCacheKey(dns.Type(question.Qtype), domain)
+	subnet := upstreamOption(&r.ecs, request)
 
 	// only debug lines are logged with the domain, which is not free to obfuscate
 	if isDebugEnabled(logger) {
@@ -250,7 +272,7 @@ func (r *CachingResolver) Resolve(ctx context.Context, request *model.Request) (
 	// A request that is asked again is not answered with the response that is held for it,
 	// which is the one that failed: that of the next resolver takes its place if it can be held
 	if !request.AskedAgain {
-		val, ttl = r.getFromCache(logger, domain, cacheKey)
+		val, ttl = r.getFromCache(logger, question, subnet)
 	}
 
 	if val != nil {
@@ -281,12 +303,38 @@ func (r *CachingResolver) Resolve(ctx context.Context, request *model.Request) (
 	owned.Res = response.Res.Copy()
 	response = &owned
 	cacheTTL := r.prepareCacheTTLs(response.Res)
-	r.putInCache(ctx, cacheKey, request, response, cacheTTL)
+	r.putInCache(ctx, subnet, request, response, cacheTTL)
 
 	return response, nil
 }
 
-func (r *CachingResolver) getFromCache(logger *logrus.Entry, domain, key string) (*dns.Msg, time.Duration) {
+// getFromCache returns the answer that is kept for a query for question that goes to the
+// upstream with the ECS option subnet (see keptFor), or without one: its own, or else a reply
+// without the option to a query with a subnet (RFC 7871 §7.3). It counts a hit or a miss.
+func (r *CachingResolver) getFromCache(logger *logrus.Entry, question dns.Question, subnet *dns.EDNS0_SUBNET,
+) (res *dns.Msg, ttl time.Duration) {
+	if subnet != nil {
+		res, ttl = r.keptFor(logger, question, subnet)
+	} else {
+		res, ttl = r.kept(logger, question, util.GenerateCacheKey(dns.Type(question.Qtype), util.ExtractDomain(question)))
+		if res == nil {
+			res, ttl = r.keptFor(logger, question, nil)
+		}
+	}
+
+	if res == nil {
+		cacheMisses.Inc()
+
+		return nil, 0
+	}
+
+	cacheHits.Inc()
+
+	return res, ttl
+}
+
+// kept returns the response that the cache holds under key, with the time that it has left
+func (r *CachingResolver) kept(logger *logrus.Entry, question dns.Question, key string) (*dns.Msg, time.Duration) {
 	val, ttl := r.resultCache.Get(key)
 	if val == nil || ttl <= 0 {
 		return nil, 0
@@ -296,7 +344,7 @@ func (r *CachingResolver) getFromCache(logger *logrus.Entry, domain, key string)
 
 	err := res.Unpack(*val)
 	if err != nil {
-		logger.WithField(logFieldDomain, util.Obfuscate(domain)).
+		logger.WithField(logFieldDomain, util.Obfuscate(util.ExtractDomain(question))).
 			Error("can't unpack cached entry. Cache malformed?", err)
 
 		return nil, 0
@@ -338,18 +386,7 @@ func (r *CachingResolver) isRequestCacheable(request *model.Request) bool {
 		return false
 	}
 	// don't cache response if name ends with any exclution
-	if questionsMatchAnyExcludedElement(request.Req.Question, r.compiledExclusions) {
-		return false
-	}
-	// don't cache responses with EDNS Client Subnet option with masks that include more than one client
-	if so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req); so != nil {
-		if (so.Family == ecsFamilyIPv4 && so.SourceNetmask != ecsMaskIPv4) ||
-			(so.Family == ecsFamilyIPv6 && so.SourceNetmask != ecsMaskIPv6) {
-			return false
-		}
-	}
-
-	return true
+	return !questionsMatchAnyExcludedElement(request.Req.Question, r.compiledExclusions)
 }
 
 func questionsMatchAnyExcludedElement(questions []dns.Question, exclutions []*regexp.Regexp) bool {
@@ -384,9 +421,15 @@ func isResponseCacheable(request, msg *dns.Msg) bool {
 // packForCache copies the message, strips EDNS0 OPT records (which must never be
 // cached) and returns the packed wire bytes. Both the normal put path and the
 // prefetch reload path use it so cached and prefetched entries are byte-identical.
-func packForCache(ctx context.Context, msg *dns.Msg) ([]byte, error) {
+func packForCache(ctx context.Context, msg *dns.Msg, answered *dns.EDNS0_SUBNET) ([]byte, error) {
 	msgCopy := msg.Copy()
 	util.RemoveEdns0Record(msgCopy)
+
+	// The answer to a query with a client subnet keeps the ECS option of its reply as its only
+	// option: it says what network the answer is for (see subnetCache).
+	if answered != nil {
+		util.SetEdns0Option(msgCopy, answered)
+	}
 
 	packed, err := msgCopy.Pack()
 	util.LogOnError(ctx, "error on packing", err)
@@ -404,8 +447,8 @@ func isCacheableResponseType(rType model.ResponseType) bool {
 	return rType == model.ResponseTypeRESOLVED || rType == model.ResponseTypeSYNTHESIZED
 }
 
-func (r *CachingResolver) putInCache(
-	ctx context.Context, cacheKey string, request *model.Request, response *model.Response, ttl time.Duration,
+func (r *CachingResolver) putInCache(ctx context.Context, subnet *dns.EDNS0_SUBNET,
+	request *model.Request, response *model.Response, ttl time.Duration,
 ) {
 	// The response to a request with CD may hold data that failed validation (RFC 4035 §3.2.2),
 	// whether or not the upstream copied the flag into it.
@@ -414,20 +457,21 @@ func (r *CachingResolver) putInCache(
 		return
 	}
 
-	packed, err := packForCache(ctx, response.Res)
-	if err != nil {
+	if response.Res.Rcode != dns.RcodeSuccess &&
+		(response.Res.Rcode != dns.RcodeNameError || !r.cfg.CacheTimeNegative.IsAboveZero()) {
 		return
 	}
 
-	switch response.Res.Rcode {
-	case dns.RcodeSuccess:
-		// put value into cache
+	question := request.Req.Question[0]
+	cacheKey := util.GenerateCacheKey(dns.Type(question.Qtype), util.ExtractDomain(question))
+
+	// The answer to a query with a client subnet has a key of its own
+	if subnet != nil {
+		cacheKey = subnetKey(question, subnetName(subnet))
+	}
+
+	if packed, err := packForCache(ctx, response.Res, replyOption(subnet, response.Res)); err == nil {
 		r.resultCache.Put(cacheKey, &packed, ttl)
-	case dns.RcodeNameError:
-		if r.cfg.CacheTimeNegative.IsAboveZero() {
-			// put negative cache if result code is NXDOMAIN
-			r.resultCache.Put(cacheKey, &packed, ttl)
-		}
 	}
 }
 

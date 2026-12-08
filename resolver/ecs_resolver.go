@@ -97,61 +97,64 @@ func NewECSResolver(cfg config.ECS) ChainedResolver {
 }
 
 // Resolve adds, forwards or removes the EDNS Client Subnet option on the request before it is
-// sent upstream. Adopting the ECS subnet as the internal client IP (ecs.useAsClient) is handled
-// separately by the ECSClientResolver, which runs above the client-name lookup and the cache.
+// sent upstream (see upstreamOption). Adopting the ECS subnet as the internal client IP
+// (ecs.useAsClient) is handled separately by the ECSClientResolver, which runs above the
+// client-name lookup and the cache.
 func (r *ECSResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
 
-	// An option with a prefix of 0 names no subnet and says that none is to be added (RFC 7871
-	// §7.1.2): it goes to the upstream as it is, with every setting.
-	if r.cfg.IsEnabled() && (so == nil || so.SourceNetmask > 0) {
+	if subnet := upstreamOption(r.cfg, request); subnet != so {
 		_, logger := r.log(ctx)
 
-		// Adopting the ECS subnet as the internal client IP (ecs.useAsClient) happens in the
-		// ECSClientResolver, which runs above the client-name lookup and the cache.
-
-		// With an ECS setting on, the client's own option goes to the upstream only with ecs.forward.
-		// Without it the option is removed, whether or not a mask sets another in its place.
-		if so != nil && !r.cfg.Forward {
+		if subnet == nil {
 			logger.Debug("remove edns0 subnet option")
 			util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](request.Req)
-		}
-
-		// Set the Edns0 subnet option if the client IP is IPv4 or IPv6 and the masks are set in the configuration
-		if r.cfg.IPv4Mask > 0 || r.cfg.IPv6Mask > 0 {
-			r.setSubnet(so, request, logger)
+		} else {
+			logger.Debugf("set edns0 subnet option address: %s", subnet.Address)
+			util.SetEdns0Option(request.Req, subnet)
 		}
 	}
 
 	return r.next.Resolve(ctx, request)
 }
 
-// setSubnet appends the subnet information to the request as EDNS0 option
-// if the client IP is IPv4 or IPv6 and the corresponding mask is set in the configuration
-func (r *ECSResolver) setSubnet(so *dns.EDNS0_SUBNET, request *model.Request, logger *logrus.Entry) {
-	var subIP net.IP
-	if so != nil && r.cfg.Forward && so.Address != nil {
+// upstreamOption returns the EDNS Client Subnet option with which the query of request goes to
+// the upstream, or nil if it goes without one. It is the one place that says so: ECSResolver
+// makes the query so, and what the cache keeps of its answer follows from it.
+func upstreamOption(cfg *config.ECS, request *model.Request) *dns.EDNS0_SUBNET {
+	so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+
+	// Without any ECS setting the option of the client goes on as it is. One with a prefix of 0
+	// does so with every setting: it names no subnet and says that none is to be added (RFC 7871
+	// §7.1.2).
+	if !cfg.IsEnabled() || (so != nil && so.SourceNetmask == 0) {
+		return so
+	}
+
+	// With an ECS setting on, the client's own option goes to the upstream only with ecs.forward.
+	// Without it the option is removed, whether or not a mask sets another in its place.
+	if !cfg.Forward {
+		so = nil
+	}
+
+	// A mask sets the subnet of the client IP, or of the address of an option that is sent on,
+	// if that is IPv4 or IPv6 and the mask for it is set in the configuration
+	subIP := request.ClientIP
+	if so != nil && so.Address != nil {
 		subIP = so.Address
-	} else {
-		subIP = request.ClientIP
 	}
 
-	var edsOption *dns.EDNS0_SUBNET
-
-	if ip := subIP.To4(); ip != nil && r.cfg.IPv4Mask > 0 {
-		if mip, err := maskIP(ip, r.cfg.IPv4Mask); err == nil {
-			edsOption = newEdnsSubnetOption(mip, ecsFamilyIPv4, r.cfg.IPv4Mask)
+	if ip := subIP.To4(); ip != nil && cfg.IPv4Mask > 0 {
+		if mip, err := maskIP(ip, cfg.IPv4Mask); err == nil {
+			return newEdnsSubnetOption(mip, ecsFamilyIPv4, cfg.IPv4Mask)
 		}
-	} else if ip := subIP.To16(); ip != nil && r.cfg.IPv6Mask > 0 {
-		if mip, err := maskIP(ip, r.cfg.IPv6Mask); err == nil {
-			edsOption = newEdnsSubnetOption(mip, ecsFamilyIPv6, r.cfg.IPv6Mask)
+	} else if ip := subIP.To16(); ip != nil && cfg.IPv6Mask > 0 {
+		if mip, err := maskIP(ip, cfg.IPv6Mask); err == nil {
+			return newEdnsSubnetOption(mip, ecsFamilyIPv6, cfg.IPv6Mask)
 		}
 	}
 
-	if edsOption != nil {
-		logger.Debugf("set edns0 subnet option address: %s", edsOption.Address)
-		util.SetEdns0Option(request.Req, edsOption)
-	}
+	return so
 }
 
 // network returns the client subnet that option names: the bits of its address that its source
@@ -184,6 +187,21 @@ func answersSubnetOf(query, reply *dns.Msg) bool {
 
 	return sent.SourceNetmask == 0 ||
 		(answered.SourceNetmask == sent.SourceNetmask && network(answered) == network(sent))
+}
+
+// asClientOf makes request one of a client of subnet: it comes from the address of the subnet,
+// which a mask takes, and has its option, which goes on where a client's does. It reports
+// whether the query of request then goes to the upstream with subnet (see upstreamOption).
+func asClientOf(cfg *config.ECS, request *model.Request, subnet *dns.EDNS0_SUBNET) bool {
+	option := *subnet
+	option.SourceScope = 0
+
+	request.ClientIP = subnet.Address
+	util.SetEdns0Option(request.Req, &option)
+
+	sent := upstreamOption(cfg, request)
+
+	return sent != nil && subnetName(sent) == subnetName(subnet)
 }
 
 // maskIP masks the IP with the given mask and return an error if the mask is invalid

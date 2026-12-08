@@ -1597,6 +1597,27 @@ to the upstream. It is removed, and a mask for the address family of the client 
 address in its place. An option with a prefix length of 0 names no subnet and asks that none be added: it is sent on
 as it is with every setting ([RFC 7871 §7.1.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.2)).
 
+The option of a client is sent on with `ecs.forward`, and when no `ecs` option is set at all. A query that goes to the
+upstream with an ECS option, the client's own or the one that a mask sets, gets an answer that the upstream may give
+for that subnet only. The [cache](#caching) keeps an answer for the network that it is for, which the scope of its
+reply says ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1)):
+
+- With a scope above 0 it is for the network of that many bits of the subnet. A scope that is longer than the prefix of
+  the subnet makes it an answer for the queries with that very subnet.
+- With a scope of 0 it is for every subnet of the address family, and without an ECS option in the reply for all
+  clients, also for those whose query goes without the option
+  ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)).
+- The answer to a query with a prefix length of 0 is one for such queries only, and so is the answer to a query
+  without the option, or with one that is not sent on, for the queries without it.
+
+A query gets the answer to a query with its own subnet, or else the one for the longest network that holds its
+subnet ([RFC 7871 §7.3.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.2)), and asks the upstream if there is
+none. For one name and type the answers of 100 subnets of each address family are kept
+([RFC 7871 §11.3](https://www.rfc-editor.org/rfc/rfc7871#section-11.3)): the answer for a further subnet is not kept
+until one of them has expired. Each is an entry of the cache (`caching.maxItemsCount`), and so is the list of them
+that a name has. Prefetching renews an answer with the subnet that it was asked for with, and counts the queries
+that each subnet's answer is given to on their own (`caching.prefetchThreshold`).
+
 A reply of an upstream whose ECS option names another subnet than its query had is not taken
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): that upstream has given no reply to the query.
 
