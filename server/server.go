@@ -962,15 +962,17 @@ type msgWriter interface {
 	WriteMsg(msg *dns.Msg) error
 }
 
-func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWriter) {
+// handleReq writes the reply to request to w. It reports whether the rate limiter dropped the
+// query: there is no reply then, which a transport that owes its client a response says itself.
+func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWriter) (dropped bool) {
 	// The resolver chain mutates request.Req in place, so capture what the client itself asked for
 	// up front: every reply is formed for that, not for the mutated request.
 	query := newClientQuery(request)
 
 	response, err := s.resolveQuery(ctx, request, query)
 	switch {
-	case errors.Is(err, resolver.ErrRateLimited):
-		return
+	case errors.Is(err, model.ErrRateLimited):
+		return true
 	case err != nil:
 		log.FromCtx(ctx).Error("error on processing request:", err)
 
@@ -980,6 +982,8 @@ func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWri
 		err := w.WriteMsg(response.Res)
 		util.LogOnError(ctx, "can't write message: ", err)
 	}
+
+	return false
 }
 
 // resolve returns the response to request, formed for the query as the client sent it.

@@ -519,6 +519,8 @@ Blocky can enforce a per-client query rate limit at the head of the resolver cha
 
 When a client exceeds its bucket, the query is **dropped silently** (no UDP response, no DNS error) so that amplification ratio against a spoofed-source attacker is zero. A WARN log line is emitted (throttled to ≤ 1 line per bucket per second) so fail2ban can match against it.
 
+An HTTP request cannot be left without a response. Over DoH and for `/api/query`, a dropped query gets the status `429 Too Many Requests` ([RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585#section-4)) and no DNS message; it is logged and counted like every dropped query.
+
 ### Configuration
 
 ```yaml
