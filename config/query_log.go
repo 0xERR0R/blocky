@@ -143,10 +143,9 @@ func censorUserInfoPassword(rawURL string) string {
 // censorQueryPasswords replaces the values of the password parameters in the query of rawURL.
 // PostgreSQL accepts the password as a parameter as well: `postgres://user@host/db?password=secret`.
 func censorQueryPasswords(rawURL string) string {
-	// Same order as url.Parse: the fragment is cut off first, then the query
-	rest, fragment, hasFragment := strings.Cut(rawURL, "#")
-
-	rest, query, hasQuery := strings.Cut(rest, "?")
+	// Like the PostgreSQL driver, take everything after the first '?' as the query: a '#' doesn't
+	// start a fragment there, so it can be part of the password.
+	rest, query, hasQuery := strings.Cut(rawURL, "?")
 	if !hasQuery {
 		return rawURL
 	}
@@ -158,17 +157,13 @@ func censorQueryPasswords(rawURL string) string {
 			continue
 		}
 
-		// A key that can't be unescaped is censored too, rather than risk leaking a secret
-		name, err := url.QueryUnescape(key)
+		// The driver ignores spaces around a key. A key that can't be unescaped is censored too,
+		// rather than risk leaking a secret.
+		name, err := url.QueryUnescape(strings.Trim(key, " "))
 		if err != nil || name == "password" || name == "sslpassword" {
 			params[i] = key + "=" + secretObfuscator
 		}
 	}
 
-	censored := rest + "?" + strings.Join(params, "&")
-	if hasFragment {
-		censored += "#" + fragment
-	}
-
-	return censored
+	return rest + "?" + strings.Join(params, "&")
 }
