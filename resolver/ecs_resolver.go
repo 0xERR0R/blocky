@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
@@ -183,6 +184,43 @@ func sentTo(query *dns.Msg, to net.IP) *dns.Msg {
 	util.SetEdns0Option(sent, withoutAddress(to))
 
 	return sent
+}
+
+// network returns the client subnet that option names: the bits of its address that its source
+// prefix holds. An option that names none gives the Prefix that is not valid.
+func network(option *dns.EDNS0_SUBNET) netip.Prefix {
+	address, _ := netip.AddrFromSlice(option.Address)
+	if option.Family == ecsFamilyIPv4 {
+		address = address.Unmap()
+	}
+
+	prefix, _ := address.Prefix(int(option.SourceNetmask))
+
+	return prefix
+}
+
+// answersSubnetOf reports whether reply may be the reply to query by its ECS option: it has
+// none, or query has none, or its family, source prefix and address bits "match the non-zero
+// fields in the corresponding query". Any other reply "MUST be dropped" (RFC 7871 §7.3).
+func answersSubnetOf(query, reply *dns.Msg) bool {
+	sent := util.GetEdns0Option[*dns.EDNS0_SUBNET](query)
+	answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](reply)
+
+	if sent == nil || answered == nil {
+		return true
+	}
+
+	if sent.Family != 0 && answered.Family != sent.Family {
+		return false
+	}
+
+	if sent.SourceNetmask == 0 {
+		return true
+	}
+
+	// to a prefix without address bits the upstream answers with the address that it used
+	return answered.SourceNetmask == sent.SourceNetmask &&
+		(network(sent).Addr().IsUnspecified() || network(answered) == network(sent))
 }
 
 // maskIP masks the IP with the given mask and return an error if the mask is invalid

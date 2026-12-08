@@ -633,6 +633,78 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 			Expect(response).Should(BeDNSRecord("example.com.", A, "1.2.3.4"))
 		})
 
+		// RFC 7871 §7.3: a reply whose ECS option does not match the family, the source prefix
+		// and the address bits of the query's option MUST be dropped. A reply without the option
+		// is one for all clients, and a query without it has nothing that could differ.
+		Describe("by its client subnet", func() {
+			subnet := func(family uint16, address string, prefix, scope uint8) *dns.EDNS0_SUBNET {
+				return &dns.EDNS0_SUBNET{
+					Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: prefix, SourceScope: scope,
+					Address: net.ParseIP(address),
+				}
+			}
+
+			// ask sends a query with the option sent to an upstream whose reply has answered
+			ask := func(sent, answered *dns.EDNS0_SUBNET) (*Response, error) {
+				sutConfig.Upstream = newTestDOHUpstreamReplying(replyWith(func(reply *dns.Msg) {
+					if answered != nil {
+						util.SetEdns0Option(reply, answered)
+					}
+				}))
+				sut := newUpstreamResolverUnchecked(sutConfig, nil)
+				sut.upstreamClient.(*httpUpstreamClient).client.Transport.(*http.Transport).
+					TLSClientConfig.InsecureSkipVerify = true
+
+				request := newRequest("example.com.", A)
+				if sent != nil {
+					util.SetEdns0Option(request.Req, sent)
+				}
+
+				return sut.Resolve(ctx, request)
+			}
+
+			DescribeTable("a reply with the option of another subnet is no reply",
+				func(sent, answered *dns.EDNS0_SUBNET) {
+					_, err := ask(sent, answered)
+					Expect(err).Should(notTheReply)
+				},
+				Entry("another address",
+					subnet(1, "192.0.2.0", 24, 0), subnet(1, "198.51.100.0", 24, 24)),
+				Entry("another address, for every network",
+					subnet(1, "192.0.2.0", 24, 0), subnet(1, "198.51.100.0", 24, 0)),
+				Entry("another source prefix",
+					subnet(1, "192.0.2.0", 24, 0), subnet(1, "192.0.2.0", 16, 16)),
+				Entry("another address family",
+					subnet(1, "192.0.2.0", 24, 0), subnet(2, "2001:db8::", 24, 24)),
+				Entry("another address family, for a query with a prefix of no bits",
+					subnet(1, "0.0.0.0", 0, 0), subnet(2, "2001:db8::", 56, 0)),
+				Entry("another source prefix, for a query with a prefix and no address bits",
+					subnet(1, "0.0.0.0", 24, 0), subnet(1, "192.0.2.0", 16, 16)),
+				Entry("another address family, for a query with a prefix and no address bits",
+					subnet(1, "0.0.0.0", 24, 0), subnet(2, "2001:db8::", 24, 24)),
+			)
+
+			DescribeTable("the reply to the query is taken",
+				func(sent, answered *dns.EDNS0_SUBNET) {
+					Expect(ask(sent, answered)).Should(BeDNSRecord("example.com.", A, "1.2.3.4"))
+				},
+				Entry("with the option of the query and a scope",
+					subnet(1, "192.0.2.0", 24, 0), subnet(1, "192.0.2.0", 24, 16)),
+				Entry("with the subnet of the query in another spelling of its address",
+					subnet(1, "192.0.2.0", 24, 0), subnet(1, "192.0.2.77", 24, 24)),
+				Entry("without the option", subnet(1, "192.0.2.0", 24, 0), nil),
+				Entry("with an option, to a query without one", nil, subnet(1, "192.0.2.0", 24, 24)),
+				Entry("with the subnet that the upstream answered for, to a query with a prefix of no bits",
+					subnet(1, "0.0.0.0", 0, 0), subnet(1, "192.0.2.0", 24, 0)),
+				// "the FAMILY and ADDRESS fields MUST contain the appropriate non-zero information that
+				// the Authoritative Nameserver used to generate the answer"
+				Entry("with the address that the upstream answered for, to a query with a prefix and no address bits",
+					subnet(1, "0.0.0.0", 24, 0), subnet(1, "192.0.2.0", 24, 24)),
+				Entry("with the address that the upstream answered for, to such a query of the IPv6 family",
+					subnet(2, "::", 56, 0), subnet(2, "2001:db8::", 56, 56)),
+			)
+		})
+
 		DescribeTable("over DoQ, a message that does not fit the query is no reply",
 			func(change func(reply *dns.Msg)) {
 				mockUpstream := NewMockDoQUpstreamServer().WithReply(replyWith(change))
