@@ -147,7 +147,7 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 		// Blocky doesn't implement DNS Cookies (RFC 7873), so a Server Cookie in the response is
 		// one an upstream issued for blocky itself, and blocky can't validate it when the client
 		// returns it. Passing it on also makes the presence of a cookie depend on which upstream
-		// answered and on whether the answer came from the cache (stored without an OPT record),
+		// answered and on whether the answer came from the cache (stored without one),
 		// and a client that tracks cookie support per server address — c-ares does — discards the
 		// cookieless answers of such a flip-flopping server as spoofed.
 		util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_COOKIE](res)

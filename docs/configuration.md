@@ -1603,6 +1603,38 @@ with every setting, with the address family of the upstream's address
 ([RFC 7871 §7.1.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.2)). An option that is sent on has a scope of 0,
 whatever scope the client gave it ([RFC 7871 §6](https://www.rfc-editor.org/rfc/rfc7871#section-6)).
 
+The address family of an option is the one that its FAMILY field names
+([RFC 7871 §6](https://www.rfc-editor.org/rfc/rfc7871#section-6)). An IPv4-mapped address in an option of the IPv6
+family is an IPv6 address: `ecs.ipv6Mask` sets its subnet, also when `ecs.useAsClient` took it for the client's.
+
+The option of a client is sent on with `ecs.forward`, and when no `ecs` option is set at all. A query that goes to the
+upstream with an ECS option, the client's own or the one that a mask sets, gets an answer that the upstream may give
+for that subnet only. The [cache](#caching) keeps an answer for the network that it is for, which the scope of its
+reply says ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1)):
+
+- With a scope above 0 it is for the network of that many bits of the subnet. A scope that is longer than the prefix of
+  the subnet makes it an answer for the queries with that very subnet.
+- With a scope of 0 it is for every subnet of the address family, and without an ECS option in the reply for all
+  clients, also for those whose query goes without the option
+  ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)).
+- A reply that has no record in its answer section (NXDOMAIN, or no data of the type) is tied to no network, whatever
+  scope it has: it is for all clients too ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1),
+  [§7.4](https://www.rfc-editor.org/rfc/rfc7871#section-7.4)).
+- The answer to a query with a prefix length of 0 is one for such queries only, and so is the answer to a query
+  without the option, or with one that is not sent on, for the queries without it.
+- A subnet that has a prefix and no address bits names no network: the upstream answers such a query for one that it
+  chose ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)). With a scope above 0 its answer is one
+  for such queries only, and such a query gets no answer that a subnet with address bits got with a scope above 0.
+
+A query gets the answer to a query with its own subnet, or else the one for the longest network that holds its
+subnet ([RFC 7871 §7.3.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.2)), and asks the upstream if there is
+none. For one name and type the answers of 100 subnets of each address family are kept
+([RFC 7871 §11.3](https://www.rfc-editor.org/rfc/rfc7871#section-11.3)): the answer for a further subnet is not kept
+until one of them has expired. Each is an entry of the cache (`caching.maxItemsCount`), and so is the list of them
+that a name has: when a full cache drops that list before the answers, the name can keep more for a time, and the
+cache never more than its limit. Prefetching renews an answer with the subnet that it was asked for with, and
+counts the queries that each subnet's answer is given to on their own (`caching.prefetchThreshold`).
+
 A reply of an upstream whose ECS option names another subnet than its query had is not taken
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): that upstream has given no reply to the query.
 
