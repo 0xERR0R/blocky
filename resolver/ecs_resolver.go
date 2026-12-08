@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
@@ -151,6 +152,38 @@ func (r *ECSResolver) setSubnet(so *dns.EDNS0_SUBNET, request *model.Request, lo
 		logger.Debugf("set edns0 subnet option address: %s", edsOption.Address)
 		util.SetEdns0Option(request.Req, edsOption)
 	}
+}
+
+// network returns the client subnet that option names: the bits of its address that its source
+// prefix holds. An option that names none gives the Prefix that is not valid.
+func network(option *dns.EDNS0_SUBNET) netip.Prefix {
+	address, _ := netip.AddrFromSlice(option.Address)
+	if option.Family == ecsFamilyIPv4 {
+		address = address.Unmap()
+	}
+
+	prefix, _ := address.Prefix(int(option.SourceNetmask))
+
+	return prefix
+}
+
+// answersSubnetOf reports whether reply may be the reply to query by its ECS option: it has
+// none, or query has none, or the option has the family, the source prefix and the address
+// bits of the one of query that are not zero. Any other reply MUST be dropped (RFC 7871 §7.3).
+func answersSubnetOf(query, reply *dns.Msg) bool {
+	sent := util.GetEdns0Option[*dns.EDNS0_SUBNET](query)
+	answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](reply)
+
+	if sent == nil || answered == nil {
+		return true
+	}
+
+	if sent.Family != 0 && answered.Family != sent.Family {
+		return false
+	}
+
+	return sent.SourceNetmask == 0 ||
+		(answered.SourceNetmask == sent.SourceNetmask && network(answered) == network(sent))
 }
 
 // maskIP masks the IP with the given mask and return an error if the mask is invalid

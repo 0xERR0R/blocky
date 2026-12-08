@@ -1597,6 +1597,9 @@ to the upstream. It is removed, and a mask for the address family of the client 
 address in its place. An option with a prefix length of 0 names no subnet and asks that none be added: it is sent on
 as it is with every setting ([RFC 7871 §7.1.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.2)).
 
+A reply of an upstream whose ECS option names another subnet than its query had is not taken
+([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): that upstream has given no reply to the query.
+
 !!! example
 
     ```yaml
