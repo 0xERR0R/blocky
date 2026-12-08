@@ -560,10 +560,10 @@ func udpRequestWithBufferFloor(msg *dns.Msg) *dns.Msg {
 }
 
 // isReplyTo reports whether reply is the reply of an upstream to query: a response with the
-// ID and the opcode of the query (RFC 1035 §4.1.1) and with its question (RFC 5452 §9.1).
-// Resolve asks it of what every transport returns.
+// ID and the opcode of the query (RFC 1035 §4.1.1), with its question (RFC 5452 §9.1) and with
+// no other client subnet than it (RFC 7871 §7.3). Resolve asks it of what every transport returns.
 func isReplyTo(query, reply *dns.Msg) bool {
-	if !reply.Response || reply.Id != query.Id || reply.Opcode != query.Opcode {
+	if !reply.Response || reply.Id != query.Id || reply.Opcode != query.Opcode || !answersSubnetOf(query, reply) {
 		return false
 	}
 
