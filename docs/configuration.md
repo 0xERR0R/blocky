@@ -1603,6 +1603,9 @@ with every setting, with the address family of the upstream's address
 ([RFC 7871 §7.1.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.2)). An option that is sent on has a scope of 0,
 whatever scope the client gave it ([RFC 7871 §6](https://www.rfc-editor.org/rfc/rfc7871#section-6)).
 
+A reply of an upstream whose ECS option names another subnet than its query had is not taken
+([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): that upstream has given no reply to the query.
+
 !!! example
 
     ```yaml
