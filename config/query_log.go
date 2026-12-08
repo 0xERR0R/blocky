@@ -109,8 +109,11 @@ func (c *QueryLog) censoredTarget() string {
 
 	censored := targetStr
 
-	if _, ok := parsed.User.Password(); ok {
-		censored = censorUserInfoPassword(censored)
+	if password, ok := parsed.User.Password(); ok {
+		var rawPassword string
+
+		censored, rawPassword = censorUserInfoPassword(censored)
+		censored = censorQueryCopies(censored, password, rawPassword)
 	}
 
 	censored = censorQueryPasswords(censored)
@@ -119,8 +122,9 @@ func (c *QueryLog) censoredTarget() string {
 	return censored[len(targetStr)-len(target):]
 }
 
-// censorUserInfoPassword replaces the password in the user info of rawURL, which must have one.
-func censorUserInfoPassword(rawURL string) string {
+// censorUserInfoPassword replaces the password in the user info of rawURL, which must have one,
+// and returns the password as it was written.
+func censorUserInfoPassword(rawURL string) (censored, rawPassword string) {
 	// Cut the password out where url.Parse found it, instead of searching the target for
 	// the value it returns: that value is percent-decoded, so a password written with an
 	// escape (`p%40ss`) isn't found, and one that is also the host or the database name
@@ -137,7 +141,25 @@ func censorUserInfoPassword(rawURL string) string {
 	passStart := authStart + strings.Index(authority, ":") + 1
 	passEnd := authStart + strings.LastIndex(authority, "@")
 
-	return rawURL[:passStart] + secretObfuscator + rawURL[passEnd:]
+	return rawURL[:passStart] + secretObfuscator + rawURL[passEnd:], rawURL[passStart:passEnd]
+}
+
+// censorQueryCopies replaces copies of the user info password in the query of rawURL, for example
+// in `application_name`, as written and percent-decoded. The rest of the target is left alone, so
+// a password that is also the host or the database name doesn't hide them.
+func censorQueryCopies(rawURL, password, rawPassword string) string {
+	rest, query, hasQuery := strings.Cut(rawURL, "?")
+	if !hasQuery {
+		return rawURL
+	}
+
+	for _, p := range []string{rawPassword, password} {
+		if p != "" {
+			query = strings.ReplaceAll(query, p, secretObfuscator)
+		}
+	}
+
+	return rest + "?" + query
 }
 
 // censorQueryPasswords replaces the values of the password parameters in the query of rawURL.
