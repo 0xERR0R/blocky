@@ -330,7 +330,7 @@ var _ = Describe("CustomDNSResolver clientMapping", func() {
 			cacheCfg := config.Caching{}
 			Expect(defaults.Set(&cacheCfg)).Should(Succeed())
 
-			caching, err := NewCachingResolver(ctx, cacheCfg, config.DNSSEC{}, nil)
+			caching, err := NewCachingResolver(ctx, cacheCfg, config.DNSSEC{}, config.ECS{}, nil)
 			Expect(err).Should(Succeed())
 
 			upstream = &mockResolver{
