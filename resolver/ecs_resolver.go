@@ -262,6 +262,37 @@ func answersSubnetOf(query, reply *dns.Msg) bool {
 		(ClientSubnet(sent).Addr().IsUnspecified() || ClientSubnet(answered) == ClientSubnet(sent))
 }
 
+// refusedSubnet returns the ECS option of query if reply refuses a query "that includes a
+// non-zero ADDRESS" (RFC 7871 §7.1.3), and nil for every other reply
+func refusedSubnet(query, reply *dns.Msg) *dns.EDNS0_SUBNET {
+	sent := util.GetEdns0Option[*dns.EDNS0_SUBNET](query)
+	if reply == nil || reply.Rcode != dns.RcodeRefused || sent == nil || sent.SourceNetmask == 0 {
+		return nil
+	}
+
+	return sent
+}
+
+// forSubnetAlone gives reply, the answer to the query asked again with no address, a scope above
+// the prefix (a full prefix: its own): "valid only to answer client queries that specify exactly
+// the same SOURCE PREFIX-LENGTH" (RFC 7871 §7.3.1). With 0 a cache below gives it to every subnet.
+func forSubnetAlone(reply *dns.Msg, subnet *dns.EDNS0_SUBNET) {
+	if util.IsFailureRcode(reply.Rcode) {
+		return
+	}
+
+	scope := ecsMaskIPv6
+	if subnet.Family == ecsFamilyIPv4 {
+		scope = ecsMaskIPv4
+	}
+
+	if subnet.SourceNetmask < scope {
+		scope = subnet.SourceNetmask + 1
+	}
+
+	util.SetEdns0Option(reply, withScope(subnet, scope))
+}
+
 // asClientOf makes request one of a client of subnet: it comes from the address of the subnet,
 // which a mask takes, and has its option, which goes on where a client's does. It reports
 // whether the query of request then goes to the upstream with subnet (see upstreamOption).

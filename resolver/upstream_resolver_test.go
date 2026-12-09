@@ -705,6 +705,109 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 			)
 		})
 
+		// RFC 7871 §7.1.3: "If the Forwarding Resolver receives a REFUSED response when it sends a
+		// query that includes a non-zero ADDRESS, it MUST retry with no ADDRESS."
+		Describe("an upstream that refuses a query", func() {
+			var (
+				got  []string
+				lock sync.Mutex
+			)
+
+			// ask sends a query with the option sent to an upstream that refuses the queries for
+			// which refuses says so, and notes the ECS option of each query that the upstream got
+			ask := func(sent *dns.EDNS0_SUBNET, refuses func(*dns.EDNS0_SUBNET) bool) (*Response, error) {
+				got = nil
+
+				sutConfig.Upstream = newTestDOHUpstreamReplying(func(request *dns.Msg) *dns.Msg {
+					option := util.GetEdns0Option[*dns.EDNS0_SUBNET](request)
+
+					lock.Lock()
+					defer lock.Unlock()
+
+					if got = append(got, "none"); option != nil {
+						got[len(got)-1] = fmt.Sprintf("%s/%d", option.Address, option.SourceNetmask)
+					}
+
+					if refuses(option) {
+						// with the option of the query, as 8.8.8.8 refuses
+						refusal := new(dns.Msg).SetRcode(request, dns.RcodeRefused)
+						if option != nil {
+							util.SetEdns0Option(refusal, option)
+						}
+
+						return refusal
+					}
+
+					return replyWith(func(*dns.Msg) {})(request)
+				})
+				sut := newUpstreamResolverUnchecked(sutConfig, nil)
+				sut.upstreamClient.(*httpUpstreamClient).client.Transport.(*http.Transport).
+					TLSClientConfig.InsecureSkipVerify = true
+
+				request := newRequest("example.com.", A)
+				if sent != nil {
+					util.SetEdns0Option(request.Req, sent)
+				}
+
+				return sut.Resolve(ctx, request)
+			}
+
+			withAddress := func(option *dns.EDNS0_SUBNET) bool { return option != nil && option.SourceNetmask > 0 }
+			always := func(*dns.EDNS0_SUBNET) bool { return true }
+
+			// RFC 7871 §7.1.2: with a prefix of 0 "FAMILY SHOULD be set to the transport over which the
+			// query is sent", and the upstream "MUST NOT add the client's address information to its
+			// queries". The upstream here is reached over IPv4.
+			DescribeTable("for its client subnet is asked again with no address, and answers for that subnet alone",
+				func(family uint16, address string, prefix, scope uint8) {
+					sent := &dns.EDNS0_SUBNET{
+						Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: prefix, Address: net.ParseIP(address),
+					}
+
+					response, err := ask(sent, withAddress)
+					Expect(err).Should(Succeed())
+					Expect(response).Should(BeDNSRecord("example.com.", A, "1.2.3.4"))
+					Expect(got).Should(Equal([]string{fmt.Sprintf("%s/%d", address, prefix), "0.0.0.0/0"}))
+
+					// RFC 7871 §7.3.1: with a scope longer than the prefix, "valid only to answer client
+					// queries that specify exactly the same SOURCE PREFIX-LENGTH"
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(HaveValue(SatisfyAll(
+						HaveField("Family", family),
+						HaveField("Address", net.ParseIP(address)),
+						HaveField("SourceNetmask", prefix),
+						HaveField("SourceScope", scope),
+					)))
+				},
+				Entry("the address of one client", uint16(1), "192.0.2.1", uint8(32), uint8(32)),
+				Entry("a shorter prefix", uint16(1), "192.0.2.0", uint8(24), uint8(25)),
+				Entry("an IPv6 address", uint16(2), "2001:db8::1", uint8(128), uint8(128)),
+				Entry("an IPv6 prefix", uint16(2), "2001:db8::", uint8(56), uint8(57)),
+			)
+
+			It("gives its failure, for the client's query, when it refuses the query with no address too", func() {
+				sent := &dns.EDNS0_SUBNET{
+					Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP("192.0.2.0"),
+				}
+
+				response, err := ask(sent, always)
+				Expect(err).Should(Succeed())
+				Expect(response).Should(HaveReturnCode(dns.RcodeRefused))
+				Expect(response.Res).ShouldNot(HaveEdnsOption(dns.EDNS0SUBNET))
+				Expect(got).Should(Equal([]string{"192.0.2.0/24", "0.0.0.0/0"}))
+			})
+
+			DescribeTable("is not asked again for a query that names no address",
+				func(sent *dns.EDNS0_SUBNET, asked string) {
+					Expect(ask(sent, always)).Should(HaveReturnCode(dns.RcodeRefused))
+					Expect(got).Should(Equal([]string{asked}))
+				},
+				Entry("without the option", nil, "none"),
+				Entry("with a prefix of no bits", &dns.EDNS0_SUBNET{
+					Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 0, Address: net.ParseIP("0.0.0.0"),
+				}, "0.0.0.0/0"),
+			)
+		})
+
 		DescribeTable("over DoQ, a message that does not fit the query is no reply",
 			func(change func(reply *dns.Msg)) {
 				mockUpstream := NewMockDoQUpstreamServer().WithReply(replyWith(change))
