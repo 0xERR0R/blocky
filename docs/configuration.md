@@ -1596,18 +1596,16 @@ EDNS Client Subnet (ECS) configuration parameters:
 | ecs.ipv4Mask    | int  | no        | 0             | Add ECS option for IPv4 requests if mask is greater than zero (max value 32)                  |
 | ecs.ipv6Mask    | int  | no        | 0             | Add ECS option for IPv6 requests if mask is greater than zero (max value 128)                 |
 
-If `ecs.useAsClient` or a mask is set and `ecs.forward` is not, the ECS option of a client's own query is not sent on
-to the upstream. It is removed, and a mask for the address family of the client sets the subnet of the client's
-address in its place. An option with a prefix length of 0 names no subnet and asks that none be added: it is sent on
-with every setting, with the address family of the upstream's address
+The ECS option of a client's own query is sent on to the upstream only if `ecs.forward` is set. Without it the option
+is removed, also when no `ecs` option is set at all, and a mask for the address family of the client sets the subnet
+of the client's address in its place. An option with a prefix length of 0 names no subnet and asks that none be added:
+it is sent on with every setting, with the address family of the upstream's address
 ([RFC 7871 §7.1.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.2)). An option that is sent on has a scope of 0,
 whatever scope the client gave it ([RFC 7871 §6](https://www.rfc-editor.org/rfc/rfc7871#section-6)).
 
 The address family of an option is the one that its FAMILY field names
 ([RFC 7871 §6](https://www.rfc-editor.org/rfc/rfc7871#section-6)). An IPv4-mapped address in an option of the IPv6
 family is an IPv6 address: `ecs.ipv6Mask` sets its subnet, also when `ecs.useAsClient` took it for the client's.
-
-The option of a client is sent on with `ecs.forward`, and when no `ecs` option is set at all.
 
 The subnet that goes to the upstream has no longer prefix than the ECS option that the query came with
 ([RFC 7871 §7.1.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.1)): a mask shortens the prefix of an option

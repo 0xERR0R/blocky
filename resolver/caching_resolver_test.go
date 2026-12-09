@@ -1408,9 +1408,6 @@ var _ = Describe("CachingResolver", func() {
 			Entry("the subnet of the client's own option, with ecs.forward", config.ECS{Forward: true},
 				func() *Request { return withSubnet("192.0.2.0", 24) },
 				func() *Request { return withSubnet("198.51.100.0", 24) }, "192.0.2.0", "198.51.100.0"),
-			Entry("the subnet of the client's own option, without any ECS setting", config.ECS{},
-				func() *Request { return withSubnet("192.0.2.0", 24) },
-				func() *Request { return withSubnet("198.51.100.0", 24) }, "192.0.2.0", "198.51.100.0"),
 			Entry("the subnet that a mask sets from the client's address", config.ECS{IPv4Mask: 24},
 				func() *Request { return from("192.0.2.1") },
 				func() *Request { return from("198.51.100.1") }, "192.0.2.0", "198.51.100.0"),
@@ -1873,6 +1870,7 @@ var _ = Describe("CachingResolver", func() {
 				Expect(sut.Resolve(ctx, withSubnet("192.0.2.1", 32))).Should(cached("203.0.113.1"))
 				Expect(sut.Resolve(ctx, withSubnet("192.0.2.0", 24))).Should(cached("203.0.113.1"))
 			},
+			Entry("without any ECS setting", config.ECS{}),
 			Entry("with ecs.useAsClient", config.ECS{UseAsClient: true}),
 			Entry("with a mask for the other address family", config.ECS{IPv6Mask: 56}),
 		)

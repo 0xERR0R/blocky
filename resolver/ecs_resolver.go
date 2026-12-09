@@ -129,15 +129,15 @@ func (r *ECSResolver) Resolve(ctx context.Context, request *model.Request) (*mod
 func upstreamOption(cfg *config.ECS, request *model.Request) *dns.EDNS0_SUBNET {
 	so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
 
-	// Without any ECS setting the option of the client goes on. One with a prefix of 0 does so
-	// with every setting: it names no subnet and says that none is to be added (RFC 7871 §7.1.2),
-	// and has the address family of the transport where it is sent (see sentTo).
-	if !cfg.IsEnabled() || (so != nil && so.SourceNetmask == 0) {
+	// An option with a prefix of 0 goes on with every setting: it names no subnet and says that
+	// none is to be added (RFC 7871 §7.1.2). It has the address family of the transport where it
+	// is sent (see sentTo).
+	if so != nil && so.SourceNetmask == 0 {
 		return inQuery(so)
 	}
 
-	// With an ECS setting on, the client's own option goes to the upstream only with ecs.forward.
-	// Without it the option is removed, whether or not a mask sets another in its place.
+	// The client's own option goes to the upstream only with ecs.forward. Without it the option
+	// is removed in every configuration, whether or not a mask sets another in its place.
 	own := so
 	if !cfg.Forward {
 		so = nil
