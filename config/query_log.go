@@ -116,7 +116,7 @@ func (c *QueryLog) censoredTarget() string {
 	if password, ok := parsed.User.Password(); ok {
 		var rawPassword string
 
-		censored, rawPassword = censorUserInfoPassword(censored)
+		censored, rawPassword = censorUserInfoPassword(censored, password)
 		copies = []string{rawPassword, password}
 	}
 
@@ -127,8 +127,9 @@ func (c *QueryLog) censoredTarget() string {
 }
 
 // censorUserInfoPassword replaces the password in the user info of rawURL, which must have one,
-// and returns the password as it was written.
-func censorUserInfoPassword(rawURL string) (censored, rawPassword string) {
+// and its copies in the user name, as written and percent-decoded (password). It returns the
+// password as it was written.
+func censorUserInfoPassword(rawURL, password string) (censored, rawPassword string) {
 	// Cut the password out where url.Parse found it, instead of searching the target for
 	// the value it returns: that value is percent-decoded, so a password written with an
 	// escape (`p%40ss`) isn't found, and one that is also the host or the database name
@@ -146,7 +147,7 @@ func censorUserInfoPassword(rawURL string) (censored, rawPassword string) {
 	passEnd := authStart + strings.LastIndex(authority, "@")
 
 	rawPassword = rawURL[passStart:passEnd]
-	user := censorCopies(rawURL[authStart:passStart-1], rawPassword)
+	user := censorCopies(rawURL[authStart:passStart-1], rawPassword, password)
 
 	return rawURL[:authStart] + user + ":" + secretObfuscator + rawURL[passEnd:], rawPassword
 }
