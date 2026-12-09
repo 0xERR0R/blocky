@@ -1607,10 +1607,16 @@ The address family of an option is the one that its FAMILY field names
 ([RFC 7871 §6](https://www.rfc-editor.org/rfc/rfc7871#section-6)). An IPv4-mapped address in an option of the IPv6
 family is an IPv6 address: `ecs.ipv6Mask` sets its subnet, also when `ecs.useAsClient` took it for the client's.
 
-The option of a client is sent on with `ecs.forward`, and when no `ecs` option is set at all. A query that goes to the
-upstream with an ECS option, the client's own or the one that a mask sets, gets an answer that the upstream may give
-for that subnet only. The [cache](#caching) keeps an answer for the network that it is for, which the scope of its
-reply says ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1)):
+The option of a client is sent on with `ecs.forward`, and when no `ecs` option is set at all.
+
+The subnet that goes to the upstream has no longer prefix than the ECS option that the query came with
+([RFC 7871 §7.1.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.1)): a mask shortens the prefix of an option
+that is sent on and never lengthens it, and the subnet that a mask adds from the client's address has at most the
+prefix of the client's own option, if that is one of the same address family.
+
+A query that goes to the upstream with an ECS option, the client's own or the one that a mask sets, gets an answer
+that the upstream may give for that subnet only. The [cache](#caching) keeps an answer for the network that it is
+for, which the scope of its reply says ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1)):
 
 - With a scope above 0 it is for the network of that many bits of the subnet. A scope that is longer than the prefix of
   the subnet makes it an answer for the queries with that very subnet.
