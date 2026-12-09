@@ -151,14 +151,17 @@ func upstreamOption(cfg *config.ECS, request *model.Request) *dns.EDNS0_SUBNET {
 		from = so
 	}
 
-	if from.Family == ecsFamilyIPv4 && cfg.IPv4Mask > 0 {
-		if mip, err := maskIP(from.Address, cfg.IPv4Mask); err == nil {
-			return newEdnsSubnetOption(mip, ecsFamilyIPv4, cfg.IPv4Mask)
-		}
-	} else if from.Family == ecsFamilyIPv6 && cfg.IPv6Mask > 0 {
-		if mip, err := maskIP(from.Address, cfg.IPv6Mask); err == nil {
-			return newEdnsSubnetOption(mip, ecsFamilyIPv6, cfg.IPv6Mask)
-		}
+	var masked *dns.EDNS0_SUBNET
+
+	switch from.Family {
+	case ecsFamilyIPv4:
+		masked = maskedOption(from.Address, ecsFamilyIPv4, cfg.IPv4Mask, own)
+	case ecsFamilyIPv6:
+		masked = maskedOption(from.Address, ecsFamilyIPv6, cfg.IPv6Mask, own)
+	}
+
+	if masked != nil {
+		return masked
 	}
 
 	return inQuery(so)
@@ -222,6 +225,22 @@ func sentTo(query *dns.Msg, to net.IP) *dns.Msg {
 	util.SetEdns0Option(sent, withoutAddress(to))
 
 	return sent
+}
+
+// maskedOption returns the option for the subnet of ip that mask sets, or nil if mask is not
+// set. Its prefix is "the shorter of the incoming query's SOURCE PREFIX-LENGTH or the server's
+// maximum" (RFC 7871 §7.1.1): at most that of own, the option of the query, if that is of family.
+func maskedOption[maskType ECSMask](ip net.IP, family uint16, mask maskType, own *dns.EDNS0_SUBNET,
+) *dns.EDNS0_SUBNET {
+	if own != nil && own.Family == family && own.SourceNetmask < uint8(mask) {
+		mask = maskType(own.SourceNetmask)
+	}
+
+	if mip, err := maskIP(ip, mask); mask > 0 && err == nil {
+		return newEdnsSubnetOption(mip, family, mask)
+	}
+
+	return nil
 }
 
 // ClientSubnet returns the client subnet that option names: the bits of its address that its
