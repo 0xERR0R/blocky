@@ -58,11 +58,83 @@ var _ = Describe("EcsResolver", func() {
 	})
 
 	When("ECS is disabled", func() {
+		BeforeEach(func() {
+			sutConfig = config.ECS{}
+		})
+
 		Describe("IsEnabled", func() {
 			It("is false", func() {
 				Expect(sut.IsEnabled()).Should(BeFalse())
 			})
 		})
+
+		It("removes the option that the client sent, as ecs.forward is off, and keeps the OPT record",
+			func(ctx context.Context) {
+				request := newRequest("example.com.", A)
+				request.ClientIP = origIP
+
+				request.Req.SetEdns0(1232, true)
+				addEcsOption(request.Req, ecsIP, 32)
+
+				m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+					Expect(req.Req).ShouldNot(HaveEdnsOption(dns.EDNS0SUBNET))
+
+					opt := req.Req.IsEdns0()
+					Expect(opt).ShouldNot(BeNil())
+					Expect(opt.Do()).Should(BeTrue())
+					Expect(opt.UDPSize()).Should(BeNumerically("==", 1232))
+
+					return respondWith(mockAnswer), nil
+				}
+
+				Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+			})
+
+		It("still sends an option with a prefix of no bits on as it is", func(ctx context.Context) {
+			request := newRequest("example.com.", A)
+			request.ClientIP = origIP
+
+			addEcsOption(request.Req, net.ParseIP("0.0.0.0").To4(), 0)
+
+			m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)).Should(HaveValue(SatisfyAll(
+					HaveField("Address", net.ParseIP("0.0.0.0").To4()),
+					HaveField("SourceNetmask", uint8(0)),
+				)))
+
+				return respondWith(mockAnswer), nil
+			}
+
+			Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+		})
+	})
+
+	When("ecs.forward is the only ECS setting", func() {
+		BeforeEach(func() {
+			sutConfig = config.ECS{Forward: true}
+		})
+
+		DescribeTable("sends the option of the client on as it is",
+			func(ctx context.Context, address string, prefix uint8) {
+				request := newRequest("example.com.", A)
+				request.ClientIP = origIP
+
+				addEcsOption(request.Req, net.ParseIP(address).To4(), prefix)
+
+				sent := *util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+
+				m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)).Should(HaveValue(Equal(sent)))
+
+					return respondWith(mockAnswer), nil
+				}
+
+				Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+			},
+			Entry("with the prefix of a single client", "4.3.2.1", uint8(32)),
+			Entry("with a shorter prefix", "4.3.2.0", uint8(24)),
+			Entry("with a prefix of no bits", "0.0.0.0", uint8(0)),
+		)
 	})
 
 	When("ECS is enabled", func() {
@@ -473,7 +545,6 @@ var _ = Describe("EcsResolver", func() {
 				HaveField("SourceScope", uint8(0)),
 			)))
 		},
-		Entry("without an ECS setting", config.ECS{}),
 		Entry("with ecs.forward", config.ECS{Forward: true}),
 		Entry("with ecs.forward and a mask for the other address family", config.ECS{Forward: true, IPv6Mask: 56}),
 	)
