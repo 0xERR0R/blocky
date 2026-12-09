@@ -109,14 +109,18 @@ func (c *QueryLog) censoredTarget() string {
 
 	censored := targetStr
 
+	// Copies of the user info password are censored in the user name and in the values of the
+	// query too, as written and percent-decoded.
+	var copies []string
+
 	if password, ok := parsed.User.Password(); ok {
 		var rawPassword string
 
 		censored, rawPassword = censorUserInfoPassword(censored)
-		censored = censorQueryCopies(censored, password, rawPassword)
+		copies = []string{rawPassword, password}
 	}
 
-	censored = censorQueryPasswords(censored)
+	censored = censorQuery(censored, copies)
 
 	// Leave out the scheme that was added for parsing
 	return censored[len(targetStr)-len(target):]
@@ -141,30 +145,28 @@ func censorUserInfoPassword(rawURL string) (censored, rawPassword string) {
 	passStart := authStart + strings.Index(authority, ":") + 1
 	passEnd := authStart + strings.LastIndex(authority, "@")
 
-	return rawURL[:passStart] + secretObfuscator + rawURL[passEnd:], rawURL[passStart:passEnd]
+	rawPassword = rawURL[passStart:passEnd]
+	user := censorCopies(rawURL[authStart:passStart-1], rawPassword)
+
+	return rawURL[:authStart] + user + ":" + secretObfuscator + rawURL[passEnd:], rawPassword
 }
 
-// censorQueryCopies replaces copies of the user info password in the query of rawURL, for example
-// in `application_name`, as written and percent-decoded. The rest of the target is left alone, so
-// a password that is also the host or the database name doesn't hide them.
-func censorQueryCopies(rawURL, password, rawPassword string) string {
-	rest, query, hasQuery := strings.Cut(rawURL, "?")
-	if !hasQuery {
-		return rawURL
-	}
-
-	for _, p := range []string{rawPassword, password} {
-		if p != "" {
-			query = strings.ReplaceAll(query, p, secretObfuscator)
+// censorCopies replaces every copy of the given secrets in s.
+func censorCopies(s string, secrets ...string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, secretObfuscator)
 		}
 	}
 
-	return rest + "?" + query
+	return s
 }
 
-// censorQueryPasswords replaces the values of the password parameters in the query of rawURL.
+// censorQuery replaces the values of the password parameters in the query of rawURL, and the copies
+// of the user info password in the other values, for example in `application_name`. The keys are
+// left alone, so a password that is part of a key's name doesn't hide which parameter it is.
 // PostgreSQL accepts the password as a parameter as well: `postgres://user@host/db?password=secret`.
-func censorQueryPasswords(rawURL string) string {
+func censorQuery(rawURL string, copies []string) string {
 	// Like the PostgreSQL driver, take everything after the first '?' as the query: a '#' doesn't
 	// start a fragment there, so it can be part of the password.
 	rest, query, hasQuery := strings.Cut(rawURL, "?")
@@ -174,8 +176,10 @@ func censorQueryPasswords(rawURL string) string {
 
 	params := strings.Split(query, "&")
 	for i, param := range params {
-		key, _, hasValue := strings.Cut(param, "=")
+		key, value, hasValue := strings.Cut(param, "=")
 		if !hasValue {
+			params[i] = censorCopies(param, copies...)
+
 			continue
 		}
 
@@ -184,6 +188,8 @@ func censorQueryPasswords(rawURL string) string {
 		name, err := url.QueryUnescape(strings.Trim(key, " "))
 		if err != nil || name == "password" || name == "sslpassword" {
 			params[i] = key + "=" + secretObfuscator
+		} else {
+			params[i] = key + "=" + censorCopies(value, copies...)
 		}
 	}
 

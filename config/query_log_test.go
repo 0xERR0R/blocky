@@ -167,6 +167,15 @@ var _ = Describe("QueryLogConfig", func() {
 				"postgres://blocky:p%40ss@db/p@ss?application_name=p%40ss&options=p@ss",
 				"postgres://blocky:"+secretObfuscator+"@db/p@ss?application_name="+secretObfuscator+
 					"&options="+secretObfuscator),
+			Entry("password that is part of the name of a password parameter",
+				QueryLogTypePostgresql,
+				"postgres://blocky:pass@db/blocky?password=other&sslpassword=tls",
+				"postgres://blocky:"+secretObfuscator+"@db/blocky?password="+secretObfuscator+
+					"&sslpassword="+secretObfuscator),
+			Entry("copy of the password in the user name",
+				QueryLogTypePostgresql,
+				"postgres://secret-user:secret@db/blocky",
+				"postgres://"+secretObfuscator+"-user:"+secretObfuscator+"@db/blocky"),
 			Entry("query without a password parameter",
 				QueryLogTypeMysql,
 				"blocky@unix(/run/mysqld/mysqld.sock)/blocky?parseTime=true&passwordless",
