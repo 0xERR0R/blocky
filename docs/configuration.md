@@ -1635,6 +1635,12 @@ that a name has: when a full cache drops that list before the answers, the name 
 cache never more than its limit. Prefetching renews an answer with the subnet that it was asked for with, and
 counts the queries that each subnet's answer is given to on their own (`caching.prefetchThreshold`).
 
+An upstream can refuse a query for its client subnet (REFUSED), for example for a prefix that is longer than it takes.
+Blocky then asks that upstream again with an ECS option that has no address, a prefix length of 0
+([RFC 7871 §7.1.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.3)), so that the upstream adds no subnet of
+Blocky's own address either. The answer is one for the queries with that very subnet: for another subnet the upstream
+is asked with it.
+
 A reply of an upstream whose ECS option names another subnet than its query had is not taken
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): that upstream has given no reply to the query.
 
