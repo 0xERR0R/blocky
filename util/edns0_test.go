@@ -302,6 +302,20 @@ var _ = Describe("EDNS0 utils", func() {
 		})
 	})
 
+	Describe("HasMultipleOptRecords", func() {
+		It("should be true only for more than one OPT record", func() {
+			msg := new(dns.Msg)
+			Expect(HasMultipleOptRecords(msg)).Should(BeFalse())
+
+			msg.SetEdns0(1232, false)
+			msg.Extra = append(msg.Extra, &dns.TXT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeTXT}})
+			Expect(HasMultipleOptRecords(msg)).Should(BeFalse())
+
+			msg.Extra = append(msg.Extra, dns.Copy(msg.IsEdns0()))
+			Expect(HasMultipleOptRecords(msg)).Should(BeTrue())
+		})
+	})
+
 	Describe("HasUnsupportedEdns0Version", func() {
 		It("should be true only for an OPT record of another version than 0", func() {
 			msg := new(dns.Msg)

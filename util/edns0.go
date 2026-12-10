@@ -140,6 +140,20 @@ func SetEdns0Option(msg *dns.Msg, opt dns.EDNS0) bool {
 	return true
 }
 
+// HasMultipleOptRecords reports whether msg has more than one OPT record, which no message may
+// have (RFC 6891 §6.1.1).
+func HasMultipleOptRecords(msg *dns.Msg) bool {
+	count := 0
+
+	for _, rr := range msg.Extra {
+		if rr.Header().Rrtype == dns.TypeOPT {
+			count++
+		}
+	}
+
+	return count > 1
+}
+
 // HasUnsupportedEdns0Version reports whether msg has an OPT record of another EDNS version than
 // 0, which is the one that blocky implements (RFC 6891 §6.1.3).
 func HasUnsupportedEdns0Version(msg *dns.Msg) bool {
