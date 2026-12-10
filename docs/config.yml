@@ -517,7 +517,8 @@ specialUseDomains:
 ecs:
   # optional: if the request ecs option with a max sice mask the address will be used as client ip
   useAsClient: true
-  # optional: if the request contains a ecs option it will be forwarded to the upstream resolver
+  # optional: if the request contains a ecs option it will be forwarded to the upstream resolver,
+  # with at most 24 bits of an IPv4 address and 56 of an IPv6 address unless ipv4Mask or ipv6Mask is set
   forward: true
 
 # optional: DNSSEC validation configuration

@@ -1415,6 +1415,10 @@ var _ = Describe("CachingResolver", func() {
 				config.ECS{Forward: true, IPv4Mask: 24},
 				func() *Request { return withSubnet("192.0.2.1", 32) },
 				func() *Request { return withSubnet("198.51.100.1", 32) }, "192.0.2.0", "198.51.100.0"),
+			Entry("the 24 bits that are sent on of the client's own option of 32, with ecs.forward and no mask",
+				config.ECS{Forward: true},
+				func() *Request { return withSubnet("192.0.2.1", 32) },
+				func() *Request { return withSubnet("198.51.100.1", 32) }, "192.0.2.0", "198.51.100.0"),
 		)
 
 		// RFC 7871 §7.3: to a query "that specified only SOURCE PREFIX-LENGTH" the upstream answers
@@ -1745,7 +1749,8 @@ var _ = Describe("CachingResolver", func() {
 		})
 
 		It("gives an answer from the cache with the ECS option of this query and the scope of its reply", func() {
-			chain(config.ECS{Forward: true}, 24, dns.RcodeSuccess)
+			// the mask has an option of 32 bits sent on whole
+			chain(config.ECS{Forward: true, IPv4Mask: 32}, 24, dns.RcodeSuccess)
 
 			Expect(sut.Resolve(ctx, withSubnet("192.0.2.1", 32))).Should(answered("192.0.2.1"))
 

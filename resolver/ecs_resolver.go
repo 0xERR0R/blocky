@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -19,6 +20,12 @@ const (
 
 	ecsMaskIPv4 = uint8(net.IPv4len * 8)
 	ecsMaskIPv6 = uint8(net.IPv6len * 8)
+
+	// ecsSentOnIPv4 and ecsSentOnIPv6 are the most bits of a client's option that are sent on
+	// when no mask is set for its address family: resolvers "are strongly encouraged to conceal
+	// part of the user's IP address" (RFC 7871 §11.1, which names 24 and 56 bits)
+	ecsSentOnIPv4 = config.ECSv4Mask(24)
+	ecsSentOnIPv6 = config.ECSv6Mask(56)
 )
 
 // https://www.iana.org/assignments/address-family-numbers/address-family-numbers.xhtml
@@ -146,18 +153,20 @@ func upstreamOption(cfg *config.ECS, request *model.Request) *dns.EDNS0_SUBNET {
 	// A mask sets the subnet of the client's address, or of the address of an option that is sent
 	// on, if the mask for its address family is set in the configuration. The family of an option
 	// is its FAMILY field, whatever form its address has (RFC 7871 §6).
-	from := clientOption(cfg, own, request.ClientIP)
+	from, mask4, mask6 := clientOption(cfg, own, request.ClientIP), cfg.IPv4Mask, cfg.IPv6Mask
 	if so != nil && so.Address != nil {
+		// without a mask for its family an option that is sent on still has a longest prefix
 		from = so
+		mask4, mask6 = cmp.Or(mask4, ecsSentOnIPv4), cmp.Or(mask6, ecsSentOnIPv6)
 	}
 
 	var masked *dns.EDNS0_SUBNET
 
 	switch from.Family {
 	case ecsFamilyIPv4:
-		masked = maskedOption(from.Address, ecsFamilyIPv4, cfg.IPv4Mask, own)
+		masked = maskedOption(from.Address, ecsFamilyIPv4, mask4, own)
 	case ecsFamilyIPv6:
-		masked = maskedOption(from.Address, ecsFamilyIPv6, cfg.IPv6Mask, own)
+		masked = maskedOption(from.Address, ecsFamilyIPv6, mask6, own)
 	}
 
 	if masked != nil {
