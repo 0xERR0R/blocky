@@ -111,8 +111,8 @@ func (r *DNS64Resolver) Resolve(ctx context.Context, request *model.Request) (*m
 	// Pass query to next resolver
 	response, err := r.next.Resolve(ctx, request)
 	// RFC 6147 §5.1.2: return a name error and treat any other RCODE as an
-	// empty answer. SERVFAIL is returned as well, on purpose: it may be a
-	// validation failure (§5.5), blocky's or the upstream's.
+	// empty answer, also one above 15. SERVFAIL is returned as well, on purpose:
+	// it may be a validation failure (§5.5), blocky's or the upstream's.
 	if err != nil || response.Res.Rcode == dns.RcodeNameError || response.Res.Rcode == dns.RcodeServerFailure {
 		return response, err
 	}
@@ -222,8 +222,9 @@ func (r *DNS64Resolver) synthesizeFromA(
 		return aaaaResponse, nil // Return original AAAA response
 	}
 
-	// Handle RCODE
-	if aResponse.Res.Rcode == dns.RcodeServerFailure || aResponse.Res.Rcode == dns.RcodeNameError {
+	// Handle RCODE. One above 15 is a failure of the server, as SERVFAIL is (RFC 6147 §5.1.6).
+	if aResponse.Res.Rcode == dns.RcodeServerFailure || aResponse.Res.Rcode == dns.RcodeNameError ||
+		aResponse.Res.Rcode > maxHeaderRcode {
 		// Preserve the denial, including any alias chain to the nonexistent name.
 		// Only the ID and question belong to the original AAAA transaction.
 		failure := *aResponse

@@ -579,6 +579,7 @@ func createRedisCacheDecorator(
 	return &redisBridgeResult{decorator: decorator, bridge: bridge}, nil
 }
 
+//nolint:funlen // one resolver after the other, and their chain
 func createQueryResolver(
 	ctx context.Context,
 	cfg *config.Config,
@@ -656,6 +657,9 @@ func createQueryResolver(
 		// chain below it
 		resolver.NewRebindingProtectionResolver(cfg.RebindingProtection),
 		blocking,
+		// right above DNS64, which decides by the RCODE that the upstream answered with
+		// (RFC 6147 §5.1.2): no resolver above gets one that is of the upstream's hop
+		resolver.NewExtendedRcodeResolver(),
 		// Validate the upstream AAAA and A inputs, including on cache hits, before synthesis.
 		resolver.NewDNS64Resolver(cfg.DNS64),
 		dnssecResolver,
