@@ -75,6 +75,15 @@ var _ = Describe("QueryCheckResolver", func() {
 			query.SetEdns0(1232, true)
 			query.IsEdns0().SetVersion(1)
 		}, dns.RcodeBadVers),
+		Entry("FORMERR for more than one OPT record (RFC 6891 §6.1.1)", func(query *dns.Msg) {
+			query.SetEdns0(1232, true)
+			query.Extra = append(query.Extra, dns.Copy(query.IsEdns0()))
+		}, dns.RcodeFormatError),
+		Entry("FORMERR for more than one OPT record, whatever their version", func(query *dns.Msg) {
+			query.SetEdns0(1232, true)
+			query.IsEdns0().SetVersion(1)
+			query.Extra = append(query.Extra, dns.Copy(query.IsEdns0()))
+		}, dns.RcodeFormatError),
 	)
 
 	DescribeTable("passes a query on",

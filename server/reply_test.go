@@ -256,4 +256,37 @@ var _ = Describe("The reply to a client", func() {
 			Entry("for the name of the health check", "healthcheck.blocky."),
 		)
 	})
+
+	// "If a query message with more than one OPT RR is received, a FORMERR (RCODE=1) MUST be
+	// returned" (RFC 6891 §6.1.1).
+	Describe("to a query with more than one OPT record", func() {
+		twoOPT := func(name string) *dns.Msg {
+			q := util.NewMsgWithQuestion(name, dns.Type(dns.TypeA))
+			q.SetEdns0(1232, false)
+			q.Extra = append(q.Extra, dns.Copy(q.IsEdns0()))
+
+			return q
+		}
+
+		DescribeTable("is FORMERR from blocky itself, with one OPT record, and no upstream is asked",
+			func(ctx context.Context, name string) {
+				upstream := resolver.NewMockUDPUpstreamServer().WithAnswerRR("www.example.net. 300 IN A 192.0.2.1")
+				send := serveUDP(ctx, testConfig(upstream.Start()))
+				asked := upstream.GetCallCount()
+
+				q := twoOPT(name)
+				r := send(q)
+
+				Expect(r.Rcode).Should(Equal(dns.RcodeFormatError))
+				Expect(r.Id).Should(Equal(q.Id))
+				Expect(r.Question).Should(Equal(q.Question))
+				Expect(r.Answer).Should(BeEmpty())
+				Expect(r.Extra).Should(HaveLen(1))
+				Expect(r.IsEdns0().Version()).Should(BeZero())
+				Expect(upstream.GetCallCount()).Should(Equal(asked))
+			},
+			Entry("for a name that an upstream would be asked for", "www.example.net."),
+			Entry("for the name of the health check", "healthcheck.blocky."),
+		)
+	})
 })

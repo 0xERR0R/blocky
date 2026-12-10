@@ -2132,6 +2132,8 @@ DNS64 adds overhead to DNS resolution:
 
 A query that Blocky does not serve is refused, on every listener, with the RCODE that says why:
 
+- FORMERR for a query with more than one OPT record
+  ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1))
 - BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
   ([RFC 6891 §6.1.3](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3))
 
@@ -2146,7 +2148,9 @@ designed for container liveness probes. The handler is registered on
 the DNS listeners created by Blocky (UDP, TCP, DoT) and responds to any
 query type with `NOERROR` and an empty answer section. It does **not**
 go through the resolver chain, so it stays cheap and is unaffected by
-upstream health.
+upstream health. A query for it that Blocky
+[refuses](#queries-that-blocky-refuses) goes through the resolver chain
+and is refused like any other.
 
 !!! example
 
