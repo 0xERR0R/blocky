@@ -878,6 +878,25 @@ var _ = Describe("CachingResolver", func() {
 		})
 	})
 
+	Describe("Failure responses should not be cached", func() {
+		When("Some query returns a failure with an RCODE above 15", func() {
+			BeforeEach(func() {
+				mockAnswer.Rcode = dns.RcodeBadCookie
+			})
+			It("Should pass it on without an attempt to pack it", func() {
+				logger, hook := log.NewMockEntry()
+				logCtx, _ := log.NewCtx(ctx, logger)
+
+				Expect(sut.Resolve(logCtx, newRequest("example.com.", A))).
+					Should(SatisfyAll(
+						HaveResponseType(ResponseTypeRESOLVED),
+						HaveReturnCode(dns.RcodeBadCookie),
+					))
+				Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring("error on packing")))
+			})
+		})
+	})
+
 	Describe("Responses with CD flag should not be cached", func() {
 		When("Some query returns response with CD flag", func() {
 			BeforeEach(func() {

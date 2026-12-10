@@ -354,10 +354,12 @@ and the weighting of `parallel_best` and `random` makes the upstream less likely
 failure is a reply with SERVFAIL, REFUSED or any other RCODE than NOERROR, NXDOMAIN and YXDOMAIN. If none of the
 upstreams that were asked has an answer, the client gets such a reply, with its RCODE and its extended DNS errors:
 that of the upstream that comes first in the configuration of the group, of those that sent one, whichever of them
-answered first. An upstream that answers the test query at startup with SERVFAIL counts as not functional (see
-`upstreams.init.strategy`), whatever protocol it is asked over. With another failure it does not: the test asks for
-`example.com`, a name that the upstream may not be there for, and a reply such as REFUSED says that about the query
-and not about the server.
+answered first. An RCODE above 15, such as BADVERS or BADCOOKIE, is about the exchange between Blocky and the
+upstream ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)): the client gets SERVFAIL for
+it. An upstream that answers the test query at startup with SERVFAIL or with such an RCODE counts as not functional
+(see `upstreams.init.strategy`), whatever protocol it is asked over. With another failure it does not: the test
+asks for `example.com`, a name that the upstream may not be there for, and a reply such as REFUSED says that about
+the query and not about the server.
 
 !!! warning
 

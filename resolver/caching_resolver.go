@@ -408,8 +408,9 @@ func (r *CachingResolver) putInCache(
 	ctx context.Context, cacheKey string, request *model.Request, response *model.Response, ttl time.Duration,
 ) {
 	// The response to a request with CD may hold data that failed validation (RFC 4035 §3.2.2),
-	// whether or not the upstream copied the flag into it.
-	if !isCacheableResponseType(response.RType) || request.Req.CheckingDisabled ||
+	// whether or not the upstream copied the flag into it. A failure reply is not kept, and one
+	// with an RCODE above 15 could not even be packed without its OPT record.
+	if !isCacheableResponseType(response.RType) || request.Req.CheckingDisabled || isFailure(response) ||
 		!isResponseCacheable(request.Req, response.Res) || (ttl <= 0 && hasCacheSignatures(response.Res)) {
 		return
 	}
