@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"time"
@@ -145,6 +146,19 @@ var _ = Describe("API implementation tests", func() {
 					},
 				})
 				Expect(err).Should(MatchError(expectedErr))
+			})
+
+			It("should return 429 when the rate limiter dropped the query", func() {
+				querierMock.On("Query", ctx, "", net.IP(nil), "example.com.", A).
+					Return(nil, fmt.Errorf("query resolution failed: %w", model.ErrRateLimited))
+
+				resp, err := sut.Query(ctx, QueryRequestObject{
+					Body: &ApiQueryRequest{
+						Query: "example.com", Type: "A",
+					},
+				})
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(Equal(Query429TextResponse("rate limit exceeded")))
 			})
 
 			It("should return 400 on wrong parameter", func() {

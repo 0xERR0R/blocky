@@ -2014,7 +2014,7 @@ var _ = Describe("Running DNS server", func() {
 			w := &countingMsgWriter{}
 
 			m := resolver.NewMockChainedResolver(GinkgoT())
-			m.EXPECT().Resolve(mock.Anything, mock.Anything).Return(nil, resolver.ErrRateLimited)
+			m.EXPECT().Resolve(mock.Anything, mock.Anything).Return(nil, model.ErrRateLimited)
 
 			s := &Server{
 				queryResolver: m,
