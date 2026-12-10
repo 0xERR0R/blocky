@@ -2123,6 +2123,17 @@ DNS64 adds overhead to DNS resolution:
 !!! warning "Enable Caching for DNS64"
     DNS64 without caching will **double** upstream query load (one AAAA + one A per query). Blocky will log a warning if DNS64 is enabled without caching.
 
+## Queries that Blocky refuses
+
+A query that Blocky does not serve is refused, on every listener, with the RCODE that says why:
+
+- BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
+  ([RFC 6891 §6.1.3](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3))
+
+Such a query is not resolved, and no upstream is asked for it. It takes a token of the
+[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given
+above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+
 ## Healthcheck
 
 Blocky responds to a dedicated `healthcheck.blocky` DNS query that is

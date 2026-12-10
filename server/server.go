@@ -637,6 +637,9 @@ func createQueryResolver(
 		// and the statistics would attribute those to the raw client IP while the same
 		// client's other queries are attributed to its name
 		clientNames,
+		// with filtering and fqdnOnly, which answer on their own as it does: a refusal takes a
+		// token of the rate limit and is recorded under the client's name
+		resolver.NewQueryCheckResolver(),
 		resolver.NewFilteringResolver(cfg.Filtering),
 		resolver.NewFQDNOnlyResolver(cfg.FQDNOnly),
 		resolver.NewEDEResolver(cfg.EDE),
@@ -1049,6 +1052,13 @@ func (s *Server) resolveQuery(
 
 // OnHealthCheck Handler for docker health check. Just returns OK code without delegating to resolver chain
 func (s *Server) OnHealthCheck(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) {
+	// a query in an EDNS version that blocky does not implement is answered as for any name
+	if util.HasUnsupportedEdns0Version(request) {
+		s.OnRequest(ctx, w, request)
+
+		return
+	}
+
 	resp := new(dns.Msg)
 	resp.SetReply(request)
 	resp.Rcode = dns.RcodeSuccess

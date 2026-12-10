@@ -139,3 +139,11 @@ func SetEdns0Option(msg *dns.Msg, opt dns.EDNS0) bool {
 
 	return true
 }
+
+// HasUnsupportedEdns0Version reports whether msg has an OPT record of another EDNS version than
+// 0, which is the one that blocky implements (RFC 6891 §6.1.3).
+func HasUnsupportedEdns0Version(msg *dns.Msg) bool {
+	opt := msg.IsEdns0()
+
+	return opt != nil && opt.Version() != 0
+}

@@ -301,4 +301,17 @@ var _ = Describe("EDNS0 utils", func() {
 			})
 		})
 	})
+
+	Describe("HasUnsupportedEdns0Version", func() {
+		It("should be true only for an OPT record of another version than 0", func() {
+			msg := new(dns.Msg)
+			Expect(HasUnsupportedEdns0Version(msg)).Should(BeFalse())
+
+			msg.SetEdns0(1232, false)
+			Expect(HasUnsupportedEdns0Version(msg)).Should(BeFalse())
+
+			msg.IsEdns0().SetVersion(1)
+			Expect(HasUnsupportedEdns0Version(msg)).Should(BeTrue())
+		})
+	})
 })

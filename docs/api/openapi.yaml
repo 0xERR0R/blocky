@@ -292,7 +292,7 @@ components:
         filtered:
           type: integer
           description: >-
-            Query-type filtered (e.g. AAAA via filtering.queryTypes) and NOTFQDN responses.
+            Query-type filtered (e.g. AAAA via filtering.queryTypes), NOTFQDN and REJECTED responses.
             These are not blocks.
         local:
           type: integer
@@ -343,7 +343,7 @@ components:
           description: Real blocks in this hour, same definition as summary.blocked.
         filtered:
           type: integer
-          description: Query-type filtered / NOTFQDN responses in this hour, same definition as summary.filtered.
+          description: Query-type filtered / NOTFQDN / REJECTED responses in this hour, same definition as summary.filtered.
       required:
         - hour
         - queries
