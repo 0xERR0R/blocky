@@ -646,38 +646,6 @@ var _ = Describe("DNS64Resolver", func() {
 			Entry("BADCOOKIE, an RCODE above 15, as before", dns.RcodeBadCookie),
 		)
 
-		DescribeTable("returns the failure of the A query for the original AAAA question when its RCODE is above 15",
-			func(rcode int) {
-				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
-
-				aaaaResponse := new(dns.Msg)
-				aaaaResponse.SetReply(request)
-
-				aRequest := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA))
-				aResponse := new(dns.Msg)
-				aResponse.SetRcode(aRequest, rcode)
-
-				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
-					return req.Req.Question[0].Qtype == dns.TypeAAAA
-				})).Return(&model.Response{Res: aaaaResponse}, nil)
-
-				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
-					return req.Req.Question[0].Qtype == dns.TypeA
-				})).Return(&model.Response{Res: aResponse}, nil)
-
-				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
-
-				// no empty answer, which a client would keep as "no AAAA record" (RFC 6147 §5.1.6)
-				Expect(err).Should(Succeed())
-				Expect(resp.Res.Rcode).Should(Equal(rcode))
-				Expect(resp.Res.Question).Should(Equal(request.Question))
-				Expect(resp.Res.Id).Should(Equal(request.Id))
-				Expect(resp.Res.Answer).Should(BeEmpty())
-			},
-			Entry("BADVERS", dns.RcodeBadVers),
-			Entry("BADCOOKIE", dns.RcodeBadCookie),
-		)
-
 		It("returns the AAAA response with its RCODE when there is no A record either", func() {
 			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
 
@@ -813,6 +781,45 @@ var _ = Describe("DNS64Resolver", func() {
 				func(aResponse *dns.Msg) { aResponse.Question[0].Name = "EXAMPLE.COM." }),
 			Entry("without a question section", dns.RcodeRefused,
 				func(aResponse *dns.Msg) { aResponse.Question = nil }),
+		)
+
+		DescribeTable("returns an error reply of the A query for the original AAAA question, whatever its RCODE",
+			func(rcode int) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetReply(request)
+
+				ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}
+
+				m.On("Resolve", mock.Anything).Return(nil, nil)
+				m.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
+					if req.Req.Question[0].Qtype == dns.TypeAAAA {
+						return &model.Response{Res: aaaaResponse}, nil
+					}
+
+					aResponse := servfailTo(req.Req, ede)
+					aResponse.Rcode = rcode
+
+					return &model.Response{Res: aResponse}, nil
+				}
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				// no empty answer, which a client would keep as "no AAAA record" (RFC 6147 §5.1.6)
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.Rcode).Should(Equal(rcode))
+				Expect(resp.Res.Question).Should(Equal(request.Question))
+				Expect(resp.Res.Id).Should(Equal(request.Id))
+				Expect(resp.Res.Answer).Should(BeEmpty())
+				Expect(resp.Res.IsEdns0().Option).Should(ContainElement(ede))
+			},
+			Entry("REFUSED", dns.RcodeRefused),
+			Entry("FORMERR", dns.RcodeFormatError),
+			Entry("NOTIMP", dns.RcodeNotImplemented),
+			Entry("YXDOMAIN", dns.RcodeYXDomain),
+			Entry("BADVERS, an RCODE above 15, as before", dns.RcodeBadVers),
+			Entry("BADCOOKIE, an RCODE above 15, as before", dns.RcodeBadCookie),
 		)
 
 		It("returns the AAAA response when the A query fails without a reply", func() {
