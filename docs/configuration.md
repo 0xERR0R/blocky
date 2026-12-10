@@ -1612,6 +1612,12 @@ The subnet that goes to the upstream has no longer prefix than the ECS option th
 that is sent on and never lengthens it, and the subnet that a mask adds from the client's address has at most the
 prefix of the client's own option, if that is one of the same address family.
 
+An option that is sent on (`ecs.forward`) has at most 24 bits of an IPv4 address and 56 bits of an IPv6 address, so
+that the upstream does not learn the address of a single client
+([RFC 7871 §11.1](https://www.rfc-editor.org/rfc/rfc7871#section-11.1)). A mask for the address family of the option
+is the longest prefix in their place, and it may be longer: with `ecs.forward` and `ecs.ipv4Mask: 32` a client's
+option with a prefix of 32 bits is sent on whole.
+
 A query that goes to the upstream with an ECS option, the client's own or the one that a mask sets, gets an answer
 that the upstream may give for that subnet only. The [cache](#caching) keeps an answer for the network that it is
 for, which the scope of its reply says ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1)):

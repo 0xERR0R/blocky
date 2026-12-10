@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"net"
+	"net/netip"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/util"
@@ -131,11 +132,55 @@ var _ = Describe("EcsResolver", func() {
 
 				Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
 			},
-			Entry("with the prefix of a single client", "4.3.2.1", uint8(32)),
-			Entry("with a shorter prefix", "4.3.2.0", uint8(24)),
+			Entry("with a prefix of 24 bits", "4.3.2.0", uint8(24)),
+			Entry("with a shorter prefix", "4.3.0.0", uint8(16)),
 			Entry("with a prefix of no bits", "0.0.0.0", uint8(0)),
 		)
 	})
+
+	// RFC 7871 §7.1.1: the prefix that goes out is "the shorter of the incoming query's SOURCE
+	// PREFIX-LENGTH or the server's maximum", which "SHOULD be shorter than the full address";
+	// §11.1 names 24 bits of IPv4 and 56 of IPv6
+	DescribeTable("sends at most 24 bits of an IPv4 address and 56 of an IPv6 address on, unless a mask is set for it",
+		func(ctx context.Context, ecs config.ECS, option, sent string) {
+			sut = NewECSResolver(ecs).(*ECSResolver)
+			sut.Next(m)
+
+			request := newRequest("example.com.", A)
+			request.ClientIP = origIP
+			util.SetEdns0Option(request.Req, subnetOption(option))
+
+			var got *dns.EDNS0_SUBNET
+
+			m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+				got = util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+
+				return respondWith(mockAnswer), nil
+			}
+
+			Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+			Expect(got).Should(HaveValue(Equal(*subnetOption(sent))))
+		},
+		Entry("the address of a single IPv4 client", config.ECS{Forward: true}, "4.3.2.1/32", "4.3.2.0/24"),
+		Entry("an IPv4 prefix of 25 bits", config.ECS{Forward: true}, "4.3.2.128/25", "4.3.2.0/24"),
+		Entry("the address of a single IPv6 client",
+			config.ECS{Forward: true}, "2001:db8:1:2ff:3::7/128", "2001:db8:1:200::/56"),
+		Entry("an IPv6 prefix of 64 bits", config.ECS{Forward: true}, "2001:db8:1:2ff::/64", "2001:db8:1:200::/56"),
+		Entry("an IPv6 prefix of 56 bits, as it is",
+			config.ECS{Forward: true}, "2001:db8:1:200::/56", "2001:db8:1:200::/56"),
+		Entry("an IPv4-mapped address of the IPv6 family, as the IPv6 address that it is",
+			config.ECS{Forward: true}, "::ffff:4.3.0.0/112", "::/56"),
+		Entry("an IPv4 address when the only mask is for IPv6",
+			config.ECS{Forward: true, IPv6Mask: 128}, "4.3.2.1/32", "4.3.2.0/24"),
+		Entry("an IPv6 address when the only mask is for IPv4",
+			config.ECS{Forward: true, IPv4Mask: 32}, "2001:db8:1:2ff:3::7/128", "2001:db8:1:200::/56"),
+		Entry("the whole IPv4 address with a mask of 32 bits",
+			config.ECS{Forward: true, IPv4Mask: 32}, "4.3.2.1/32", "4.3.2.1/32"),
+		Entry("the whole IPv6 address with a mask of 128 bits",
+			config.ECS{Forward: true, IPv6Mask: 128}, "2001:db8:1:2ff:3::7/128", "2001:db8:1:2ff:3::7/128"),
+		Entry("28 bits of an IPv4 address with a mask of 28 bits",
+			config.ECS{Forward: true, IPv4Mask: 28}, "4.3.2.129/32", "4.3.2.128/28"),
+	)
 
 	When("ECS is enabled", func() {
 		BeforeEach(func() {
@@ -664,6 +709,24 @@ func addEcsOption(req *dns.Msg, ip net.IP, netmask uint8) {
 	e.SourceNetmask = netmask
 	e.Address = ip
 	util.SetEdns0Option(req, e)
+}
+
+// subnetOption returns the ECS option of a query for the subnet that cidr names, with the
+// address family of its address
+func subnetOption(cidr string) *dns.EDNS0_SUBNET {
+	GinkgoHelper()
+
+	prefix, err := netip.ParsePrefix(cidr)
+	Expect(err).Should(Succeed())
+
+	family := ecsFamilyIPv4
+	if prefix.Addr().Is6() {
+		family = ecsFamilyIPv6
+	}
+
+	return &dns.EDNS0_SUBNET{
+		Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: uint8(prefix.Bits()), Address: prefix.Addr().AsSlice(),
+	}
 }
 
 // respondWith creates a new Response with the given request and message
