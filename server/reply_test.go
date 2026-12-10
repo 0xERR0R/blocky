@@ -114,6 +114,71 @@ var _ = Describe("The reply to a client", func() {
 		Entry("with a second question", func(reply *dns.Msg) { reply.Question = append(reply.Question, reply.Question[0]) }),
 	)
 
+	// A reply that cannot be packed is not written. The client is owed one all the same: the
+	// server's SERVFAIL, as for a query that could not be resolved.
+	Describe("is the server's own SERVFAIL when the reply of the resolver chain cannot be packed", func() {
+		// unpackable answers with a record whose owner name is not fully qualified
+		unpackable := func() resolver.ChainedResolver {
+			chain := resolver.NewMockChainedResolver(GinkgoT())
+			chain.EXPECT().Resolve(mock.Anything, mock.Anything).RunAndReturn(
+				func(_ context.Context, req *model.Request) (*model.Response, error) {
+					reply := new(dns.Msg).SetReply(req.Req)
+					reply.Answer = []dns.RR{&dns.A{
+						Hdr: dns.RR_Header{Name: "www.example.net", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+						A:   net.IPv4(192, 0, 2, 1),
+					}}
+
+					return &model.Response{Res: reply, RType: model.ResponseTypeRESOLVED, Reason: "RESOLVED"}, nil
+				})
+
+			return chain
+		}
+
+		It("on a DNS listener", func(ctx context.Context) {
+			s := &Server{
+				queryResolver: unpackable(),
+				cfg:           &config.Config{Upstreams: config.Upstreams{Timeout: config.Duration(time.Second)}},
+			}
+
+			q := util.NewMsgWithQuestion("www.example.net.", dns.Type(dns.TypeA))
+			w := &benchResponseWriter{client: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 53), Port: 40000}}
+
+			ctx, request := newRequest(ctx, net.ParseIP("192.0.2.53"), "", model.RequestProtocolUDP, q)
+			s.handleReq(ctx, request, w)
+
+			Expect(w.response.Rcode).Should(Equal(dns.RcodeServerFailure))
+			Expect(w.response.Question).Should(Equal(q.Question))
+			Expect(w.response.Answer).Should(BeEmpty())
+		})
+
+		It("over DoH", func(ctx context.Context) {
+			cfg := testConfig(answering())
+			cfg.Ports.DNS = config.ListenConfig{}
+
+			srv, err := NewServer(ctx, cfg)
+			Expect(err).Should(Succeed())
+			DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
+
+			srv.queryResolver = unpackable()
+
+			q := util.NewMsgWithQuestion("www.example.net.", dns.Type(dns.TypeA))
+			raw, err := q.Pack()
+			Expect(err).Should(Succeed())
+
+			post := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", bytes.NewReader(raw))
+			post.Header.Set(contentTypeHeader, dnsContentType)
+
+			answer := httptest.NewRecorder()
+			srv.dohPostRequestHandler(answer, post)
+
+			r := new(dns.Msg)
+			Expect(r.Unpack(answer.Body.Bytes())).Should(Succeed())
+			Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
+			Expect(r.Question).Should(Equal(q.Question))
+			Expect(r.Answer).Should(BeEmpty())
+		})
+	})
+
 	DescribeTable("is the server's own SERVFAIL, formed as every other reply, when the query can't be resolved",
 		func(ctx context.Context, edns, conditional bool) {
 			cfg := testConfig(silent())

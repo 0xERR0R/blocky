@@ -987,6 +987,14 @@ func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWri
 		util.LogOnError(ctx, "can't write message: ", err)
 	default:
 		err := w.WriteMsg(response.Res)
+		if errors.As(err, new(*dns.Error)) {
+			// The reply could not be packed, and nothing of it was written: the query was not
+			// answered, and the client gets the server's SERVFAIL as for any such query.
+			log.FromCtx(ctx).Error("can't pack the reply: ", err)
+
+			err = w.WriteMsg(query.failureReply())
+		}
+
 		util.LogOnError(ctx, "can't write message: ", err)
 	}
 
