@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net"
 	"net/netip"
@@ -217,9 +218,9 @@ func (r *DNS64Resolver) synthesizeFromA(
 	// Send A query through next resolver
 	aResponse, err := r.next.Resolve(ctx, &aRequest)
 	if err != nil {
-		logger.Debugf("A query failed: %v", err)
-
-		return aaaaResponse, nil // Return original AAAA response
+		// RFC 6147 §5.1.6: an error of the A query is the basis of the answer, and a query
+		// without a reply is a server failure (§5.1.3): no "no AAAA record" for a client to keep.
+		return nil, fmt.Errorf("the A query of DNS64 got no reply: %w", err)
 	}
 
 	// Handle RCODE. RFC 6147 §5.1.6: an error of the A query is the basis of the answer, so its
