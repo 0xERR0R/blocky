@@ -2100,6 +2100,13 @@ You can configure a custom exclusion set using the `dns64.exclusionSet` paramete
         - 64:ff9b::/96   # Includes configured prefix
     ```
 
+### Lookups that fail
+
+DNS64 asks for the AAAA records and, if there are none, for the A records:
+
+- **The AAAA lookup**: NXDOMAIN is returned. Any other RCODE but SERVFAIL counts as an empty answer and leads to the A lookup (RFC 6147 Section 5.1.2). SERVFAIL ends the query, and so does a lookup without a reply, which counts as SERVFAIL (Section 5.1.3). Section 5.1.2 would go on to the A lookup after these too. Blocky does not: a SERVFAIL may be a failure of validation, at Blocky or at the upstream, which Section 5.5 answers with SERVFAIL
+- **The A lookup**: a reply with any RCODE but NOERROR is returned for the AAAA question (Section 5.1.6), one above 15 as SERVFAIL
+
 ### DNSSEC Handling
 
 DNS64 handles DNSSEC as follows:

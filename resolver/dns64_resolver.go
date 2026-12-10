@@ -222,9 +222,9 @@ func (r *DNS64Resolver) synthesizeFromA(
 		return aaaaResponse, nil // Return original AAAA response
 	}
 
-	// Handle RCODE. One above 15 is a failure of the server, as SERVFAIL is (RFC 6147 §5.1.6).
-	if aResponse.Res.Rcode == dns.RcodeServerFailure || aResponse.Res.Rcode == dns.RcodeNameError ||
-		aResponse.Res.Rcode > maxHeaderRcode {
+	// Handle RCODE. RFC 6147 §5.1.6: an error of the A query is the basis of the answer, so its
+	// reply ends the AAAA query, whatever its RCODE.
+	if aResponse.Res.Rcode != dns.RcodeSuccess {
 		// Preserve the denial, including any alias chain to the nonexistent name.
 		// Only the ID and question belong to the original AAAA transaction.
 		failure := *aResponse
@@ -236,13 +236,6 @@ func (r *DNS64Resolver) synthesizeFromA(
 		}
 
 		return &failure, nil
-	}
-
-	if aResponse.Res.Rcode != dns.RcodeSuccess {
-		// Other RCODEs: treat as empty response (alternative behavior from RFC 6147 Section 5.1.2)
-		logger.Debugf("A query returned RCODE %d, treating as empty", aResponse.Res.Rcode)
-
-		return aaaaResponse, nil
 	}
 
 	// Extract A records from response
