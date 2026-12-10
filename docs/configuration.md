@@ -361,6 +361,9 @@ it. An upstream that answers the test query at startup with SERVFAIL or with suc
 asks for `example.com`, a name that the upstream may not be there for, and a reply such as REFUSED says that about
 the query and not about the server.
 
+Blocky reads the reply of an upstream and writes it anew for the client. A reply that it cannot write, such as one
+with an HTTPS or SVCB record whose `alpn` holds an empty identifier, is answered with SERVFAIL and is not cached.
+
 !!! warning
 
     An upstream that blocks a name by answering REFUSED (another Blocky with `blockType: refused`, AdGuard Home in its

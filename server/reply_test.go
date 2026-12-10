@@ -18,6 +18,18 @@ import (
 	"github.com/stretchr/testify/mock"
 )
 
+// brokenWriter writes no message and counts those it is given. Its error is one of the DNS
+// library's own type, as the library's writer has for a connection that is closed.
+type brokenWriter struct {
+	given int
+}
+
+func (w *brokenWriter) WriteMsg(*dns.Msg) error {
+	w.given++
+
+	return dns.ErrConnEmpty
+}
+
 var _ = Describe("The reply to a client", func() {
 	// silent returns an upstream that sends nothing a client can read: no reply
 	silent := func() config.Upstream {
@@ -113,6 +125,134 @@ var _ = Describe("The reply to a client", func() {
 		Entry("without a question", func(reply *dns.Msg) { reply.Question = nil }),
 		Entry("with a second question", func(reply *dns.Msg) { reply.Question = append(reply.Question, reply.Question[0]) }),
 	)
+
+	// A reply that cannot be packed is not written. The client is owed one all the same: the
+	// server's SERVFAIL, as for a query that could not be resolved.
+	Describe("is the server's own SERVFAIL when the reply of the resolver chain cannot be packed", func() {
+		// The library fails to pack the first with an error of its own type and the second with a
+		// plain one; it unpacks the second, so an upstream can send it.
+		notQualified := &dns.A{
+			Hdr: dns.RR_Header{Name: "www.example.net", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+			A:   net.IPv4(192, 0, 2, 1),
+		}
+		emptyALPN := &dns.HTTPS{
+			Hdr:      dns.RR_Header{Name: "www.example.net.", Rrtype: dns.TypeHTTPS, Class: dns.ClassINET, Ttl: 300},
+			Priority: 1,
+			Target:   ".",
+			Value:    []dns.SVCBKeyValue{&dns.SVCBAlpn{Alpn: []string{""}}},
+		}
+
+		// unpackable answers with the given record
+		unpackable := func(answer dns.RR) resolver.ChainedResolver {
+			chain := resolver.NewMockChainedResolver(GinkgoT())
+			chain.EXPECT().Resolve(mock.Anything, mock.Anything).RunAndReturn(
+				func(_ context.Context, req *model.Request) (*model.Response, error) {
+					reply := new(dns.Msg).SetReply(req.Req)
+					reply.Answer = []dns.RR{answer}
+
+					return &model.Response{Res: reply, RType: model.ResponseTypeRESOLVED, Reason: "RESOLVED"}, nil
+				})
+
+			return chain
+		}
+
+		DescribeTable("on a DNS listener",
+			func(ctx context.Context, answer dns.RR) {
+				s := &Server{
+					queryResolver: unpackable(answer),
+					cfg:           &config.Config{Upstreams: config.Upstreams{Timeout: config.Duration(time.Second)}},
+				}
+
+				q := util.NewMsgWithQuestion("www.example.net.", dns.Type(answer.Header().Rrtype))
+				w := &benchResponseWriter{client: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 53), Port: 40000}}
+
+				ctx, request := newRequest(ctx, net.ParseIP("192.0.2.53"), "", model.RequestProtocolUDP, q)
+				s.handleReq(ctx, request, w)
+
+				Expect(w.response.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(w.response.Question).Should(Equal(q.Question))
+				Expect(w.response.Answer).Should(BeEmpty())
+			},
+			Entry("for a record whose owner name is not fully qualified", notQualified),
+			Entry("for an HTTPS record whose alpn has an empty identifier", emptyALPN),
+		)
+
+		DescribeTable("over DoH",
+			func(ctx context.Context, answer dns.RR) {
+				cfg := testConfig(answering())
+				cfg.Ports.DNS = config.ListenConfig{}
+
+				srv, err := NewServer(ctx, cfg)
+				Expect(err).Should(Succeed())
+				DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
+
+				srv.queryResolver = unpackable(answer)
+
+				q := util.NewMsgWithQuestion("www.example.net.", dns.Type(answer.Header().Rrtype))
+				raw, err := q.Pack()
+				Expect(err).Should(Succeed())
+
+				post := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", bytes.NewReader(raw))
+				post.Header.Set(contentTypeHeader, dnsContentType)
+
+				recorder := httptest.NewRecorder()
+				srv.dohPostRequestHandler(recorder, post)
+
+				r := new(dns.Msg)
+				Expect(r.Unpack(recorder.Body.Bytes())).Should(Succeed())
+				Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(r.Question).Should(Equal(q.Question))
+				Expect(r.Answer).Should(BeEmpty())
+			},
+			Entry("for a record whose owner name is not fully qualified", notQualified),
+			Entry("for an HTTPS record whose alpn has an empty identifier", emptyALPN),
+		)
+	})
+
+	It("is written once when it packs and the write fails: the error is the transport's, whatever its type",
+		func(ctx context.Context) {
+			chain := resolver.NewMockChainedResolver(GinkgoT())
+			chain.EXPECT().Resolve(mock.Anything, mock.Anything).RunAndReturn(
+				func(_ context.Context, req *model.Request) (*model.Response, error) {
+					reply := new(dns.Msg).SetReply(req.Req)
+
+					return &model.Response{Res: reply, RType: model.ResponseTypeRESOLVED, Reason: "RESOLVED"}, nil
+				})
+
+			s := &Server{
+				queryResolver: chain,
+				cfg:           &config.Config{Upstreams: config.Upstreams{Timeout: config.Duration(time.Second)}},
+			}
+
+			q := util.NewMsgWithQuestion("www.example.net.", dns.Type(dns.TypeA))
+			w := new(brokenWriter)
+
+			ctx, request := newRequest(ctx, net.ParseIP("192.0.2.53"), "", model.RequestProtocolUDP, q)
+			s.handleReq(ctx, request, w)
+
+			Expect(w.given).Should(Equal(1))
+		})
+
+	It("is the upstream's answer when that packs: an HTTPS record with the alpn h2, from the cache the second time",
+		func(ctx context.Context) {
+			upstream := resolver.NewMockUDPUpstreamServer().WithAnswerRR("www.example.net. 300 IN HTTPS 1 . alpn=h2")
+			send := serveUDP(ctx, testConfig(upstream.Start()))
+
+			q := util.NewMsgWithQuestion("www.example.net.", dns.Type(dns.TypeHTTPS))
+
+			first := send(q)
+			Expect(first.Rcode).Should(Equal(dns.RcodeSuccess))
+			Expect(first.Answer).Should(HaveLen(1))
+			Expect(first.Answer[0].String()).Should(HaveSuffix(`alpn="h2"`))
+
+			asked := upstream.GetCallCount()
+
+			again := send(q)
+			Expect(again.Rcode).Should(Equal(dns.RcodeSuccess))
+			Expect(again.Answer).Should(HaveLen(1))
+			Expect(again.Answer[0].String()).Should(HaveSuffix(`alpn="h2"`))
+			Expect(upstream.GetCallCount()).Should(Equal(asked))
+		})
 
 	DescribeTable("is the server's own SERVFAIL, formed as every other reply, when the query can't be resolved",
 		func(ctx context.Context, edns, conditional bool) {

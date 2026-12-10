@@ -987,6 +987,17 @@ func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWri
 		util.LogOnError(ctx, "can't write message: ", err)
 	default:
 		err := w.WriteMsg(response.Res)
+		if err != nil {
+			// A writer packs the reply before it writes any of it. A reply that does not pack,
+			// whatever error says so, was not written, and the client gets the server's SERVFAIL.
+			// If it packs, the error is the transport's, and nothing more is sent.
+			if _, packErr := response.Res.Pack(); packErr != nil {
+				log.FromCtx(ctx).Error("can't pack the reply: ", packErr)
+
+				err = w.WriteMsg(query.failureReply())
+			}
+		}
+
 		util.LogOnError(ctx, "can't write message: ", err)
 	}
 
