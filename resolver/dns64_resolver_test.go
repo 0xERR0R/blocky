@@ -822,29 +822,35 @@ var _ = Describe("DNS64Resolver", func() {
 			Entry("BADCOOKIE, an RCODE above 15, as before", dns.RcodeBadCookie),
 		)
 
-		It("returns the AAAA response when the A query fails without a reply", func() {
-			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+		// RFC 6147 §5.1.3 and §5.1.6: no reply is a server failure, and that is the answer
+		DescribeTable("fails when the A query gets no reply, with the error of that query",
+			func(aaaaRcode int) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
 
-			aaaaResponse := new(dns.Msg)
-			aaaaResponse.SetRcode(request, dns.RcodeRefused)
-
-			m.On("Resolve", mock.Anything).Return(nil, nil)
-			m.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
-				if req.Req.Question[0].Qtype == dns.TypeAAAA {
-					return &model.Response{Res: aaaaResponse}, nil
-				}
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetRcode(request, aaaaRcode)
 
 				// as when the bootstrap lookup for the upstream finds no address
-				return nil, errors.New("no such host dns.example.net")
-			}
+				noReply := errors.New("no such host dns.example.net")
 
-			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+				m.On("Resolve", mock.Anything).Return(nil, nil)
+				m.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
+					if req.Req.Question[0].Qtype == dns.TypeAAAA {
+						return &model.Response{Res: aaaaResponse}, nil
+					}
 
-			Expect(err).Should(Succeed())
-			Expect(resp.Res.Rcode).Should(Equal(dns.RcodeRefused))
-			Expect(resp.Res.Question).Should(Equal(request.Question))
-			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 2)
-		})
+					return nil, noReply
+				}
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				Expect(resp).Should(BeNil())
+				Expect(err).Should(MatchError(noReply))
+				m.AssertNumberOfCalls(GinkgoT(), "Resolve", 2)
+			},
+			Entry("after an empty NOERROR", dns.RcodeSuccess),
+			Entry("after REFUSED", dns.RcodeRefused),
+		)
 	})
 
 	Describe("TTL handling", func() {

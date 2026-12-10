@@ -235,4 +235,26 @@ var _ = Describe("DNS64 chain with an upstream that fails the A query", func() {
 		Entry("FORMERR", dns.RcodeFormatError),
 		Entry("NOTIMP", dns.RcodeNotImplemented),
 	)
+
+	// No reply is a server failure (RFC 6147 §5.1.3), and no empty answer either.
+	It("answers the AAAA query with SERVFAIL when the A query gets no reply", func(ctx context.Context) {
+		upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+			if q.Question[0].Qtype == dns.TypeA {
+				return nil
+			}
+
+			return new(dns.Msg)
+		}).Start()
+
+		cfg := testConfig(upstream)
+		cfg.DNS64.Enable = true
+		cfg.Upstreams.Timeout = config.Duration(100 * time.Millisecond)
+
+		q := util.NewMsgWithQuestion("www.example.org.", dns.Type(dns.TypeAAAA))
+		r := serveUDP(ctx, cfg)(q)
+
+		Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
+		Expect(r.Question).Should(Equal(q.Question))
+		Expect(r.Answer).Should(BeEmpty())
+	})
 })
