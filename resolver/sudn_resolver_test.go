@@ -147,6 +147,10 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			entry(A, "something.localhost.", dns.RcodeSuccess, BeDNSRecord("something.localhost.", A, loopbackV4.String())),
 			entry(AAAA, "thing.localhost.", dns.RcodeSuccess, BeDNSRecord("thing.localhost.", AAAA, loopbackV6.String())),
 			entry(HTTPS, "something.localhost.", dns.RcodeNameError),
+			entry(PTR, "1.0.0.127.in-addr.arpa.", dns.RcodeSuccess, BeDNSRecord("1.0.0.127.in-addr.arpa.", PTR, "localhost.")),
+			entry(PTR, "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.", dns.RcodeSuccess,
+				BeDNSRecord("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.", PTR, "localhost.")),
+			entry(PTR, "2.0.0.127.in-addr.arpa.", dns.RcodeNameError),
 			entry(A, "something.invalid.", dns.RcodeNameError),
 			entry(A, "something.local.", dns.RcodeNameError),
 			entry(HTTPS, "something.local.", dns.RcodeNameError),
@@ -169,6 +173,7 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			// (clients, dns0x20 randomization) must not skip special-use handling
 			entry(A, "LOCALHOST.", dns.RcodeSuccess, BeDNSRecord("LOCALHOST.", A, loopbackV4.String())),
 			entry(A, "SoMeThInG.TeSt.", dns.RcodeNameError),
+			entry(PTR, "1.0.0.127.IN-ADDR.ARPA.", dns.RcodeSuccess, BeDNSRecord("1.0.0.127.IN-ADDR.ARPA.", PTR, "localhost.")),
 		)
 
 		When("RFC 6762 Appendix G is disabled", func() {
@@ -262,6 +267,7 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			},
 			Entry("PTR for d.f.ip6.arpa.", PTR, "d.f.ip6.arpa."),
 			Entry("DS for d.f.ip6.arpa.", DS, "d.f.ip6.arpa."),
+			Entry("PTR for 127.in-addr.arpa.", PTR, "127.in-addr.arpa."),
 			Entry("PTR for 255.255.255.255", PTR, "255.255.255.255.in-addr.arpa."),
 			Entry("PTR for ::", PTR, "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa."),
 		)
@@ -273,6 +279,7 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 				Expect(resp).ShouldNot(HaveResponseType(ResponseTypeSPECIAL))
 			},
 			Entry("1.0.0.1", "1.0.0.1.in-addr.arpa."),
+			Entry("128.0.0.1", "1.0.0.128.in-addr.arpa."),
 			Entry("192.0.3.1", "1.3.0.192.in-addr.arpa."),
 			Entry("198.51.101.1", "1.101.51.198.in-addr.arpa."),
 			Entry("203.0.114.1", "1.114.0.203.in-addr.arpa."),
@@ -281,6 +288,21 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			// not locally assigned: RFC 6303 section 5 leaves `c.f.ip6.arpa.` out
 			Entry("fc12:3456:789a:1::1", "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.c.f.ip6.arpa."),
 			Entry("2001:db9::1", "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.9.b.d.0.1.0.0.2.ip6.arpa."),
+		)
+
+		DescribeTable("should answer NODATA for the other types of a loopback reverse name and for the names above it",
+			func(qType dns.Type, qName string) {
+				resp, err := sut.Resolve(ctx, newRequest(qName, qType))
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeSPECIAL),
+					HaveReason("Special-Use Domain Name"),
+					HaveReturnCode(dns.RcodeSuccess),
+					HaveNoAnswer(),
+				))
+			},
+			Entry("AAAA for 127.0.0.1", AAAA, "1.0.0.127.in-addr.arpa."),
+			Entry("PTR for 0.0.127.in-addr.arpa.", PTR, "0.0.127.in-addr.arpa."),
 		)
 
 		// RFC 9462: Discovery of Designated Resolvers (DDR).

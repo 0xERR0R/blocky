@@ -50,6 +50,9 @@ const (
 	dbWriteTimeout  = 30 * time.Second
 	dbRetryDelay    = time.Second
 	dbRetryMaxDelay = 30 * time.Second
+
+	// dbDefaultFlushPeriod is the default of queryLog.flushInterval.
+	dbDefaultFlushPeriod = 30 * time.Second
 )
 
 type logEntry struct {
@@ -188,6 +191,12 @@ func (p attemptPool) QueryRowContext(_ context.Context, query string, args ...an
 func newDatabaseWriter(ctx context.Context, target dialect, logRetentionDays uint64,
 	dbFlushPeriod time.Duration, dbType config.QueryLogType,
 ) *DatabaseWriter {
+	// time.NewTicker panics on a non-positive period.
+	if dbFlushPeriod <= 0 {
+		dbLogger().Warnf("queryLog.flushInterval <= 0, setting to %s", dbDefaultFlushPeriod)
+		dbFlushPeriod = dbDefaultFlushPeriod
+	}
+
 	runCtx, stopRun := context.WithCancel(ctx)
 
 	w := &DatabaseWriter{
