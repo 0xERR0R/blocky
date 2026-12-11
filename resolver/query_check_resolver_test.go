@@ -21,6 +21,19 @@ var _ = Describe("QueryCheckResolver", func() {
 		cancelFn context.CancelFunc
 	)
 
+	records := func(count int) []dns.RR {
+		rrs := make([]dns.RR, 0, count)
+
+		for range count {
+			rr, err := dns.NewRR("example.com. 300 IN TXT text")
+			Expect(err).Should(Succeed())
+
+			rrs = append(rrs, rr)
+		}
+
+		return rrs
+	}
+
 	BeforeEach(func() {
 		ctx, cancelFn = context.WithCancel(context.Background())
 		DeferCleanup(cancelFn)
@@ -68,9 +81,28 @@ var _ = Describe("QueryCheckResolver", func() {
 				))
 			Expect(resp.Res.Response).Should(BeTrue())
 			Expect(resp.Res.Id).Should(Equal(request.Req.Id))
+			Expect(resp.Res.Opcode).Should(Equal(request.Req.Opcode))
 
 			Expect(m.Calls).Should(BeZero())
 		},
+		Entry("FORMERR for two questions (RFC 9619 §4)", func(query *dns.Msg) {
+			query.Question = append(query.Question, query.Question[0])
+		}, dns.RcodeFormatError),
+		Entry("FORMERR for no question", func(query *dns.Msg) { query.Question = nil }, dns.RcodeFormatError),
+		Entry("FORMERR for two answer records", func(query *dns.Msg) { query.Answer = records(2) }, dns.RcodeFormatError),
+		Entry("FORMERR for two authority records", func(query *dns.Msg) { query.Ns = records(2) }, dns.RcodeFormatError),
+		Entry("FORMERR for three additional records", func(query *dns.Msg) { query.Extra = records(3) }, dns.RcodeFormatError),
+		Entry("NOTIMP for the opcode UPDATE", func(query *dns.Msg) { query.Opcode = dns.OpcodeUpdate }, dns.RcodeNotImplemented),
+		Entry("NOTIMP for the opcode STATUS", func(query *dns.Msg) { query.Opcode = dns.OpcodeStatus }, dns.RcodeNotImplemented),
+		Entry("NOTIMP for another opcode, whatever its sections", func(query *dns.Msg) {
+			query.Opcode = dns.OpcodeUpdate
+			query.Question = nil
+		}, dns.RcodeNotImplemented),
+		Entry("FORMERR for two questions, whatever the EDNS version", func(query *dns.Msg) {
+			query.Question = append(query.Question, query.Question[0])
+			query.SetEdns0(1232, true)
+			query.IsEdns0().SetVersion(1)
+		}, dns.RcodeFormatError),
 		Entry("BADVERS for an EDNS version above 0 (RFC 6891 §6.1.3)", func(query *dns.Msg) {
 			query.SetEdns0(1232, true)
 			query.IsEdns0().SetVersion(1)
@@ -96,5 +128,12 @@ var _ = Describe("QueryCheckResolver", func() {
 		},
 		Entry("without an OPT record", func(*dns.Msg) {}),
 		Entry("with EDNS version 0", func(query *dns.Msg) { query.SetEdns0(1232, true) }),
+		Entry("with an OPT and a TSIG record", func(query *dns.Msg) {
+			query.SetEdns0(1232, true)
+			query.Extra = append(query.Extra, records(1)...)
+		}),
+		Entry("with a record in its answer section", func(query *dns.Msg) { query.Answer = records(1) }),
+		Entry("with a record in its authority section", func(query *dns.Msg) { query.Ns = records(1) }),
+		Entry("with the opcode NOTIFY", func(query *dns.Msg) { query.Opcode = dns.OpcodeNotify }),
 	)
 })

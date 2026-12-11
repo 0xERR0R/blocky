@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -139,8 +140,8 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 		http.Error(rw, err.Error(), http.StatusBadRequest)
 	}
 
-	// The DNS listeners refuse a message by its header before they unpack the rest, and so does
-	// DoH: a query with more than one question, for example, is a format error (RFC 9619 §4).
+	// As on the DNS listeners, a message that unpacks goes on: it is answered or refused below
+	// the rate limiter. One that does not unpack is refused here.
 	var header dns.Header
 	if err := binary.Read(bytes.NewReader(rawMsg), binary.BigEndian, &header); err != nil {
 		badRequest(err)
@@ -148,31 +149,31 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 		return
 	}
 
-	// Unpack sets the header of msg before the rest, so a refusal has it when the rest fails.
+	// The header of msg is set before the rest is unpacked, so a refusal has it when that fails.
 	msg := new(dns.Msg)
-	unpackErr := msg.Unpack(rawMsg)
+	unpackErr := unpackWhole(rawMsg, msg)
 
-	switch action := dns.DefaultMsgAcceptFunc(header); action {
-	case dns.MsgAccept:
-		if unpackErr != nil {
-			badRequest(unpackErr)
-
-			return
-		}
-	case dns.MsgIgnore:
+	switch action := dns.DefaultMsgAcceptFunc(header); {
+	case action == dns.MsgIgnore:
 		// the DNS listeners send no reply
 		http.Error(rw, "message is not a query", http.StatusBadRequest)
 
 		return
-	case dns.MsgReject, dns.MsgRejectNotImplemented:
-		// the reply of the DNS listeners: the header of the request with the RCODE, no sections
+	case unpackErr == nil:
+		// goes on to the resolver chain
+	case msg.Opcode != dns.OpcodeQuery, errors.Is(unpackErr, errRecordsMissing):
+		// as on the DNS listeners (handOn): by its header alone, for the refusal of the chain
+		msg = &dns.Msg{MsgHdr: msg.MsgHdr}
+	case action == dns.MsgAccept:
+		badRequest(unpackErr)
+
+		return
+	default:
+		// a query that cannot be unpacked, under a header that the DNS library refuses: its
+		// FORMERR, with the header of the request and no sections
 		m := &dns.Msg{MsgHdr: msg.MsgHdr}
 		m.SetRcodeFormatError(msg)
 		m.Zero = false
-
-		if action == dns.MsgRejectNotImplemented {
-			m.Opcode, m.Rcode = msg.Opcode, dns.RcodeNotImplemented
-		}
 
 		util.LogOnError(httpReq.Context(), "can't write message: ", httpMsgWriter{rw}.WriteMsg(m))
 

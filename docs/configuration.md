@@ -2131,6 +2131,11 @@ DNS64 adds overhead to DNS resolution:
 
 A query that Blocky does not serve is refused, on every listener, with the RCODE that says why:
 
+- NOTIMP for another opcode than QUERY and NOTIFY, whatever follows the header
+  ([RFC 8906 §3.1.4](https://www.rfc-editor.org/rfc/rfc8906#section-3.1.4))
+- FORMERR for a query with more than one question
+  ([RFC 9619 §4](https://www.rfc-editor.org/rfc/rfc9619#section-4)), none, more records than a query has, or
+  fewer than its header announces
 - FORMERR for a query with more than one OPT record
   ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1))
 - BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
@@ -2138,7 +2143,8 @@ A query that Blocky does not serve is refused, on every listener, with the RCODE
 
 Such a query is not resolved, and no upstream is asked for it. It takes a token of the
 [rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given
-above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+above the query log and the metrics, like that of `filtering` and `fqdnOnly`. Only a query that cannot be
+unpacked is answered outside the rate limit.
 
 ## Healthcheck
 
