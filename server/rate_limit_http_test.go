@@ -97,29 +97,40 @@ var _ = Describe("A query that the rate limiter drops", func() {
 		Eventually(func() int { return statistics.Stats().Summary.Dropped }).Should(Equal(1))
 	})
 
-	It("gets the status 429 from /api/query", func(ctx context.Context) {
-		srv := limited(ctx)
+	// A request that /api/query cannot read takes a token like a query: its 400 is no reply that
+	// a client over its limit gets.
+	DescribeTable("gets the status 429 from /api/query",
+		func(ctx context.Context, body string, status int) {
+			srv := limited(ctx)
 
-		impl, err := srv.createOpenAPIInterfaceImpl()
-		Expect(err).Should(Succeed())
+			impl, err := srv.createOpenAPIInterfaceImpl()
+			Expect(err).Should(Succeed())
 
-		router := createHTTPRouter(srv.cfg, impl)
+			router := createHTTPRouter(srv.cfg, impl)
 
-		ask := func() *httptest.ResponseRecorder {
-			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/query",
-				strings.NewReader(`{"query": "www.example.net", "type": "A"}`))
-			request.Header.Set("Content-Type", "application/json")
+			ask := func() *httptest.ResponseRecorder {
+				request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/query", strings.NewReader(body))
+				request.Header.Set("Content-Type", "application/json")
 
-			answer := httptest.NewRecorder()
-			router.ServeHTTP(answer, request)
+				answer := httptest.NewRecorder()
+				router.ServeHTTP(answer, request)
 
-			return answer
-		}
+				return answer
+			}
 
-		Expect(ask()).Should(HaveHTTPStatus(http.StatusOK))
-		Expect(ask()).Should(SatisfyAll(
-			HaveHTTPStatus(http.StatusTooManyRequests),
-			HaveHTTPBody("rate limit exceeded"),
-		))
-	})
+			Expect(ask()).Should(HaveHTTPStatus(status))
+			Expect(ask()).Should(SatisfyAll(
+				HaveHTTPStatus(http.StatusTooManyRequests),
+				HaveHTTPBody("rate limit exceeded"),
+			))
+
+			statistics, err := resolver.GetFromChainWithType[api.StatsProvider](srv.queryResolver)
+			Expect(err).Should(Succeed())
+
+			Eventually(func() int { return statistics.Stats().Summary.Dropped }).Should(Equal(1))
+		},
+		Entry("after a query, as before", `{"query": "www.example.net", "type": "A"}`, http.StatusOK),
+		Entry("after a type that is none", `{"query": "www.example.net", "type": "WRONGTYPE"}`, http.StatusBadRequest),
+		Entry("after a body that is no JSON", `{"query": `, http.StatusBadRequest),
+	)
 })

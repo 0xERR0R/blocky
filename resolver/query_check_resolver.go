@@ -38,7 +38,7 @@ func (*QueryCheckResolver) IsEnabled() bool {
 func (*QueryCheckResolver) LogConfig(logger *logrus.Entry) {
 	logger.Info("questions per query = 1")
 	logger.Info("EDNS version = 0")
-	logger.Info("OPT records per query = 1")
+	logger.Info("OPT records per query = 1, at the root name")
 }
 
 func (r *QueryCheckResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
@@ -56,10 +56,10 @@ func refusalRcode(query *dns.Msg) (rcode int, refused bool) {
 	case query.Opcode != dns.OpcodeQuery:
 		return dns.RcodeNotImplemented, true
 	// more than one question (RFC 9619 §4) or none (RFC 7873 §5.4), more records than a query
-	// has, or more than one OPT record (RFC 6891 §6.1.1)
+	// has, more than one OPT record (RFC 6891 §6.1.1), or one that is not at the root (§6.1.2)
 	case len(query.Question) != 1, len(query.Answer) > maxQueryAnswers,
 		len(query.Ns) > maxQueryAuthorities, len(query.Extra) > maxQueryAdditionals,
-		util.HasMultipleOptRecords(query):
+		util.HasMultipleOptRecords(query), util.HasMisnamedOptRecord(query):
 		return dns.RcodeFormatError, true
 	// an EDNS version that blocky does not implement (RFC 6891 §6.1.3)
 	case util.HasUnsupportedEdns0Version(query):

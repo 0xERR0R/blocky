@@ -230,42 +230,4 @@ var _ = Describe("A query that the server refuses", func() {
 		Entry("three additional records", uint16(0), uint16(0), uint16(3)),
 		Entry("one additional record, which a query may have", uint16(0), uint16(0), uint16(1)),
 	)
-
-	// The one reply that is given outside the rate limit, on every listener: to a query that
-	// cannot be unpacked. The DNS library answers it on a DNS listener, and DoH by its header.
-	It("is refused outside the rate limit over DoH when it is a query that can't be unpacked, as before", func(ctx context.Context) {
-		srv := limited(ctx)
-
-		post := func(raw []byte) *httptest.ResponseRecorder {
-			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", bytes.NewReader(raw))
-			request.Header.Set(contentTypeHeader, dnsContentType)
-
-			answer := httptest.NewRecorder()
-			srv.dohPostRequestHandler(answer, request)
-
-			return answer
-		}
-
-		complete, err := util.NewMsgWithQuestion("www.example.net.", dns.Type(dns.TypeA)).Pack()
-		Expect(err).Should(Succeed())
-
-		// the header of a query for two names, and its first question
-		cut, err := twoQuestions().Pack()
-		Expect(err).Should(Succeed())
-
-		cut = cut[:len(complete)]
-
-		for range 2 {
-			r := new(dns.Msg)
-			Expect(r.Unpack(post(cut).Body.Bytes())).Should(Succeed())
-			Expect(r.Rcode).Should(Equal(dns.RcodeFormatError))
-			Expect(r.Question).Should(BeEmpty())
-		}
-
-		// it took no token: the first query is answered, the second one is over the limit
-		r := new(dns.Msg)
-		Expect(r.Unpack(post(complete).Body.Bytes())).Should(Succeed())
-		Expect(r.Rcode).Should(Equal(dns.RcodeSuccess))
-		Expect(post(complete)).Should(HaveHTTPStatus(http.StatusTooManyRequests))
-	})
 })

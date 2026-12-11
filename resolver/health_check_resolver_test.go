@@ -167,5 +167,9 @@ var _ = Describe("HealthCheckResolver", func() {
 			query.SetEdns0(1232, false)
 			query.Extra = append(query.Extra, dns.Copy(query.IsEdns0()))
 		}),
+		Entry("an OPT record at another name than the root", func(query *dns.Msg) {
+			query.SetEdns0(1232, false)
+			query.IsEdns0().Hdr.Name = "example.com."
+		}),
 	)
 })
