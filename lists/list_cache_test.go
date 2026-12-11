@@ -177,7 +177,10 @@ var _ = Describe("ListCache", func() {
 				mockDownloader.On("DownloadFile", mock.Anything, mock.Anything).
 					Return(io.NopCloser(strings.NewReader("old-head.example\nold-tail.example\n")), nil).Once()
 				lists = map[string][]config.BytesSource{
-					"ads": {mockListSource(), config.TextBytesSource("healthy.example")},
+					"ads": {
+						{Type: config.BytesSourceTypeFile, From: filepath.Join(GinkgoT().TempDir(), "missing")},
+						mockListSource(), config.TextBytesSource("healthy.example"),
+					},
 				}
 			})
 
