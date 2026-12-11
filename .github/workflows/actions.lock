@@ -45,7 +45,7 @@ workflows:
         - 'yesolutions/mirror-action@v0.7.0'
     '.github/workflows/plumber.yml':
         - 'actions/checkout@v7.0.1'
-        - 'getplumber/plumber@v0.7.28'
+        - 'getplumber/plumber@v0.7.29'
     '.github/workflows/pr-title.yml':
         - 'amannn/action-semantic-pull-request@v6.1.4'
     '.github/workflows/release.yml':
@@ -174,9 +174,9 @@ dependencies:
         commit: 'sha1-99012661954931238ded8c8b007157a8430204e1'
         owner_id: 5429470
         repo_id: 288487894
-    'getplumber/plumber@v0.7.28':
-        ref: 'v0.7.28'
-        commit: 'sha1-f4a17c9125bcd3e401eb2400e025e53844c1e80f'
+    'getplumber/plumber@v0.7.29':
+        ref: 'v0.7.29'
+        commit: 'sha1-e18ebae58440cee6258b2d0b4cd079047d640c62'
         owner_id: 255179076
         repo_id: 1137327132
         uses:
