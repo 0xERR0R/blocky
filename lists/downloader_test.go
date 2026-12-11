@@ -220,6 +220,36 @@ var _ = Describe("Downloader", func() {
 				Expect(failedDownloadCountEvtChannel).Should(HaveLen(1))
 			})
 		})
+		When("attempts is 0", func() {
+			BeforeEach(func() {
+				sutConfig = config.Downloader{
+					Timeout:  config.Duration(2 * time.Second),
+					Attempts: 0,
+					Cooldown: config.Duration(time.Millisecond),
+				}
+			})
+			It("uses the default of 3 attempts instead of retrying until a download succeeds", func(ctx context.Context) {
+				downloadCtx, cancel := context.WithCancel(ctx)
+				DeferCleanup(cancel)
+
+				// A fourth request means the retries are unbounded: cancel so the spec ends.
+				var hits atomic.Int32
+				failingServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+					if hits.Add(1) > 3 {
+						cancel()
+					}
+					rw.WriteHeader(http.StatusNotFound)
+				}))
+				DeferCleanup(failingServer.Close)
+
+				reader, err := sut.DownloadFile(downloadCtx, failingServer.URL)
+
+				Expect(hits.Load()).Should(BeNumerically("==", 3))
+				Expect(err).Should(MatchError(ContainSubstring("got status code 404")))
+				Expect(reader).Should(BeNil())
+				Expect(failedDownloadCountEvtChannel).Should(HaveLen(3))
+			})
+		})
 		When("DNS resolution of passed URL fails", func() {
 			BeforeEach(func() {
 				sutConfig = config.Downloader{
