@@ -9,9 +9,9 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// What a query may have besides its one question: a NOTIFY has an SOA record in its answer
-// section (RFC 1996 §3.7), an IXFR query one in its authority section (RFC 1995 §3), and the OPT
-// and the TSIG record are additional records.
+// What a query may have besides its one question: an IXFR query has an SOA record in its
+// authority section (RFC 1995 §3), and the OPT and the TSIG record are additional records. One
+// answer record is the count of the DNS library, with which a listener let a query through.
 const (
 	maxQueryAnswers     = 1
 	maxQueryAuthorities = 1
@@ -52,8 +52,8 @@ func (r *QueryCheckResolver) Resolve(ctx context.Context, request *model.Request
 // refusalRcode returns the RCODE that query is refused with, if blocky does not serve it.
 func refusalRcode(query *dns.Msg) (rcode int, refused bool) {
 	switch {
-	// another opcode (RFC 1035 §4.1.1)
-	case query.Opcode != dns.OpcodeQuery && query.Opcode != dns.OpcodeNotify:
+	// another opcode (RFC 1035 §4.1.1): a NOTIFY too, which blocky does not implement (RFC 1996 §3.12)
+	case query.Opcode != dns.OpcodeQuery:
 		return dns.RcodeNotImplemented, true
 	// more than one question (RFC 9619 §4) or none (RFC 7873 §5.4), more records than a query
 	// has, or more than one OPT record (RFC 6891 §6.1.1)
