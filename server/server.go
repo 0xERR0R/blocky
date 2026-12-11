@@ -967,6 +967,12 @@ func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWri
 	// up front: every reply is formed for that, not for the mutated request.
 	query := newClientQuery(request)
 
+	// A client that pads its query gets a padded reply, over an encrypted transport only: an
+	// implementation "MUST NOT use this option if the DNS transport is not encrypted" (RFC 7830 §6).
+	if util.GetEdns0Option[*dns.EDNS0_PADDING](request.Req) != nil {
+		query.padTo = paddedSize(w, request.Req)
+	}
+
 	response, err := s.resolveQuery(ctx, request, query)
 	switch {
 	case errors.Is(err, resolver.ErrRateLimited):
@@ -980,6 +986,26 @@ func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWri
 		err := w.WriteMsg(response.Res)
 		util.LogOnError(ctx, "can't write message: ", err)
 	}
+}
+
+// paddedSize returns the most that the padded reply to query may be long over w: the payload size
+// of the query over DNS over TLS (RFC 7830 §4), any length over DNS over HTTPS whose TLS this
+// server ends (RFC 8484 §6), and 0 where it does not know the transport to be encrypted.
+func paddedSize(w msgWriter, query *dns.Msg) int {
+	switch w := w.(type) {
+	case httpMsgWriter:
+		// what a proxy in front does with a request that came over plain HTTP is not known here
+		if w.encrypted {
+			return dns.MaxMsgSize
+		}
+	case dns.ConnectionStater:
+		if opt := query.IsEdns0(); opt != nil && w.ConnectionState() != nil {
+			// "Values lower than 512 MUST be treated as equal to 512" (RFC 6891 §6.2.3)
+			return max(int(opt.UDPSize()), dns.MinMsgSize)
+		}
+	}
+
+	return 0
 }
 
 // resolve returns the response to request, formed for the query as the client sent it.
@@ -1006,13 +1032,10 @@ func (s *Server) resolveQuery(
 
 	defer cancel()
 
-	// Blocky doesn't implement DNS Cookies (RFC 7873), so a Server Cookie a client returns is one
-	// an upstream issued and blocky can neither validate nor reissue it. Forwarding it is worse
-	// than dropping it: it is likely to reach a different upstream than the one that issued it
-	// (`parallel_best` picks at random), which can't validate it either and may answer BADCOOKIE.
-	// The OPT record itself is kept, since it still carries the DO bit and the buffer size the
-	// client advertised.
-	util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_COOKIE](request.Req)
+	// An option that is between two hosts only (a DNS Cookie, a TCP keepalive timeout, padding,
+	// NSID) is not sent on to an upstream, which is another host. The OPT record and its other
+	// options are kept. Every query that a resolver makes for the client is made from this one.
+	util.RemoveEdns0HopOptions(request.Req)
 
 	switch {
 	case len(request.Req.Question) != 1:

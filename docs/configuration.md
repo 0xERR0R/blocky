@@ -122,6 +122,15 @@ All values in this section are optional.
         - tls
     ```
 
+A client that pads its query over DoT or DoH (the EDNS Padding option,
+[RFC 7830](https://www.rfc-editor.org/rfc/rfc7830)) gets a padded reply: Blocky pads it to a multiple of 468 octets
+([RFC 8467 §4.1](https://www.rfc-editor.org/rfc/rfc8467#section-4.1)). Over DoT the padded reply stays within the
+payload size that the query advertises ([RFC 7830 §4](https://www.rfc-editor.org/rfc/rfc7830#section-4)): where the
+next multiple of 468 is beyond that size the reply is padded up to it, and a reply that has no room for the option is
+not padded. Over DoH that size is ignored ([RFC 8484 §6](https://www.rfc-editor.org/rfc/rfc8484#section-6)). Replies
+over plain DNS are not padded, and neither are replies over DoH when the request reached Blocky over plain HTTP, for
+example behind a proxy that ends TLS ([RFC 7830 §6](https://www.rfc-editor.org/rfc/rfc7830#section-6)).
+
 ## Logging configuration
 
 All logging options are optional.
