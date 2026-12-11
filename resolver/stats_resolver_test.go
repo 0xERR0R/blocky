@@ -85,6 +85,21 @@ var _ = Describe("StatsResolver", func() {
 			Expect(namesOf(res.TopClients)).Should(ContainElement("client1"))
 		})
 
+		It("records a BADVERS under that name, which the RCODE 16 has in a message", func(ctx context.Context) {
+			start(ctx)
+
+			badVersion := new(dns.Msg)
+			badVersion.Rcode = dns.RcodeBadVers
+			m.On("Resolve", mock.Anything).Return(&Response{Res: badVersion, RType: ResponseTypeREJECTED}, nil)
+
+			_, err := sut.Resolve(ctx, newRequestWithClient("example.com.", A, "1.2.3.4", "client1"))
+			Expect(err).Should(Succeed())
+
+			Eventually(func() map[string]int {
+				return sut.Stats().ByResponseCode
+			}).Should(HaveKeyWithValue("BADVERS", 1))
+		})
+
 		It("records a rate-limiter drop as dropped", func(ctx context.Context) {
 			start(ctx)
 			m.On("Resolve", mock.Anything).Return(nil, ErrRateLimited)
