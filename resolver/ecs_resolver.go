@@ -87,6 +87,61 @@ func (r *ECSClientResolver) LogConfig(logger *logrus.Entry) {
 	logger.Infof("use ECS subnet as client = %t", r.cfg.UseAsClient)
 }
 
+// ECSRefusalResolver refuses a request whose EDNS Client Subnet option is not used (see
+// unusedOption). It is below the resolvers that count and log a query, and above every resolver
+// that answers one.
+type ECSRefusalResolver struct {
+	configurable[*config.ECS]
+	NextResolver
+	typed
+}
+
+// NewECSRefusalResolver creates a new resolver instance which refuses an ECS option that is not used
+func NewECSRefusalResolver(cfg config.ECS) ChainedResolver {
+	return &ECSRefusalResolver{
+		configurable: withConfig(&cfg),
+		typed:        withType("ecs_refusal"),
+	}
+}
+
+// Resolve refuses the request if its ECS option is not used: "If, for any reason, the Intermediate
+// Nameserver does not want to use the information in an ECS option it receives [...], it SHOULD
+// drop the query and return a REFUSED response" (RFC 7871 §7.5; §7.1.1 and §7.3.2 say the same).
+func (r *ECSRefusalResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
+	if unusedOption(r.cfg, request) {
+		return model.NewResponseWithRcode(request, dns.RcodeRefused, model.ResponseTypeECSREFUSED,
+			"ECS option not used"), nil
+	}
+
+	return r.next.Resolve(ctx, request)
+}
+
+// IsEnabled implements `config.Configurable`: ECS is in use, and a client's option is not sent on
+func (r *ECSRefusalResolver) IsEnabled() bool {
+	return r.cfg.IsEnabled() && !r.cfg.Forward
+}
+
+// LogConfig implements `config.Configurable`.
+func (r *ECSRefusalResolver) LogConfig(logger *logrus.Entry) {
+	logger.Info("a query with an ECS option that is not used is refused")
+}
+
+// unusedOption reports whether the query of request has an ECS option that is not used: ECS is
+// on, ecs.forward is off, and the option names another network than the client's (the option's
+// own address once ecs.useAsClient took it). One without address bits names none (RFC 7871 §7.5).
+func unusedOption(cfg *config.ECS, request *model.Request) bool {
+	so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+	if so == nil || !cfg.IsEnabled() || cfg.Forward {
+		return false
+	}
+
+	// the address families are compared before the networks: no IPv6 subnet holds an IPv4 address
+	named := ClientSubnet(so)
+
+	return named.IsValid() && !named.Addr().IsUnspecified() &&
+		!named.Contains(ClientAddress(cfg, so, request.ClientIP))
+}
+
 // ECSResolver is responsible for adding the EDNS Client Subnet information as EDNS0 option.
 type ECSResolver struct {
 	configurable[*config.ECS]
