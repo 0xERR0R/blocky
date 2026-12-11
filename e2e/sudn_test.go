@@ -8,6 +8,7 @@ import (
 	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/types"
 	"github.com/testcontainers/testcontainers-go"
 )
 
@@ -37,6 +38,7 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 			`PTR _matter._tcp.default.service.arpa/NOERROR("PTR device._matter._tcp.default.service.arpa. 300")`,
 			`AAAA host.default.service.arpa/NOERROR("AAAA fd00::1 300")`,
 			`DS service.arpa/NOERROR("DS 12345 8 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF 300")`,
+			`DS 64.100.in-addr.arpa/NOERROR("DS 11111 8 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF 300")`,
 			`DS default.service.arpa/NOERROR("DS 54321 8 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF 300")`,
 		)
 		Expect(err).Should(Succeed())
@@ -94,6 +96,16 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 				Expect(err).Should(Succeed())
 				Expect(resp.Rcode).Should(Equal(dns.RcodeNameError))
 				Expect(resp.Answer).Should(BeEmpty())
+				Expect(resp.Ns).Should(ConsistOf(beZoneSOA("64.100.in-addr.arpa.")))
+			})
+
+			It("should answer DS queries for the zone apex locally", func(ctx context.Context) {
+				msg := util.NewMsgWithQuestion("64.100.in-addr.arpa.", DS)
+				resp, err := doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Answer).Should(BeEmpty())
+				Expect(resp.Ns).Should(BeEmpty())
 			})
 
 			It("should forward PTR outside of the range to upstream", func(ctx context.Context) {
@@ -101,6 +113,35 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 				Expect(doDNSRequest(ctx, blocky, msg)).
 					Should(BeDNSRecord("1.0.128.100.in-addr.arpa.", PTR, "public.example."))
 			})
+		})
+	})
+
+	Describe("A zone mapped with conditional below a locally-served zone", func() {
+		BeforeEach(func(ctx context.Context) {
+			blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
+				upstreams:
+				  groups:
+				    default:
+				      - moka
+				conditional:
+				  mapping:
+				    0.0.64.100.in-addr.arpa: moka
+				`))
+			Expect(err).Should(Succeed())
+		})
+
+		It("should answer NODATA, not NXDOMAIN, for the names above it", func(ctx context.Context) {
+			msg := util.NewMsgWithQuestion("0.64.100.in-addr.arpa.", PTR)
+			resp, err := doDNSRequest(ctx, blocky, msg)
+			Expect(err).Should(Succeed())
+			Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))
+			Expect(resp.Answer).Should(BeEmpty())
+			Expect(resp.Ns).Should(ConsistOf(beZoneSOA("64.100.in-addr.arpa.")))
+
+			msg = util.NewMsgWithQuestion("1.64.100.in-addr.arpa.", PTR)
+			resp, err = doDNSRequest(ctx, blocky, msg)
+			Expect(err).Should(Succeed())
+			Expect(resp.Rcode).Should(Equal(dns.RcodeNameError))
 		})
 	})
 
@@ -151,6 +192,45 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 				Expect(err).Should(Succeed())
 				Expect(resp.Rcode).Should(Equal(dns.RcodeNameError))
 				Expect(resp.Answer).Should(BeEmpty())
+			})
+		})
+
+		When("custom DNS has a name in the zone", func() {
+			BeforeEach(func(ctx context.Context) {
+				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
+					upstreams:
+					  groups:
+					    default:
+					      - moka
+					customDNS:
+					  filterUnmappedTypes: false
+					  mapping:
+					    nas.service.arpa: 192.168.178.5
+					`))
+				Expect(err).Should(Succeed())
+			})
+
+			It("should answer NODATA, not NXDOMAIN, for its other types, its reverse name and the names above that", func(ctx context.Context) {
+				msg := util.NewMsgWithQuestion("nas.service.arpa.", AAAA)
+				resp, err := doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Answer).Should(BeEmpty())
+				Expect(resp.Ns).Should(ConsistOf(beZoneSOA("service.arpa.")))
+
+				msg = util.NewMsgWithQuestion("5.178.168.192.in-addr.arpa.", dns.Type(dns.TypeSOA))
+				resp, err = doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Answer).Should(BeEmpty())
+				Expect(resp.Ns).Should(ConsistOf(beZoneSOA("168.192.in-addr.arpa.")))
+
+				msg = util.NewMsgWithQuestion("178.168.192.in-addr.arpa.", PTR)
+				resp, err = doDNSRequest(ctx, blocky, msg)
+				Expect(err).Should(Succeed())
+				Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Answer).Should(BeEmpty())
+				Expect(resp.Ns).Should(ConsistOf(beZoneSOA("168.192.in-addr.arpa.")))
 			})
 		})
 
@@ -338,3 +418,12 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 		})
 	})
 })
+
+// beZoneSOA matches the SOA record blocky synthesizes for a locally-served zone.
+func beZoneSOA(zone string) types.GomegaMatcher {
+	return SatisfyAll(
+		BeAssignableToTypeOf(&dns.SOA{}),
+		WithTransform(func(rr dns.RR) string { return rr.Header().Name }, Equal(zone)),
+		WithTransform(func(rr dns.RR) uint32 { return rr.Header().Ttl }, BeNumerically(">", 0)),
+	)
+}

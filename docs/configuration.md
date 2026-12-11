@@ -1607,25 +1607,35 @@ Some RFCs have optional recommendations, which are configurable as described bel
 However, you can completely deactivate the blocking of SUDN by setting enable to false.
 Warning! You should only disable this if your upstream DNS server is local, as it shouldn't be disabled for remote upstreams.
 
-This includes reverse lookups for addresses that have no names in the public DNS
-([RFC 6303](https://www.rfc-editor.org/rfc/rfc6303)): private and shared IPv4 addresses, IPv4 and IPv6 link-local
-addresses, locally assigned IPv6 unique local addresses (`fd00::/8`), the documentation prefixes `192.0.2.0/24`,
-`198.51.100.0/24`, `203.0.113.0/24` and `2001:db8::/32`, `0.0.0.0/8`, `255.255.255.255` and `::`. They are answered
-locally with NXDOMAIN and never forwarded upstream. If a local server has names for such addresses, for example the
-router of a LAN, map the reverse zone to it with [`conditional`](#conditional-dns-resolution).
-
 This also covers [RFC 9462 (Discovery of Designated Resolvers)](https://www.rfc-editor.org/rfc/rfc9462): queries
 for any name in `resolver.arpa.` (e.g. `_dns.resolver.arpa.`) are answered locally with NODATA and never
 forwarded upstream. Without this, stub resolvers (notably recent iOS/Android) can pick up a DDR answer from the
 upstream and silently upgrade to that upstream, bypassing blocky.
 
-The locally-served zones `home.arpa.` ([RFC 8375](https://www.rfc-editor.org/rfc/rfc8375)) and `service.arpa.`
-([RFC 9665](https://www.rfc-editor.org/rfc/rfc9665), used by Thread and Matter devices) are answered locally as
-empty zones: NODATA at the zone apex, NXDOMAIN for every name below it. Only DS queries for the zone apex are
-forwarded, so DNSSEC-validating clients receive the parent zone's proof that the zones are unsigned. If a local
-server answers these zones, for example a router or a Thread border router acting as SRP registrar for
-`default.service.arpa.`, map the zone to it with [`conditional`](#conditional-dns-resolution). Conditional mappings
-take precedence over this handling, so the rest of the special-use domain protection stays enabled.
+The following zones from the [IANA Locally-Served DNS Zones
+registry](https://www.iana.org/assignments/locally-served-dns-zones/) are answered locally as empty zones ([RFC
+6303](https://www.rfc-editor.org/rfc/rfc6303)): the private and shared IPv4 reverse zones (`10.in-addr.arpa.`,
+`16.172.in-addr.arpa.` to `31.172.in-addr.arpa.`, `168.192.in-addr.arpa.`, `64.100.in-addr.arpa.` to
+`127.100.in-addr.arpa.`), the link-local reverse zones (`254.169.in-addr.arpa.`, `8.e.f.ip6.arpa.` to
+`b.e.f.ip6.arpa.`), the other reverse zones of the registry (`0.in-addr.arpa.`, `255.255.255.255.in-addr.arpa.`, the
+zone of `::`, `d.f.ip6.arpa.` for locally assigned unique local addresses, and the documentation prefixes
+`2.0.192.in-addr.arpa.`, `100.51.198.in-addr.arpa.`, `113.0.203.in-addr.arpa.` and `8.b.d.0.1.0.0.2.ip6.arpa.`),
+`home.arpa.` ([RFC 8375](https://www.rfc-editor.org/rfc/rfc8375)) and `service.arpa.` ([RFC
+9665](https://www.rfc-editor.org/rfc/rfc9665), used by Thread and Matter devices). The zone apex holds only an SOA
+record, every name below it is NXDOMAIN, and negative answers carry the zone's SOA with a TTL of 5 minutes, so
+downstream caches can cache them. A name in these zones that [custom DNS](#custom-dns) or the [hosts file](#hosts-file)
+has records for, including the reverse name of its address, exists: queries for its other types get NODATA instead. The
+names above it in the zone, and those above a zone mapped or rewritten with `conditional` or custom DNS, exist as well,
+so they get NODATA rather than NXDOMAIN. For `home.arpa.` and `service.arpa.`, DS queries for the zone apex are
+forwarded, as their RFCs require, so DNSSEC-validating clients receive the parent zone's proof that the zones are
+unsigned. For the reverse zones they are answered locally with NODATA, because many public resolvers answer them without
+that proof. DNSSEC-validating clients behind blocky need these reverse zones as negative trust anchors or local zones,
+which most validators configure by default.
+
+If a local server answers one of these zones, for example a router for the reverse zone of its LAN, or a Thread
+border router acting as SRP registrar for `default.service.arpa.`, map the zone to it with
+[`conditional`](#conditional-dns-resolution). Conditional mappings take precedence over this handling, so the rest of
+the special-use domain protection stays enabled.
 
 Configuration parameters:
 

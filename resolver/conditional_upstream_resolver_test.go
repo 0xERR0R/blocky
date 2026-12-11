@@ -218,6 +218,37 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 		})
 	})
 
+	Describe("Ancestors of mapped domains in arpa", func() {
+		BeforeEach(func() {
+			sutConfig.Mapping.Upstreams["0.0.10.In-Addr.Arpa"] = sutConfig.Mapping.Upstreams["other.box"]
+			sutConfig.Mapping.Upstreams[`nas\.floor.home.arpa`] = sutConfig.Mapping.Upstreams["other.box"]
+			sutConfig.Rewrite = map[string]string{"fritz.lan.home.arpa": "fritz.box"}
+		})
+
+		DescribeTable("marks a query passed on to the next resolver for an ancestor as one for an existing name",
+			func(qName string, hasLocalRecords bool) {
+				_, err := sut.Resolve(ctx, newRequest(qName, PTR))
+				Expect(err).Should(Succeed())
+				m.AssertExpectations(GinkgoT())
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(Equal(hasLocalRecords))
+			},
+			Entry("an ancestor", "0.10.in-addr.arpa.", true),
+			Entry("an ancestor in upper case", "0.10.IN-ADDR.ARPA.", true),
+			Entry("a sibling of an ancestor", "1.10.in-addr.arpa.", false),
+			Entry("a rewrite key", "fritz.lan.home.arpa.", true),
+			Entry("an ancestor of a rewrite key", "lan.home.arpa.", true),
+			Entry("a sibling of a rewrite key", "other.lan.home.arpa.", false),
+			Entry("the parent of a domain with an escaped dot", "home.arpa.", true),
+			Entry("a name split at an escaped dot", "floor.home.arpa.", false),
+		)
+
+		It("still sends a query for the mapped domain to its upstream", func() {
+			Expect(sut.Resolve(ctx, newRequest("1.0.0.10.in-addr.arpa.", A))).
+				Should(BeDNSRecord("1.0.0.10.in-addr.arpa.", A, "192.192.192.192"))
+			Expect(m.Calls).Should(BeEmpty())
+		})
+	})
+
 	When("upstream is invalid", func() {
 		It("succeeds with bootstrap resolver during construction", func() {
 			b := newTestBootstrap(ctx, &dns.Msg{Rcode: dns.RcodeServerFailure})
@@ -312,6 +343,8 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 						))
 
 				Expect(*seen).Should(Equal("www.source.test."))
+				// the name is in a mapped zone: the rest of the chain must not deny it
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
 			})
 		})
 
@@ -332,6 +365,36 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 					Should(HaveResponseType(ResponseTypeRESOLVED))
 
 				Expect(*seen).Should(Equal("www.source.test."))
+				// the mapped upstream didn't deny the name: the rest of the chain must not either
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
+			})
+		})
+
+		When("the mapped upstream answers NXDOMAIN and fallbackUpstream is set", func() {
+			BeforeEach(func() {
+				nxUpstream := NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) (response *dns.Msg) {
+					response = new(dns.Msg)
+					response.SetRcode(request, dns.RcodeNameError)
+
+					return response
+				})
+
+				sutConfig.FallbackUpstream = true
+				sutConfig.Mapping.Upstreams["nx.box"] = []config.Upstream{nxUpstream.Start()}
+				sutConfig.Rewrite = map[string]string{"source.test": "nx.box"}
+			})
+
+			It("asks the next resolver without marking the name as one with local records", func() {
+				var seen *string
+
+				m, seen = newRecordingResolver(A, "192.192.192.192")
+				sut.Next(m)
+
+				_, err := sut.Resolve(ctx, newRequest("www.source.test.", A))
+				Expect(err).Should(Succeed())
+
+				Expect(*seen).Should(Equal("www.source.test."))
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeFalse())
 			})
 		})
 

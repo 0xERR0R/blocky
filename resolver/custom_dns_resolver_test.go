@@ -287,6 +287,18 @@ var _ = Describe("CustomDNSResolver", func() {
 					// delegate was executed
 					m.AssertExpectations(GinkgoT())
 				})
+				It("marks a query for an unmapped type as one for a name with local records", func() {
+					_, err := sut.Resolve(ctx, newRequest("sub.custom.domain.", AAAA))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
+				})
+				It("doesn't mark a query for an unknown name", func() {
+					_, err := sut.Resolve(ctx, newRequest("unknown.domain.", AAAA))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeFalse())
+				})
 			})
 		})
 		When("Ip 6 mapping is defined for custom domain ", func() {
@@ -875,6 +887,67 @@ var _ = Describe("CustomDNSResolver", func() {
 				})
 			})
 		})
+		When("a query for another type than PTR is received for a reverse name", func() {
+			It("calls the next resolver, marking the name as one with local records", func() {
+				_, err := sut.Resolve(ctx, newRequest("123.143.168.192.IN-ADDR.ARPA.", dns.Type(dns.TypeSOA)))
+				Expect(err).Should(Succeed())
+				m.AssertExpectations(GinkgoT())
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
+			})
+			It("doesn't mark the reverse name of an unmapped address", func() {
+				_, err := sut.Resolve(ctx, newRequest("9.9.9.10.in-addr.arpa.", dns.Type(dns.TypeSOA)))
+				Expect(err).Should(Succeed())
+				m.AssertExpectations(GinkgoT())
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeFalse())
+			})
+		})
+		When("a query is received for an ancestor in arpa of a mapped name", func() {
+			BeforeEach(func() {
+				cfg.Mapping["nas.floor.home.arpa"] = []dns.RR{&dns.A{A: net.ParseIP("192.168.178.5")}}
+				cfg.Mapping["public.home.arpa"] = []dns.RR{&dns.A{A: net.ParseIP("8.8.4.5")}}
+				cfg.Rewrite = map[string]string{"custom.lan.home.arpa": "custom.domain"}
+			})
+
+			DescribeTable("calls the next resolver, marking the name as one with local records",
+				func(qName string, hasLocalRecords bool) {
+					_, err := sut.Resolve(ctx, newRequest(qName, dns.Type(dns.TypeSOA)))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(Equal(hasLocalRecords))
+				},
+				Entry("of the mapped name", "Floor.Home.Arpa.", true),
+				Entry("of its reverse name", "178.168.192.in-addr.arpa.", true),
+				Entry("of an unmapped address", "177.168.192.in-addr.arpa.", false),
+				Entry("of the reverse name of another mapped private address", "143.168.192.in-addr.arpa.", true),
+				Entry("of a public address", "4.8.8.in-addr.arpa.", false),
+				Entry("of no name", "other.home.arpa.", false),
+				Entry("a rewrite key", "custom.lan.home.arpa.", true),
+				Entry("of a rewrite key", "lan.home.arpa.", true),
+			)
+		})
+		When("a CNAME target is resolved by the next resolver", func() {
+			BeforeEach(func() {
+				cfg.Mapping["nas.floor.home.arpa"] = []dns.RR{&dns.A{A: net.ParseIP("192.168.178.5")}}
+				cfg.Mapping["to-ancestor.example"] = []dns.RR{&dns.CNAME{Target: "floor.home.arpa."}}
+				cfg.Mapping["to-reverse.example"] = []dns.RR{&dns.CNAME{Target: "5.178.168.192.in-addr.arpa."}}
+				cfg.Mapping["to-absent.example"] = []dns.RR{&dns.CNAME{Target: "other.home.arpa."}}
+			})
+
+			DescribeTable("marks the target request as one for a name with local records if the target exists",
+				func(alias, target string, hasLocalRecords bool) {
+					_, err := sut.Resolve(ctx, newRequest(alias, A))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+
+					targetRequest := m.Calls[0].Arguments.Get(0).(*Request)
+					Expect(targetRequest.Req.Question[0].Name).Should(Equal(target))
+					Expect(targetRequest.HasLocalRecords).Should(Equal(hasLocalRecords))
+				},
+				Entry("an ancestor of a mapped name", "to-ancestor.example.", "floor.home.arpa.", true),
+				Entry("the reverse name of a mapped address", "to-reverse.example.", "5.178.168.192.in-addr.arpa.", true),
+				Entry("a name without records", "to-absent.example.", "other.home.arpa.", false),
+			)
+		})
 		When("Reverse DNS request uses a different case", func() {
 			It("should resolve the defined domain name", func() {
 				By("ipv4", func() {
@@ -1002,6 +1075,7 @@ var _ = Describe("CustomDNSResolver", func() {
 						))
 
 				Expect(*seen).Should(Equal("www.source.test."))
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
 			})
 		})
 
