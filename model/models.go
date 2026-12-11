@@ -2,6 +2,7 @@ package model
 
 //go:generate go tool go-enum -f=$GOFILE --marshal --names
 import (
+	"errors"
 	"net"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 // SYNTHESIZED // the response was synthesized by DNS64
 // REBIND // the answer was blocked by the DNS rebinding protection
 // BOGUS // the answer failed DNSSEC validation
+// REJECTED // the query was refused as one that blocky does not serve
 // )
 type ResponseType int
 
@@ -56,6 +58,9 @@ func (t ResponseType) ToExtendedErrorCode() uint16 {
 		return dns.ExtendedErrorCodeFiltered
 	case ResponseTypeSYNTHESIZED:
 		return dns.ExtendedErrorCodeForgedAnswer
+	// the RCODE of the refusal says why
+	case ResponseTypeREJECTED:
+		return dns.ExtendedErrorCodeOther
 	default:
 		return dns.ExtendedErrorCodeOther
 	}
@@ -78,6 +83,10 @@ type Response struct {
 // UDP // is the UDP protocol
 // )
 type RequestProtocol uint8
+
+// ErrRateLimited is the error of a query that the rate limiter dropped. Its client gets no
+// reply, or the HTTP status 429 where the transport owes it a response.
+var ErrRateLimited = errors.New("client rate-limited")
 
 // Request represents client's DNS request
 type Request struct {

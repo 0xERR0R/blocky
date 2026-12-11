@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"time"
 
 	"github.com/0xERR0R/blocky/model"
@@ -147,7 +150,22 @@ var _ = Describe("API implementation tests", func() {
 				Expect(err).Should(MatchError(expectedErr))
 			})
 
-			It("should return 400 on wrong parameter", func() {
+			It("should return 429 when the rate limiter dropped the query", func() {
+				querierMock.On("Query", ctx, "", net.IP(nil), "example.com.", A).
+					Return(nil, fmt.Errorf("query resolution failed: %w", model.ErrRateLimited))
+
+				resp, err := sut.Query(ctx, QueryRequestObject{
+					Body: &ApiQueryRequest{
+						Query: "example.com", Type: "A",
+					},
+				})
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(Equal(Query429TextResponse("rate limit exceeded")))
+			})
+
+			It("should return 400 on wrong parameter, and count the request for the rate limit", func() {
+				querierMock.On("Refuse", ctx, "", net.IP(nil)).Return(nil).Once()
+
 				resp, err := sut.Query(ctx, QueryRequestObject{
 					Body: &ApiQueryRequest{
 						Query: "google.com",
@@ -158,6 +176,57 @@ var _ = Describe("API implementation tests", func() {
 				var resp400 Query400TextResponse
 				Expect(resp).Should(BeAssignableToTypeOf(resp400))
 				Expect(resp).Should(Equal(Query400TextResponse("unknown query type 'WRONGTYPE'")))
+			})
+
+			It("should return 429 on wrong parameter when the client is over its rate limit", func() {
+				querierMock.On("Refuse", ctx, "", net.IP(nil)).
+					Return(fmt.Errorf("query resolution failed: %w", model.ErrRateLimited)).Once()
+
+				resp, err := sut.Query(ctx, QueryRequestObject{
+					Body: &ApiQueryRequest{
+						Query: "google.com",
+						Type:  "WRONGTYPE",
+					},
+				})
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(Equal(Query429TextResponse("rate limit exceeded")))
+			})
+
+			Describe("over HTTP", func() {
+				clientIP := net.ParseIP("192.0.2.7")
+
+				post := func(body string) *httptest.ResponseRecorder {
+					rtr := chi.NewRouter()
+					RegisterOpenAPIEndpoints(rtr, sut)
+
+					request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/query", strings.NewReader(body))
+					request.Header.Set("Content-Type", "application/json")
+					request.Host = "blocky.localhost"
+					request.RemoteAddr = net.JoinHostPort(clientIP.String(), "40000")
+
+					answer := httptest.NewRecorder()
+					rtr.ServeHTTP(answer, request)
+
+					return answer
+				}
+
+				It("should count a body that is no JSON for the rate limit of the client that sent it", func() {
+					querierMock.On("Refuse", mock.Anything, "blocky.localhost", clientIP).Return(nil).Once()
+					Expect(post("{")).Should(HaveHTTPStatus(http.StatusBadRequest))
+
+					querierMock.On("Refuse", mock.Anything, "blocky.localhost", clientIP).Return(model.ErrRateLimited).Once()
+					Expect(post("{")).Should(SatisfyAll(
+						HaveHTTPStatus(http.StatusTooManyRequests),
+						HaveHTTPBody("rate limit exceeded"),
+					))
+				})
+
+				It("should return 500 for a query that fails, as before", func() {
+					querierMock.On("Query", mock.Anything, "blocky.localhost", clientIP, "example.com.", A).
+						Return(nil, errors.New("test"))
+
+					Expect(post(`{"query": "example.com", "type": "A"}`)).Should(HaveHTTPStatus(http.StatusInternalServerError))
+				})
 			})
 		})
 	})

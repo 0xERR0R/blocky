@@ -89,6 +89,37 @@ var _ = Describe("Client identity for queries answered at the head of the chain"
 			"example.", dns.Type(dns.TypeA), model.ResponseTypeNOTFQDN),
 	)
 
+	DescribeTable("records a query that blocky does not serve as REJECTED, under the client name",
+		func(ctx context.Context, adapt func(query *dns.Msg), rcode string) {
+			srv := newServer(ctx, func(*config.Config) {})
+
+			query := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA))
+			adapt(query)
+
+			resp, err := srv.queryResolver.Resolve(ctx, &model.Request{ClientIP: clientIP, Req: query, RequestTS: time.Now()})
+			Expect(err).Should(Succeed())
+			Expect(resp.RType).Should(Equal(model.ResponseTypeREJECTED))
+
+			provider, err := resolver.GetFromChainWithType[api.StatsProvider](srv.queryResolver)
+			Expect(err).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				result := provider.Stats()
+				g.Expect(result.TopClients).Should(ConsistOf(stats.NameCount{Name: clientName, Count: 1}))
+				g.Expect(result.ByResponseType).Should(Equal(map[string]int{"REJECTED": 1}))
+				g.Expect(result.ByResponseCode).Should(Equal(map[string]int{rcode: 1}))
+				g.Expect(result.Summary.Filtered).Should(Equal(1))
+			}).Should(Succeed())
+		},
+		Entry("an EDNS version above 0", func(query *dns.Msg) {
+			query.SetEdns0(1232, false)
+			query.IsEdns0().SetVersion(1)
+		}, "BADVERS"),
+		Entry("two questions", func(query *dns.Msg) { query.Question = append(query.Question, query.Question[0]) }, "FORMERR"),
+		Entry("no question", func(query *dns.Msg) { query.Question = nil }, "FORMERR"),
+		Entry("another opcode", func(query *dns.Msg) { query.Opcode = dns.OpcodeUpdate }, "NOTIMP"),
+	)
+
 	// The rate limiter deliberately stays above the client-name lookup so that its bucket
 	// key remains the connection's source IP (see the chain in createQueryResolver), which
 	// leaves the dropped queries without a client name.

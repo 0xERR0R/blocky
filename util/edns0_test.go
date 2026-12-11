@@ -301,4 +301,47 @@ var _ = Describe("EDNS0 utils", func() {
 			})
 		})
 	})
+
+	Describe("HasMultipleOptRecords", func() {
+		It("should be true only for more than one OPT record", func() {
+			msg := new(dns.Msg)
+			Expect(HasMultipleOptRecords(msg)).Should(BeFalse())
+
+			msg.SetEdns0(1232, false)
+			msg.Extra = append(msg.Extra, &dns.TXT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeTXT}})
+			Expect(HasMultipleOptRecords(msg)).Should(BeFalse())
+
+			msg.Extra = append(msg.Extra, dns.Copy(msg.IsEdns0()))
+			Expect(HasMultipleOptRecords(msg)).Should(BeTrue())
+		})
+	})
+
+	Describe("HasMisnamedOptRecord", func() {
+		It("should be true only for an OPT record at another name than the root", func() {
+			msg := new(dns.Msg)
+			Expect(HasMisnamedOptRecord(msg)).Should(BeFalse())
+
+			msg.Extra = append(msg.Extra, &dns.TXT{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeTXT}})
+			Expect(HasMisnamedOptRecord(msg)).Should(BeFalse())
+
+			msg.SetEdns0(1232, false)
+			Expect(HasMisnamedOptRecord(msg)).Should(BeFalse())
+
+			msg.IsEdns0().Hdr.Name = "example.com."
+			Expect(HasMisnamedOptRecord(msg)).Should(BeTrue())
+		})
+	})
+
+	Describe("HasUnsupportedEdns0Version", func() {
+		It("should be true only for an OPT record of another version than 0", func() {
+			msg := new(dns.Msg)
+			Expect(HasUnsupportedEdns0Version(msg)).Should(BeFalse())
+
+			msg.SetEdns0(1232, false)
+			Expect(HasUnsupportedEdns0Version(msg)).Should(BeFalse())
+
+			msg.IsEdns0().SetVersion(1)
+			Expect(HasUnsupportedEdns0Version(msg)).Should(BeTrue())
+		})
+	})
 })

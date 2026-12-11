@@ -621,7 +621,7 @@ var _ = Describe("Running DNS server", func() {
 						msg = new(dns.Msg)
 						Expect(msg.Unpack(rawMsg)).Should(Succeed())
 						Expect(msg.MsgHdr).Should(Equal(viaDNS.MsgHdr))
-						Expect(msg.Question).Should(BeEmpty())
+						Expect(msg.Question).Should(Equal(viaDNS.Question))
 						Expect(msg.Answer).Should(BeEmpty())
 						Expect(msg.Ns).Should(BeEmpty())
 						Expect(msg.Extra).Should(BeEmpty())
@@ -704,29 +704,25 @@ var _ = Describe("Running DNS server", func() {
 				})
 			})
 			When("Internal error occurs", func() {
-				BeforeEach(func() {
-					bak := sut.queryResolver
-					sut.queryResolver = nil // trigger a panic
-					DeferCleanup(func() { sut.queryResolver = bak })
-				})
-
 				It("should return 'ServFail'", func() {
+					// A server of its own, which panics without a resolver chain: the running
+					// one is not written to while its listeners serve.
+					broken := &Server{cfg: sut.cfg}
+
 					msg = util.NewMsgWithQuestion("error.", A)
 					rawDNSMessage, err := msg.Pack()
 					Expect(err).Should(Succeed())
 
-					resp, err = http.Post(queryURL,
-						"application/dns-message", bytes.NewReader(rawDNSMessage))
-					Expect(err).Should(Succeed())
-					DeferCleanup(resp.Body.Close)
+					post := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", bytes.NewReader(rawDNSMessage))
+					post.Header.Set(contentTypeHeader, dnsContentType)
 
-					Expect(resp).Should(HaveHTTPStatus(http.StatusOK))
+					answer := httptest.NewRecorder()
+					broken.dohPostRequestHandler(answer, post)
 
-					body, err := io.ReadAll(resp.Body)
-					Expect(err).Should(Succeed())
+					Expect(answer).Should(HaveHTTPStatus(http.StatusOK))
 
 					msg := new(dns.Msg)
-					Expect(msg.Unpack(body)).Should(Succeed())
+					Expect(msg.Unpack(answer.Body.Bytes())).Should(Succeed())
 					Expect(msg.Rcode).Should(Equal(dns.RcodeServerFailure))
 				})
 			})
@@ -796,6 +792,43 @@ var _ = Describe("Running DNS server", func() {
 					viaDNS := new(dns.Msg)
 					Expect(viaDNS.Unpack(out[:n])).Should(Succeed())
 					Expect(viaDNS.Rcode).Should(Equal(dns.RcodeFormatError))
+
+					msg := send(method, rawDNSMessage)
+					Expect(msg.MsgHdr).Should(Equal(viaDNS.MsgHdr))
+					Expect(msg.Question).Should(BeEmpty())
+					Expect(msg.Answer).Should(BeEmpty())
+					Expect(msg.Ns).Should(BeEmpty())
+					Expect(msg.Extra).Should(BeEmpty())
+				},
+				Entry("over POST", http.MethodPost),
+				Entry("over GET", http.MethodGet),
+			)
+
+			// For another opcode nothing but the header need match (RFC 8906 §3.1.4): the refusal of
+			// the opcode is the answer on every listener, also when the rest cannot be unpacked.
+			DescribeTable("should still return what the DNS listener returns for another opcode in a message that can't be unpacked",
+				func(method string) {
+					// the header of an UPDATE that announces a question, and a label that is cut off
+					rawDNSMessage := []byte{0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 0x3f, 'a', 'b'}
+
+					conn, err := (&net.Dialer{}).DialContext(ctx, "udp", GetHostPort("", dnsBasePort))
+					Expect(err).Should(Succeed())
+					DeferCleanup(conn.Close)
+
+					Expect(conn.SetDeadline(time.Now().Add(2 * time.Second))).Should(Succeed())
+
+					_, err = conn.Write(rawDNSMessage)
+					Expect(err).Should(Succeed())
+
+					out := make([]byte, 1024)
+
+					n, err := conn.Read(out)
+					Expect(err).Should(Succeed())
+
+					viaDNS := new(dns.Msg)
+					Expect(viaDNS.Unpack(out[:n])).Should(Succeed())
+					Expect(viaDNS.Rcode).Should(Equal(dns.RcodeNotImplemented))
+					Expect(viaDNS.Opcode).Should(Equal(dns.OpcodeUpdate))
 
 					msg := send(method, rawDNSMessage)
 					Expect(msg.MsgHdr).Should(Equal(viaDNS.MsgHdr))
@@ -1416,9 +1449,9 @@ var _ = Describe("Running DNS server", func() {
 		})
 	})
 
-	It("rejects multiple questions before calling the resolver chain", func() {
-		chain := resolver.NewMockChainedResolver(GinkgoT()) // No calls expected.
-		s := &Server{cfg: sut.cfg, queryResolver: chain}
+	It("rejects multiple questions before calling a resolver that resolves", func() {
+		below := resolver.NewMockChainedResolver(GinkgoT()) // No calls expected.
+		s := &Server{cfg: sut.cfg, queryResolver: resolver.Chain(resolver.NewQueryCheckResolver(), below)}
 		msg := util.NewMsgWithQuestion("example.invalid.", A)
 		msg.Question = append(msg.Question, msg.Question[0])
 		ctx, req := newRequest(ctx, net.IPv4(127, 0, 0, 1), "", model.RequestProtocolTCP, msg)
@@ -2014,7 +2047,7 @@ var _ = Describe("Running DNS server", func() {
 			w := &countingMsgWriter{}
 
 			m := resolver.NewMockChainedResolver(GinkgoT())
-			m.EXPECT().Resolve(mock.Anything, mock.Anything).Return(nil, resolver.ErrRateLimited)
+			m.EXPECT().Resolve(mock.Anything, mock.Anything).Return(nil, model.ErrRateLimited)
 
 			s := &Server{
 				queryResolver: m,
