@@ -177,7 +177,7 @@ func (r *HostsFileResolver) loadSources(ctx context.Context) error {
 	logger.Debug("loading hosts files")
 
 	newHosts := newSplitHostsDataWithSameCapacity(r.hosts)
-	err := lists.LoadSources(ctx, r.cfg.Sources, r.cfg.Loading.Concurrency, func(i int, source config.BytesSource, hostsChan chan<- *HostsFileEntry) error {
+	read := func(i int, source config.BytesSource, hostsChan chan<- *HostsFileEntry) error {
 		locInfo := fmt.Sprintf("item #%d", i)
 
 		opener, err := lists.NewSourceOpener(locInfo, source, r.downloader)
@@ -191,7 +191,8 @@ func (r *HostsFileResolver) loadSources(ctx context.Context) error {
 		}
 
 		return nil
-	}, newHosts.add)
+	}
+	err := lists.LoadSources(ctx, r.cfg.Sources, r.cfg.Loading.Concurrency, read, newHosts.add)
 	if err != nil {
 		return fmt.Errorf("failed to load hosts file sources: %w", err)
 	}

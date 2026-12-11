@@ -158,6 +158,7 @@ func (b *ListCache) refresh(ctx context.Context) error {
 	for group, sources := range b.groupSources {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
+
 			break
 		}
 		err := b.createCacheForGroup(ctx, group, sources)
@@ -176,6 +177,7 @@ func (b *ListCache) refresh(ctx context.Context) error {
 			}
 
 			errs = append(errs, fmt.Errorf("failed to create cache for group %s: %w", group, err))
+
 			continue
 		}
 
@@ -202,7 +204,7 @@ func (b *ListCache) createCacheForGroup(
 	groupFactory := b.groupedCache.Refresh(group)
 
 	var hasEntries bool
-	err := LoadSources(ctx, sources, b.cfg.Concurrency, func(i int, source config.BytesSource, hostsChan chan<- string) error {
+	read := func(i int, source config.BytesSource, hostsChan chan<- string) error {
 		locInfo := fmt.Sprintf("item #%d of group %s", i, group)
 
 		opener, err := NewSourceOpener(locInfo, source, b.downloader)
@@ -211,7 +213,8 @@ func (b *ListCache) createCacheForGroup(
 		}
 
 		return b.parseFile(ctx, opener, hostsChan)
-	}, func(host string) {
+	}
+	err := LoadSources(ctx, sources, b.cfg.Concurrency, read, func(host string) {
 		if groupFactory.AddEntry(host) {
 			hasEntries = true
 		} else {
