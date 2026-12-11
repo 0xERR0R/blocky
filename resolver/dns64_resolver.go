@@ -5,6 +5,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"slices"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
@@ -120,12 +121,17 @@ func (r *DNS64Resolver) Resolve(ctx context.Context, request *model.Request) (*m
 		return response, err
 	}
 
-	// Check if response has AAAA records that are NOT all in exclusion set.
 	// Only for NOERROR: the answer section of any other RCODE counts as empty.
-	if response.Res.Rcode == dns.RcodeSuccess && r.hasValidAAAARecords(response, logger) {
-		logger.Debug("existing valid AAAA found, skipping synthesis")
+	if response.Res.Rcode == dns.RcodeSuccess {
+		// RFC 6147 §5.1.4: an AAAA record in the exclusion set is never returned.
+		// Keep the others; if none is left, the answer counts as empty.
+		response = r.withoutExcludedAAAA(response, logger)
 
-		return response, nil
+		if len(util.ExtractRecords[*dns.AAAA](response.Res)) > 0 {
+			logger.Debug("existing valid AAAA found, skipping synthesis")
+
+			return response, nil
+		}
 	}
 
 	// No valid AAAA records, query for A records and synthesize
@@ -134,42 +140,36 @@ func (r *DNS64Resolver) Resolve(ctx context.Context, request *model.Request) (*m
 	return r.synthesizeFromA(ctx, request, response, logger)
 }
 
-// hasValidAAAARecords checks if response has any AAAA records not in exclusion set
-func (r *DNS64Resolver) hasValidAAAARecords(response *model.Response, logger *logrus.Entry) bool {
-	aaaaRecords := util.ExtractRecords[*dns.AAAA](response.Res)
-	if len(aaaaRecords) == 0 {
-		logger.Debug("no AAAA records in response")
+// withoutExcludedAAAA returns the response without its AAAA records in the
+// exclusion set. The AAAA RRset that is left no longer matches its signature,
+// so its RRSIGs are dropped and AD is cleared, as for a synthesized RRset.
+func (r *DNS64Resolver) withoutExcludedAAAA(response *model.Response, logger *logrus.Entry) *model.Response {
+	isExcluded := func(rr dns.RR) bool {
+		aaaa, ok := rr.(*dns.AAAA)
 
-		return false
+		return ok && r.isInExclusionSet(aaaa.AAAA)
 	}
 
-	logger.Debugf("found %d AAAA record(s), checking exclusion set", len(aaaaRecords))
+	if !slices.ContainsFunc(response.Res.Answer, isExcluded) {
+		return response
+	}
 
-	// Check if all AAAA records are in exclusion set
-	allExcluded := true
-	excludedCount := 0
-
-	for _, aaaa := range aaaaRecords {
-		if r.isInExclusionSet(aaaa.AAAA) {
+	filtered := *response
+	filtered.Res = response.Res.Copy()
+	filtered.Res.Answer = slices.DeleteFunc(filtered.Res.Answer, func(rr dns.RR) bool {
+		if aaaa, ok := rr.(*dns.AAAA); ok && r.isInExclusionSet(aaaa.AAAA) {
 			logger.Debugf("AAAA record %s is in exclusion set", aaaa.AAAA)
-			excludedCount++
-		} else {
-			allExcluded = false
 
-			break
+			return true
 		}
-	}
 
-	if allExcluded {
-		logger.Debugf("all %d AAAA record(s) in exclusion set, will synthesize", excludedCount)
+		sig, ok := rr.(*dns.RRSIG)
 
-		return false
-	}
+		return ok && sig.TypeCovered == dns.TypeAAAA
+	})
+	filtered.Res.AuthenticatedData = false
 
-	logger.Debugf("%d of %d AAAA record(s) not in exclusion set, using original response",
-		len(aaaaRecords)-excludedCount, len(aaaaRecords))
-
-	return true
+	return &filtered
 }
 
 // isInExclusionSet checks if an IPv6 address is in the exclusion set
