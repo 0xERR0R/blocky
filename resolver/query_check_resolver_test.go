@@ -94,6 +94,10 @@ var _ = Describe("QueryCheckResolver", func() {
 		Entry("FORMERR for three additional records", func(query *dns.Msg) { query.Extra = records(3) }, dns.RcodeFormatError),
 		Entry("NOTIMP for the opcode UPDATE", func(query *dns.Msg) { query.Opcode = dns.OpcodeUpdate }, dns.RcodeNotImplemented),
 		Entry("NOTIMP for the opcode STATUS", func(query *dns.Msg) { query.Opcode = dns.OpcodeStatus }, dns.RcodeNotImplemented),
+		Entry("NOTIMP for a NOTIFY, which is not implemented (RFC 1996 §3.12)", func(query *dns.Msg) {
+			query.Opcode = dns.OpcodeNotify
+			query.Answer = records(1)
+		}, dns.RcodeNotImplemented),
 		Entry("NOTIMP for another opcode, whatever its sections", func(query *dns.Msg) {
 			query.Opcode = dns.OpcodeUpdate
 			query.Question = nil
@@ -134,6 +138,5 @@ var _ = Describe("QueryCheckResolver", func() {
 		}),
 		Entry("with a record in its answer section", func(query *dns.Msg) { query.Answer = records(1) }),
 		Entry("with a record in its authority section", func(query *dns.Msg) { query.Ns = records(1) }),
-		Entry("with the opcode NOTIFY", func(query *dns.Msg) { query.Opcode = dns.OpcodeNotify }),
 	)
 })

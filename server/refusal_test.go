@@ -53,6 +53,13 @@ var _ = Describe("A query that the server refuses", func() {
 		return q
 	}
 
+	notify := func() *dns.Msg {
+		q := util.NewMsgWithQuestion("www.example.net.", dns.Type(dns.TypeSOA))
+		q.Opcode = dns.OpcodeNotify
+
+		return q
+	}
+
 	limited := func(ctx context.Context) *Server {
 		GinkgoHelper()
 
@@ -108,6 +115,7 @@ var _ = Describe("A query that the server refuses", func() {
 		Entry("FORMERR for two questions, also of the health check name", twoQuestionsOfAProbe, dns.RcodeFormatError),
 		Entry("FORMERR for no question, without one", noQuestion, dns.RcodeFormatError),
 		Entry("NOTIMP for another opcode, with that opcode", update, dns.RcodeNotImplemented),
+		Entry("NOTIMP for a NOTIFY, which blocky does not implement", notify, dns.RcodeNotImplemented),
 	)
 
 	DescribeTable("takes a token of the rate limit on a DNS listener, as every query does",

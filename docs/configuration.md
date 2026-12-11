@@ -2131,8 +2131,9 @@ DNS64 adds overhead to DNS resolution:
 
 A query that Blocky does not serve is refused, on every listener, with the RCODE that says why:
 
-- NOTIMP for another opcode than QUERY and NOTIFY, whatever follows the header
-  ([RFC 8906 §3.1.4](https://www.rfc-editor.org/rfc/rfc8906#section-3.1.4))
+- NOTIMP for any opcode but QUERY, NOTIFY included, whatever follows the header
+  ([RFC 8906 §3.1.4](https://www.rfc-editor.org/rfc/rfc8906#section-3.1.4),
+  [RFC 1996 §3.12](https://www.rfc-editor.org/rfc/rfc1996#section-3.12))
 - FORMERR for a query with more than one question
   ([RFC 9619 §4](https://www.rfc-editor.org/rfc/rfc9619#section-4)), none, more records than a query has, or
   fewer than its header announces
