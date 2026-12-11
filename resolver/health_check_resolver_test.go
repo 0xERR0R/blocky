@@ -156,6 +156,9 @@ var _ = Describe("HealthCheckResolver", func() {
 			Expect(sut.Resolve(ctx, request)).Should(HaveResponseType(ResponseTypeRESOLVED))
 			Expect(m.Calls).Should(HaveLen(1))
 		},
+		Entry("two questions", func(query *dns.Msg) { query.Question = append(query.Question, query.Question[0]) }),
+		Entry("no question", func(query *dns.Msg) { query.Question = nil }),
+		Entry("another opcode", func(query *dns.Msg) { query.Opcode = dns.OpcodeUpdate }),
 		Entry("an EDNS version above 0", func(query *dns.Msg) {
 			query.SetEdns0(1232, false)
 			query.IsEdns0().SetVersion(1)
