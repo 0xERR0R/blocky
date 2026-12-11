@@ -4053,9 +4053,12 @@ and not about the server.</p>
 <code>refused</code> mode) is not final next to an upstream that answers: <code>strict</code> asks the next upstream for the blocked
 name, <code>parallel_best</code> and <code>random</code> take another upstream's answer, and the upstream that blocks is chosen far less
 often for an hour after each block. A REFUSED says that this server does not answer the query
-(<a href="https://www.rfc-editor.org/rfc/rfc9520#section-2">RFC 9520 §2</a>), not that the name must not resolve. To keep
-such a filter final, make it the only upstream of its group, let it block with an answer (<abbr title="Non-Existence Domain">NXDOMAIN</abbr> or the zero
-address), or block in this Blocky.</p>
+(<a href="https://www.rfc-editor.org/rfc/rfc9520#section-2">RFC 9520 §2</a>), not that the name must not resolve.</p>
+<p>With another upstream in its group, a filter that blocks with an answer (<abbr title="Non-Existence Domain">NXDOMAIN</abbr> or the zero address) is final
+only with <code>strict</code>, only as the first upstream of the group, and only while it responds: <code>parallel_best</code> returns
+the answer of whichever of the upstreams it picks is faster, and <code>random</code> asks the filter for only some of the
+queries. For a filter that is final with every strategy, make it the only upstream of its group, or block in this
+Blocky.</p>
 </div>
 <div class="admonition example">
 <p class="admonition-title">Example</p>
