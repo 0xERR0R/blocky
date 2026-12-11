@@ -129,11 +129,14 @@ const (
 	// ResponseTypeBOGUS is a ResponseType of type BOGUS.
 	// the answer failed DNSSEC validation
 	ResponseTypeBOGUS
+	// ResponseTypeREJECTED is a ResponseType of type REJECTED.
+	// the query was refused as one that blocky does not serve
+	ResponseTypeREJECTED
 )
 
 var ErrInvalidResponseType = fmt.Errorf("not a valid ResponseType, try [%s]", strings.Join(_ResponseTypeNames, ", "))
 
-const _ResponseTypeName = "RESOLVEDCACHEDBLOCKEDCONDITIONALCUSTOMDNSHOSTSFILEFILTEREDNOTFQDNSPECIALSYNTHESIZEDREBINDBOGUS"
+const _ResponseTypeName = "RESOLVEDCACHEDBLOCKEDCONDITIONALCUSTOMDNSHOSTSFILEFILTEREDNOTFQDNSPECIALSYNTHESIZEDREBINDBOGUSREJECTED"
 
 var _ResponseTypeNames = []string{
 	_ResponseTypeName[0:8],
@@ -148,6 +151,7 @@ var _ResponseTypeNames = []string{
 	_ResponseTypeName[72:83],
 	_ResponseTypeName[83:89],
 	_ResponseTypeName[89:94],
+	_ResponseTypeName[94:102],
 }
 
 // ResponseTypeNames returns a list of possible string values of ResponseType.
@@ -170,6 +174,7 @@ var _ResponseTypeMap = map[ResponseType]string{
 	ResponseTypeSYNTHESIZED: _ResponseTypeName[72:83],
 	ResponseTypeREBIND:      _ResponseTypeName[83:89],
 	ResponseTypeBOGUS:       _ResponseTypeName[89:94],
+	ResponseTypeREJECTED:    _ResponseTypeName[94:102],
 }
 
 // String implements the Stringer interface.
@@ -188,18 +193,19 @@ func (x ResponseType) IsValid() bool {
 }
 
 var _ResponseTypeValue = map[string]ResponseType{
-	_ResponseTypeName[0:8]:   ResponseTypeRESOLVED,
-	_ResponseTypeName[8:14]:  ResponseTypeCACHED,
-	_ResponseTypeName[14:21]: ResponseTypeBLOCKED,
-	_ResponseTypeName[21:32]: ResponseTypeCONDITIONAL,
-	_ResponseTypeName[32:41]: ResponseTypeCUSTOMDNS,
-	_ResponseTypeName[41:50]: ResponseTypeHOSTSFILE,
-	_ResponseTypeName[50:58]: ResponseTypeFILTERED,
-	_ResponseTypeName[58:65]: ResponseTypeNOTFQDN,
-	_ResponseTypeName[65:72]: ResponseTypeSPECIAL,
-	_ResponseTypeName[72:83]: ResponseTypeSYNTHESIZED,
-	_ResponseTypeName[83:89]: ResponseTypeREBIND,
-	_ResponseTypeName[89:94]: ResponseTypeBOGUS,
+	_ResponseTypeName[0:8]:    ResponseTypeRESOLVED,
+	_ResponseTypeName[8:14]:   ResponseTypeCACHED,
+	_ResponseTypeName[14:21]:  ResponseTypeBLOCKED,
+	_ResponseTypeName[21:32]:  ResponseTypeCONDITIONAL,
+	_ResponseTypeName[32:41]:  ResponseTypeCUSTOMDNS,
+	_ResponseTypeName[41:50]:  ResponseTypeHOSTSFILE,
+	_ResponseTypeName[50:58]:  ResponseTypeFILTERED,
+	_ResponseTypeName[58:65]:  ResponseTypeNOTFQDN,
+	_ResponseTypeName[65:72]:  ResponseTypeSPECIAL,
+	_ResponseTypeName[72:83]:  ResponseTypeSYNTHESIZED,
+	_ResponseTypeName[83:89]:  ResponseTypeREBIND,
+	_ResponseTypeName[89:94]:  ResponseTypeBOGUS,
+	_ResponseTypeName[94:102]: ResponseTypeREJECTED,
 }
 
 // ParseResponseType attempts to convert a string to a ResponseType.

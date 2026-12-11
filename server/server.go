@@ -579,6 +579,7 @@ func createRedisCacheDecorator(
 	return &redisBridgeResult{decorator: decorator, bridge: bridge}, nil
 }
 
+//nolint:funlen // one resolver after the other, and their chain
 func createQueryResolver(
 	ctx context.Context,
 	cfg *config.Config,
@@ -637,6 +638,9 @@ func createQueryResolver(
 		// and the statistics would attribute those to the raw client IP while the same
 		// client's other queries are attributed to its name
 		clientNames,
+		// with filtering and fqdnOnly, which answer on their own as it does: a refusal takes a
+		// token of the rate limit and is recorded under the client's name
+		resolver.NewQueryCheckResolver(),
 		resolver.NewFilteringResolver(cfg.Filtering),
 		resolver.NewFQDNOnlyResolver(cfg.FQDNOnly),
 		resolver.NewEDEResolver(cfg.EDE),
@@ -653,6 +657,9 @@ func createQueryResolver(
 		// chain below it
 		resolver.NewRebindingProtectionResolver(cfg.RebindingProtection),
 		blocking,
+		// right above DNS64, which decides by the RCODE that the upstream answered with
+		// (RFC 6147 §5.1.2): no resolver above gets one that is of the upstream's hop
+		resolver.NewExtendedRcodeResolver(),
 		// Validate the upstream AAAA and A inputs, including on cache hits, before synthesis.
 		resolver.NewDNS64Resolver(cfg.DNS64),
 		dnssecResolver,
@@ -962,15 +969,17 @@ type msgWriter interface {
 	WriteMsg(msg *dns.Msg) error
 }
 
-func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWriter) {
+// handleReq writes the reply to request to w. It reports whether the rate limiter dropped the
+// query: there is no reply then, which a transport that owes its client a response says itself.
+func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWriter) (dropped bool) {
 	// The resolver chain mutates request.Req in place, so capture what the client itself asked for
 	// up front: every reply is formed for that, not for the mutated request.
 	query := newClientQuery(request)
 
 	response, err := s.resolveQuery(ctx, request, query)
 	switch {
-	case errors.Is(err, resolver.ErrRateLimited):
-		return
+	case errors.Is(err, model.ErrRateLimited):
+		return true
 	case err != nil:
 		log.FromCtx(ctx).Error("error on processing request:", err)
 
@@ -978,8 +987,18 @@ func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWri
 		util.LogOnError(ctx, "can't write message: ", err)
 	default:
 		err := w.WriteMsg(response.Res)
+		if errors.As(err, new(*dns.Error)) {
+			// The reply could not be packed, and nothing of it was written: the query was not
+			// answered, and the client gets the server's SERVFAIL as for any such query.
+			log.FromCtx(ctx).Error("can't pack the reply: ", err)
+
+			err = w.WriteMsg(query.failureReply())
+		}
+
 		util.LogOnError(ctx, "can't write message: ", err)
 	}
+
+	return false
 }
 
 // resolve returns the response to request, formed for the query as the client sent it.
@@ -1045,6 +1064,13 @@ func (s *Server) resolveQuery(
 
 // OnHealthCheck Handler for docker health check. Just returns OK code without delegating to resolver chain
 func (s *Server) OnHealthCheck(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) {
+	// a query that blocky refuses for its OPT record is answered as for any name
+	if util.HasMultipleOptRecords(request) || util.HasUnsupportedEdns0Version(request) {
+		s.OnRequest(ctx, w, request)
+
+		return
+	}
+
 	resp := new(dns.Msg)
 	resp.SetReply(request)
 	resp.Rcode = dns.RcodeSuccess

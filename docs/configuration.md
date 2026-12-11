@@ -354,10 +354,12 @@ and the weighting of `parallel_best` and `random` makes the upstream less likely
 failure is a reply with SERVFAIL, REFUSED or any other RCODE than NOERROR, NXDOMAIN and YXDOMAIN. If none of the
 upstreams that were asked has an answer, the client gets such a reply, with its RCODE and its extended DNS errors:
 that of the upstream that comes first in the configuration of the group, of those that sent one, whichever of them
-answered first. An upstream that answers the test query at startup with SERVFAIL counts as not functional (see
-`upstreams.init.strategy`), whatever protocol it is asked over. With another failure it does not: the test asks for
-`example.com`, a name that the upstream may not be there for, and a reply such as REFUSED says that about the query
-and not about the server.
+answered first. An RCODE above 15, such as BADVERS or BADCOOKIE, is about the exchange between Blocky and the
+upstream ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)): the client gets SERVFAIL for
+it. An upstream that answers the test query at startup with SERVFAIL or with such an RCODE counts as not functional
+(see `upstreams.init.strategy`), whatever protocol it is asked over. With another failure it does not: the test
+asks for `example.com`, a name that the upstream may not be there for, and a reply such as REFUSED says that about
+the query and not about the server.
 
 !!! warning
 
@@ -518,6 +520,8 @@ must be given in punycode (`xn--…`) form.
 Blocky can enforce a per-client query rate limit at the head of the resolver chain. **Disabled by default.** This is _not_ a DDoS defense — for that, run [fail2ban](https://www.fail2ban.org/) or [crowdsec](https://www.crowdsec.net/) at the firewall, which can drop traffic before it reaches Blocky. The limiter is intended for misbehaving clients, runaway scripts, and the kind of low-volume amplification that can enroll a public Blocky instance in someone else's DNS reflection attack ([issue #1135](https://github.com/0xERR0R/blocky/issues/1135)).
 
 When a client exceeds its bucket, the query is **dropped silently** (no UDP response, no DNS error) so that amplification ratio against a spoofed-source attacker is zero. A WARN log line is emitted (throttled to ≤ 1 line per bucket per second) so fail2ban can match against it.
+
+An HTTP request cannot be left without a response. Over DoH and for `/api/query`, a dropped query gets the status `429 Too Many Requests` ([RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585#section-4)) and no DNS message; it is logged and counted like every dropped query.
 
 ### Configuration
 
@@ -2096,6 +2100,13 @@ You can configure a custom exclusion set using the `dns64.exclusionSet` paramete
         - 64:ff9b::/96   # Includes configured prefix
     ```
 
+### Lookups that fail
+
+DNS64 asks for the AAAA records and, if there are none, for the A records:
+
+- **The AAAA lookup**: NXDOMAIN is returned. Any other RCODE but SERVFAIL counts as an empty answer and leads to the A lookup (RFC 6147 Section 5.1.2). SERVFAIL ends the query, and so does a lookup without a reply, which counts as SERVFAIL (Section 5.1.3). Section 5.1.2 would go on to the A lookup after these too. Blocky does not: a SERVFAIL may be a failure of validation, at Blocky or at the upstream, which Section 5.5 answers with SERVFAIL
+- **The A lookup**: a reply with any RCODE but NOERROR is returned for the AAAA question (Section 5.1.6), one above 15 as SERVFAIL. A lookup without a reply ends the query in SERVFAIL (Sections 5.1.3 and 5.1.6)
+
 ### DNSSEC Handling
 
 DNS64 handles DNSSEC as follows:
@@ -2120,6 +2131,19 @@ DNS64 adds overhead to DNS resolution:
 
 !!! warning "Enable Caching for DNS64"
     DNS64 without caching will **double** upstream query load (one AAAA + one A per query). Blocky will log a warning if DNS64 is enabled without caching.
+
+## Queries that Blocky refuses
+
+A query that Blocky does not serve is refused, on every listener, with the RCODE that says why:
+
+- FORMERR for a query with more than one OPT record
+  ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1))
+- BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
+  ([RFC 6891 §6.1.3](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3))
+
+Such a query is not resolved, and no upstream is asked for it. It takes a token of the
+[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given
+above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
 
 ## Healthcheck
 

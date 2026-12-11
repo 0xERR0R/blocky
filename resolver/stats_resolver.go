@@ -187,7 +187,7 @@ func buildSample(request *model.Request, resp *model.Response, err error) stats.
 	}
 
 	switch {
-	case err != nil && errors.Is(err, ErrRateLimited):
+	case err != nil && errors.Is(err, model.ErrRateLimited):
 		s.Disposition = stats.DispositionDropped
 	case err != nil || resp == nil:
 		s.Disposition = stats.DispositionErrored
@@ -196,7 +196,7 @@ func buildSample(request *model.Request, resp *model.Response, err error) stats.
 		s.RType = resp.RType.String()
 
 		if resp.Res != nil {
-			s.RCode = dns.RcodeToString[resp.Res.Rcode]
+			s.RCode = util.RcodeName(resp.Res.Rcode)
 		}
 	}
 
