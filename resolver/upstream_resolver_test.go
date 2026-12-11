@@ -558,6 +558,7 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 	Describe("A reply is compared with its query", func() {
 		// what makes a reply one that does not fit the query
 		otherID := func(reply *dns.Msg) { reply.Id++ }
+		ownID := func(reply *dns.Msg) { reply.Id = 4711 }
 		otherName := func(reply *dns.Msg) { reply.Question[0].Name = "wrong.example." }
 		otherType := func(reply *dns.Msg) { reply.Question[0].Qtype = dns.TypeAAAA }
 		noQuestion := func(reply *dns.Msg) { reply.Question = nil }
@@ -591,10 +592,15 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 				sut.upstreamClient.(*httpUpstreamClient).client.Transport.(*http.Transport).
 					TLSClientConfig.InsecureSkipVerify = true
 
-				_, err := sut.Resolve(ctx, newRequest("example.com.", A))
+				// the DoH client sends the ID 0, whatever ID the query has here
+				request := newRequest("example.com.", A)
+				request.Req.Id = 4711
+
+				_, err := sut.Resolve(ctx, request)
 				Expect(err).Should(notTheReply)
 			},
 			Entry("under another ID", otherID),
+			Entry("under the ID that the query has here, which is not the one it was sent under", ownID),
 			Entry("under another name", otherName),
 			Entry("under another type", otherType),
 			Entry("an answer without a question section", noQuestion),
@@ -643,6 +649,7 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 				Expect(err).Should(notTheReply)
 			},
 			Entry("under another ID than 0", otherID),
+			Entry("under the ID that the query has here, which is not the one it was sent under", ownID),
 			Entry("under another name", otherName),
 			Entry("an answer without a question section", noQuestion),
 		)
