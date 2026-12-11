@@ -115,6 +115,13 @@ paths:
               schema:
                 type: string
                 example: Bad request
+        '429':
+          description: The query was dropped, the client is over its rate limit
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: rate limit exceeded
   /cache/flush:
     post:
       operationId: cacheFlush
