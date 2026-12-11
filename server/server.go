@@ -621,6 +621,10 @@ func createQueryResolver(
 	}
 
 	r := resolver.Chain(
+		// above the statistics and the rate limiter, for a probe from this host or the allowlist:
+		// unreal source addresses can fill the limiter's bucket store, and that must not make a
+		// Blocky that serves fail its own liveness probe.
+		resolver.NewProbeResolver(cfg.RateLimit),
 		resolver.NewStatsResolver(ctx, cfg.Statistics),
 		// stays above the ECS and client-name lookups: its bucket key must remain the
 		// connection's source IP. Keyed on the ECS address instead (ecs.useAsClient), the
@@ -641,6 +645,8 @@ func createQueryResolver(
 		// with filtering and fqdnOnly, which answer on their own as it does: a refusal takes a
 		// token of the rate limit and is recorded under the client's name
 		resolver.NewQueryCheckResolver(),
+		// the health check name for every other address: counted and limited like any query
+		resolver.NewHealthCheckResolver(),
 		resolver.NewFilteringResolver(cfg.Filtering),
 		resolver.NewFQDNOnlyResolver(cfg.FQDNOnly),
 		resolver.NewEDEResolver(cfg.EDE),
@@ -679,9 +685,6 @@ func (s *Server) registerDNSHandlers(ctx context.Context) {
 		handler := server.Handler.(*dns.ServeMux)
 		handler.HandleFunc(".", func(w dns.ResponseWriter, m *dns.Msg) {
 			s.OnRequest(ctx, w, m)
-		})
-		handler.HandleFunc("healthcheck.blocky", func(w dns.ResponseWriter, m *dns.Msg) {
-			s.OnHealthCheck(ctx, w, m)
 		})
 	}
 }
@@ -1060,23 +1063,6 @@ func (s *Server) resolveQuery(
 	query.normalizeResponse(response.Res)
 
 	return response, nil
-}
-
-// OnHealthCheck Handler for docker health check. Just returns OK code without delegating to resolver chain
-func (s *Server) OnHealthCheck(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) {
-	// a query that blocky refuses for its OPT record is answered as for any name
-	if util.HasMultipleOptRecords(request) || util.HasUnsupportedEdns0Version(request) {
-		s.OnRequest(ctx, w, request)
-
-		return
-	}
-
-	resp := new(dns.Msg)
-	resp.SetReply(request)
-	resp.Rcode = dns.RcodeSuccess
-
-	err := w.WriteMsg(resp)
-	util.LogOnError(ctx, "can't write message: ", err)
 }
 
 func resolveClientIPAndProtocol(addr net.Addr) (ip net.IP, protocol model.RequestProtocol) {
