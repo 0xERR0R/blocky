@@ -354,4 +354,92 @@ var _ = Describe("The reply to a client", func() {
 			Entry("for the name of the health check", "healthcheck.blocky."),
 		)
 	})
+
+	// The NAME of an OPT record "MUST be 0 (root domain)" (RFC 6891 §6.1.2). For "a problem with
+	// processing the OPT record itself [...] the response MUST include an OPT record" (§7).
+	Describe("to a query whose OPT record has another name than the root", func() {
+		misnamed := func(name string) *dns.Msg {
+			q := util.NewMsgWithQuestion(name, dns.Type(dns.TypeA))
+			q.SetEdns0(1232, true)
+			q.IsEdns0().Hdr.Name = "opt.example."
+
+			return q
+		}
+
+		// expectFormatError expects r to be the FORMERR for q, with the server's own OPT record
+		expectFormatError := func(q, r *dns.Msg) {
+			GinkgoHelper()
+			Expect(r.Rcode).Should(Equal(dns.RcodeFormatError))
+			Expect(r.Id).Should(Equal(q.Id))
+			Expect(r.Question).Should(Equal(q.Question))
+			Expect(r.Answer).Should(BeEmpty())
+			Expect(r.Extra).Should(HaveLen(1))
+			Expect(r.IsEdns0().Hdr.Name).Should(Equal("."))
+			Expect(r.IsEdns0().Version()).Should(BeZero())
+			Expect(r.IsEdns0().Do()).Should(BeTrue(), "RFC 3225 §3")
+		}
+
+		DescribeTable("is FORMERR from blocky itself, with an OPT record at the root, and no upstream is asked",
+			func(ctx context.Context, name string) {
+				upstream := resolver.NewMockUDPUpstreamServer().WithAnswerRR("www.example.net. 300 IN A 192.0.2.1")
+				send := serveUDP(ctx, testConfig(upstream.Start()))
+				asked := upstream.GetCallCount()
+
+				q := misnamed(name)
+
+				expectFormatError(q, send(q))
+				Expect(upstream.GetCallCount()).Should(Equal(asked))
+			},
+			Entry("for a name that an upstream would be asked for", "www.example.net."),
+			Entry("for the name of the health check", "healthcheck.blocky."),
+		)
+
+		It("is FORMERR over DoH too, and takes a token of the rate limit", func(ctx context.Context) {
+			upstream := resolver.NewMockUDPUpstreamServer().WithAnswerRR("www.example.net. 300 IN A 192.0.2.1")
+
+			cfg := testConfig(upstream.Start())
+			cfg.Ports.DNS = config.ListenConfig{}
+			cfg.RateLimit.Enable = true
+			cfg.RateLimit.Rate = 1
+			cfg.RateLimit.Burst = 1
+
+			srv, err := NewServer(ctx, cfg)
+			Expect(err).Should(Succeed())
+			DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
+
+			q := misnamed("www.example.net.")
+			raw, err := q.Pack()
+			Expect(err).Should(Succeed())
+
+			ask := func() *httptest.ResponseRecorder {
+				post := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", bytes.NewReader(raw))
+				post.Header.Set(contentTypeHeader, dnsContentType)
+
+				answer := httptest.NewRecorder()
+				srv.dohPostRequestHandler(answer, post)
+
+				return answer
+			}
+
+			r := new(dns.Msg)
+			Expect(r.Unpack(ask().Body.Bytes())).Should(Succeed())
+			expectFormatError(q, r)
+
+			Expect(ask()).Should(HaveHTTPStatus(http.StatusTooManyRequests))
+		})
+
+		It("is NOTIMP under another opcode, as before", func(ctx context.Context) {
+			upstream := resolver.NewMockUDPUpstreamServer().WithAnswerRR("www.example.net. 300 IN A 192.0.2.1")
+			send := serveUDP(ctx, testConfig(upstream.Start()))
+
+			q := misnamed("www.example.net.")
+			q.Opcode = dns.OpcodeUpdate
+
+			r := send(q)
+
+			Expect(r.Rcode).Should(Equal(dns.RcodeNotImplemented))
+			Expect(r.Opcode).Should(Equal(dns.OpcodeUpdate))
+			Expect(r.IsEdns0()).ShouldNot(BeNil())
+		})
+	})
 })

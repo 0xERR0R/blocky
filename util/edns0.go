@@ -154,6 +154,14 @@ func HasMultipleOptRecords(msg *dns.Msg) bool {
 	return count > 1
 }
 
+// HasMisnamedOptRecord reports whether the OPT record of msg has another name than the root,
+// which is the name that it must have (RFC 6891 §6.1.2).
+func HasMisnamedOptRecord(msg *dns.Msg) bool {
+	opt := msg.IsEdns0()
+
+	return opt != nil && opt.Hdr.Name != "."
+}
+
 // HasUnsupportedEdns0Version reports whether msg has an OPT record of another EDNS version than
 // 0, which is the one that blocky implements (RFC 6891 §6.1.3).
 func HasUnsupportedEdns0Version(msg *dns.Msg) bool {

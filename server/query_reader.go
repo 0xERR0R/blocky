@@ -16,8 +16,6 @@ const (
 	flagsOffset     = 2
 	countsOffset    = 4
 	responseBit     = 0x80
-	opcodeShift     = 3
-	opcodeMask      = 0xF
 )
 
 // The sections of a DNS message, in the order of their counts in the header.
@@ -26,6 +24,13 @@ const (
 	answerSection
 	authoritySection
 	additionalSection
+)
+
+// What a question has after its name, the type and the class, and what an OPT record has after
+// its name and its type: the class and the TTL (RFC 6891 §6.1.2).
+const (
+	questionFixedLength = 4
+	optClassTTLLength   = 6
 )
 
 // errRecordsMissing says that a message ends before the records that its header announces.
@@ -50,28 +55,34 @@ func (r queryReader) ReadUDP(conn *net.UDPConn, timeout time.Duration) ([]byte, 
 	return handOn(msg), session, err
 }
 
-// handOn returns msg as a DNS listener hands it on. A message without the records that its header
-// announces goes on by its header alone, and so does one with another opcode that does not unpack
-// (RFC 8906 §3.1.4): for the refusal of the resolver chain, where the DNS library has another.
+// handOn returns msg as a DNS listener hands it on: a message that cannot be read goes on by its
+// header alone, and the resolver chain refuses it below the rate limiter (NOTIMP for another
+// opcode, RFC 8906 §3.1.4). The DNS library would answer it itself, outside the limit.
 func handOn(msg []byte) []byte {
 	if len(msg) < dnsHeaderLength || msg[flagsOffset]&responseBit != 0 {
 		return msg
 	}
 
-	err := unpackWhole(msg, new(dns.Msg))
-	if err == nil {
+	if unpackWhole(msg, new(dns.Msg)) == nil {
 		return msg
 	}
 
-	// a query that does not unpack stays the DNS library's to answer, with FORMERR
-	if msg[flagsOffset]>>opcodeShift&opcodeMask == dns.OpcodeQuery && !errors.Is(err, errRecordsMissing) {
-		return msg
-	}
+	opt := optRecord(msg)
 
 	// the header without the sections that it announces
 	clear(msg[countsOffset:dnsHeaderLength])
+	msg = msg[:dnsHeaderLength]
 
-	return msg[:dnsHeaderLength]
+	if opt != nil {
+		// and the OPT record without its options: the refusal has one then (RFC 6891 §7)
+		msg[dnsHeaderLength-1] = 1
+		msg = append(msg, 0, 0, byte(dns.TypeOPT))
+		msg = binary.BigEndian.AppendUint16(msg, opt.Hdr.Class)
+		msg = binary.BigEndian.AppendUint32(msg, opt.Hdr.Ttl)
+		msg = append(msg, 0, 0)
+	}
+
+	return msg
 }
 
 // unpackWhole unpacks msg into unpacked. It fails also where the DNS library does not: for a
@@ -100,4 +111,65 @@ func unpackWhole(msg []byte, unpacked *dns.Msg) error {
 // announced returns the number of records that the header of msg announces for section.
 func announced(msg []byte, section int) int {
 	return int(binary.BigEndian.Uint16(msg[countsOffset+2*section:]))
+}
+
+// optRecord returns the OPT record of msg without its options, or nil when none can be found. It
+// is found when what comes before it unpacks: its own data, the options, need not (RFC 6891 §7).
+func optRecord(msg []byte) *dns.OPT {
+	off := dnsHeaderLength
+
+	for range announced(msg, questionSection) {
+		var err error
+		if _, off, err = dns.UnpackDomainName(msg, off); err != nil {
+			return nil
+		}
+
+		off += questionFixedLength
+	}
+
+	// an OPT record is an additional record: one of those after the answer and authority records
+	before := announced(msg, answerSection) + announced(msg, authoritySection)
+
+	for i := range before + announced(msg, additionalSection) {
+		if i >= before {
+			if opt := optAt(msg, off); opt != nil {
+				return opt
+			}
+		}
+
+		_, next, err := dns.UnpackRR(msg, off)
+		if err != nil || next == off {
+			return nil
+		}
+
+		off = next
+	}
+
+	return nil
+}
+
+// optAt returns the OPT record that begins at off of msg, without its options, or nil when none
+// does: a record of the type OPT under any name, as the DNS library finds it. An octet of the
+// class and the TTL that msg ends before is 0.
+func optAt(msg []byte, off int) *dns.OPT {
+	_, off, err := dns.UnpackDomainName(msg, off)
+	if err != nil {
+		return nil
+	}
+
+	record := msg[min(off, len(msg)):]
+	if len(record) < 2 || binary.BigEndian.Uint16(record) != dns.TypeOPT {
+		return nil
+	}
+
+	var classTTL [optClassTTLLength]byte
+
+	copy(classTTL[:], record[2:])
+
+	return &dns.OPT{Hdr: dns.RR_Header{
+		Name:   ".",
+		Rrtype: dns.TypeOPT,
+		Class:  binary.BigEndian.Uint16(classTTL[:]),
+		Ttl:    binary.BigEndian.Uint32(classTTL[2:]),
+	}}
 }

@@ -316,6 +316,22 @@ var _ = Describe("EDNS0 utils", func() {
 		})
 	})
 
+	Describe("HasMisnamedOptRecord", func() {
+		It("should be true only for an OPT record at another name than the root", func() {
+			msg := new(dns.Msg)
+			Expect(HasMisnamedOptRecord(msg)).Should(BeFalse())
+
+			msg.Extra = append(msg.Extra, &dns.TXT{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeTXT}})
+			Expect(HasMisnamedOptRecord(msg)).Should(BeFalse())
+
+			msg.SetEdns0(1232, false)
+			Expect(HasMisnamedOptRecord(msg)).Should(BeFalse())
+
+			msg.IsEdns0().Hdr.Name = "example.com."
+			Expect(HasMisnamedOptRecord(msg)).Should(BeTrue())
+		})
+	})
+
 	Describe("HasUnsupportedEdns0Version", func() {
 		It("should be true only for an OPT record of another version than 0", func() {
 			msg := new(dns.Msg)

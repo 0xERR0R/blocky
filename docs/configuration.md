@@ -547,6 +547,8 @@ The limiter is a **token bucket** per client. Tokens refill at `rate` per second
 
 A query for the [health check name](#healthcheck) from a loopback address is answered above the limiter: it takes no token and is never dropped, unless Blocky refuses it (see [Queries that Blocky refuses](#queries-that-blocky-refuses)). A full bucket store, which a flood from source addresses that are not real can cause, must not make a Blocky that serves fail its own liveness probe and be restarted. An address in `allowlist` is exempt with all its queries, a probe's too: a probe on another host belongs there. From any other address the name is a query like any other for the limiter.
 
+Every DNS message that arrives takes a token, on a DNS listener and at the DoH endpoint: also one that Blocky [refuses](#queries-that-blocky-refuses), one that it cannot read, and a DoH request that carries no message. So does a request to `/api/query`, also one that it cannot read. None of them is answered when the bucket is empty: no reply over UDP, TCP and DoT, the status 429 over HTTP. But for an address in `allowlist`, the reply to the health check name from a loopback address is the only reply to a query that Blocky gives outside the limit. A response and a packet shorter than the header of a message get no reply on a DNS listener at all, and take no token. What the HTTP listeners answer otherwise is no reply to a query and is not limited: the other pages (the metrics, the API but for `/api/query`), and a request to the DoH endpoint with another method than GET and POST.
+
 **Example — `rate: 100, burst: 200`:**
 
 | Time | Bucket | Client sends | Result |
@@ -2136,16 +2138,23 @@ A query that Blocky does not serve is refused, on every listener, with the RCODE
   [RFC 1996 §3.12](https://www.rfc-editor.org/rfc/rfc1996#section-3.12))
 - FORMERR for a query with more than one question
   ([RFC 9619 §4](https://www.rfc-editor.org/rfc/rfc9619#section-4)), none, more records than a query has, or
-  fewer than its header announces
+  fewer than its header announces, and for one that cannot be unpacked. It has an OPT record when the query has
+  one that can be found, also where that record is what cannot be unpacked
+  ([RFC 6891 §7](https://www.rfc-editor.org/rfc/rfc6891#section-7))
 - FORMERR for a query with more than one OPT record
-  ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1))
+  ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)), or with one at another name than the
+  root ([§6.1.2](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.2))
 - BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
   ([RFC 6891 §6.1.3](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3))
 
 Such a query is not resolved, and no upstream is asked for it. It takes a token of the
 [rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given
-above the query log and the metrics, like that of `filtering` and `fqdnOnly`. Only a query that cannot be
-unpacked is answered outside the rate limit.
+above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+
+Over DoH, a body that cannot be unpacked under the header of an ordinary query gets the status 400, unless it has an
+OPT record that can be found: that one gets the FORMERR with an OPT record. A request that carries no message gets
+the status that says why (400, 413, 414 or 415), and so does a request to `/api/query` that cannot be read (400).
+Such a request takes a token of the rate limit too, and is in the statistics like a query that is refused.
 
 ## Healthcheck
 

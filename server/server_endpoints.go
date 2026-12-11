@@ -38,7 +38,7 @@ const (
 	jsonContentType    = "application/json"
 )
 
-func (s *Server) createOpenAPIInterfaceImpl() (impl api.StrictServerInterface, err error) {
+func (s *Server) createOpenAPIInterfaceImpl() (impl *api.OpenAPIInterfaceImpl, err error) {
 	bControl, err := resolver.GetFromChainWithType[api.BlockingControl](s.queryResolver)
 	if err != nil {
 		return nil, fmt.Errorf("no blocking API implementation found %w", err)
@@ -83,20 +83,20 @@ func (s *Server) registerDoHEndpoints(router *chi.Mux, cfg *config.Config) {
 func (s *Server) dohGetRequestHandler(rw http.ResponseWriter, req *http.Request) {
 	dnsParam, ok := req.URL.Query()["dns"]
 	if !ok || len(dnsParam[0]) < 1 {
-		http.Error(rw, "dns param is missing", http.StatusBadRequest)
+		s.refuseDoh(rw, req, http.StatusBadRequest, "dns param is missing")
 
 		return
 	}
 
 	if len(dnsParam[0]) > base64.RawURLEncoding.EncodedLen(dohMessageLimit) {
-		http.Error(rw, "URI Too Long", http.StatusRequestURITooLong)
+		s.refuseDoh(rw, req, http.StatusRequestURITooLong, "URI Too Long")
 
 		return
 	}
 
 	rawMsg, err := base64.RawURLEncoding.DecodeString(dnsParam[0])
 	if err != nil {
-		http.Error(rw, "wrong message format", http.StatusBadRequest)
+		s.refuseDoh(rw, req, http.StatusBadRequest, "wrong message format")
 
 		return
 	}
@@ -113,20 +113,20 @@ func (s *Server) dohGetRequestHandler(rw http.ResponseWriter, req *http.Request)
 func (s *Server) dohPostRequestHandler(rw http.ResponseWriter, req *http.Request) {
 	contentType := req.Header.Get(contentTypeHeader)
 	if contentType != dnsContentType {
-		http.Error(rw, "unsupported content type", http.StatusUnsupportedMediaType)
+		s.refuseDoh(rw, req, http.StatusUnsupportedMediaType, "unsupported content type")
 
 		return
 	}
 
 	rawMsg, err := io.ReadAll(io.LimitReader(req.Body, int64(dohMessageLimit)+1))
 	if err != nil {
-		http.Error(rw, err.Error(), http.StatusBadRequest)
+		s.refuseDoh(rw, req, http.StatusBadRequest, err.Error())
 
 		return
 	}
 
 	if len(rawMsg) > dohMessageLimit {
-		http.Error(rw, "Payload Too Large", http.StatusRequestEntityTooLarge)
+		s.refuseDoh(rw, req, http.StatusRequestEntityTooLarge, "Payload Too Large")
 
 		return
 	}
@@ -137,11 +137,9 @@ func (s *Server) dohPostRequestHandler(rw http.ResponseWriter, req *http.Request
 func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpReq *http.Request) {
 	badRequest := func(err error) {
 		logger().Error("can't deserialize message: ", err)
-		http.Error(rw, err.Error(), http.StatusBadRequest)
+		s.refuseDoh(rw, httpReq, http.StatusBadRequest, err.Error())
 	}
 
-	// As on the DNS listeners, a message that unpacks goes on: it is answered or refused below
-	// the rate limiter. One that does not unpack is refused here.
 	var header dns.Header
 	if err := binary.Read(bytes.NewReader(rawMsg), binary.BigEndian, &header); err != nil {
 		badRequest(err)
@@ -156,36 +154,62 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 	switch action := dns.DefaultMsgAcceptFunc(header); {
 	case action == dns.MsgIgnore:
 		// the DNS listeners send no reply
-		http.Error(rw, "message is not a query", http.StatusBadRequest)
+		s.refuseDoh(rw, httpReq, http.StatusBadRequest, "message is not a query")
 
 		return
 	case unpackErr == nil:
 		// goes on to the resolver chain
-	case msg.Opcode != dns.OpcodeQuery, errors.Is(unpackErr, errRecordsMissing):
-		// as on the DNS listeners (handOn): by its header alone, for the refusal of the chain
-		msg = &dns.Msg{MsgHdr: msg.MsgHdr}
-	case action == dns.MsgAccept:
-		badRequest(unpackErr)
-
-		return
 	default:
-		// a query that cannot be unpacked, under a header that the DNS library refuses: its
-		// FORMERR, with the header of the request and no sections
-		m := &dns.Msg{MsgHdr: msg.MsgHdr}
-		m.SetRcodeFormatError(msg)
-		m.Zero = false
+		// as on the DNS listeners (handOn): by its header alone, and with its OPT record
+		opt := optRecord(rawMsg)
 
-		util.LogOnError(httpReq.Context(), "can't write message: ", httpMsgWriter{rw}.WriteMsg(m))
+		// The status 400, as before, for a query that the DNS library does not unpack under a
+		// header that it accepts. Not for one with an OPT record: its FORMERR has one (RFC 6891 §7).
+		if opt == nil && action == dns.MsgAccept && msg.Opcode == dns.OpcodeQuery &&
+			!errors.Is(unpackErr, errRecordsMissing) {
+			badRequest(unpackErr)
 
-		return
+			return
+		}
+
+		msg = &dns.Msg{MsgHdr: msg.MsgHdr}
+		if opt != nil {
+			msg.Extra = []dns.RR{opt}
+		}
 	}
 
+	s.answerDoh(rw, httpReq, msg, httpMsgWriter{rw})
+}
+
+// answerDoh hands msg, the message of a DoH request, to the resolver chain, and has w write the
+// reply. Every request goes this way, so that each takes a token of the rate limit.
+func (s *Server) answerDoh(rw http.ResponseWriter, httpReq *http.Request, msg *dns.Msg, w msgWriter) {
 	ctx, dnsReq := newRequestFromHTTP(httpReq.Context(), httpReq, msg, s.cfg.ParsedTrustedProxies()...)
 
-	if s.handleReq(ctx, dnsReq, httpMsgWriter{rw}) {
+	if s.handleReq(ctx, dnsReq, w) {
 		// An HTTP request cannot be left without a response as a DNS query can: RFC 6585 §4.
 		http.Error(rw, "rate limit exceeded", http.StatusTooManyRequests)
 	}
+}
+
+// refuseDoh answers a DoH request that has no query to hand on with status and text. The
+// request goes to the resolver chain as a message without a question, and the chain's refusal
+// of that is replaced by the status: a client over its limit gets 429 for it like for a query.
+func (s *Server) refuseDoh(rw http.ResponseWriter, httpReq *http.Request, status int, text string) {
+	s.answerDoh(rw, httpReq, new(dns.Msg), httpStatusWriter{rw: rw, status: status, text: text})
+}
+
+// httpStatusWriter writes an HTTP status and its text in place of a DNS message.
+type httpStatusWriter struct {
+	rw     http.ResponseWriter
+	status int
+	text   string
+}
+
+func (w httpStatusWriter) WriteMsg(*dns.Msg) error {
+	http.Error(w.rw, w.text, w.status)
+
+	return nil
 }
 
 type httpMsgWriter struct {
@@ -239,7 +263,19 @@ func (s *Server) Query(
 	return s.resolve(ctx, req)
 }
 
-func createHTTPRouter(cfg *config.Config, openAPIImpl api.StrictServerInterface) *chi.Mux {
+// Refuse implements `api.Querier`: the request goes to the resolver chain as a message without
+// a question, like a DoH request without a query (refuseDoh).
+func (s *Server) Refuse(ctx context.Context, serverHost string, clientIP net.IP) error {
+	clientID := extractClientIDFromHost(serverHost)
+
+	ctx, req := newRequest(ctx, clientIP, clientID, model.RequestProtocolTCP, new(dns.Msg))
+
+	_, err := s.resolve(ctx, req)
+
+	return err
+}
+
+func createHTTPRouter(cfg *config.Config, openAPIImpl *api.OpenAPIInterfaceImpl) *chi.Mux {
 	router := chi.NewRouter()
 
 	api.RegisterOpenAPIEndpoints(router, openAPIImpl)

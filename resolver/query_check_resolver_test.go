@@ -120,6 +120,15 @@ var _ = Describe("QueryCheckResolver", func() {
 			query.IsEdns0().SetVersion(1)
 			query.Extra = append(query.Extra, dns.Copy(query.IsEdns0()))
 		}, dns.RcodeFormatError),
+		Entry("FORMERR for an OPT record at another name than the root (RFC 6891 §6.1.2)", func(query *dns.Msg) {
+			query.SetEdns0(1232, true)
+			query.IsEdns0().Hdr.Name = "example.com."
+		}, dns.RcodeFormatError),
+		Entry("FORMERR for an OPT record at another name, whatever its version", func(query *dns.Msg) {
+			query.SetEdns0(1232, true)
+			query.IsEdns0().SetVersion(1)
+			query.IsEdns0().Hdr.Name = "example.com."
+		}, dns.RcodeFormatError),
 	)
 
 	DescribeTable("passes a query on",
@@ -136,6 +145,10 @@ var _ = Describe("QueryCheckResolver", func() {
 			query.SetEdns0(1232, true)
 			query.Extra = append(query.Extra, records(1)...)
 		}),
+		Entry("still with a record of the type OPT in its answer section, which is no OPT record of the query",
+			func(query *dns.Msg) {
+				query.Answer = []dns.RR{&dns.OPT{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeOPT}}}
+			}),
 		Entry("with a record in its answer section", func(query *dns.Msg) { query.Answer = records(1) }),
 		Entry("with a record in its authority section", func(query *dns.Msg) { query.Ns = records(1) }),
 	)
