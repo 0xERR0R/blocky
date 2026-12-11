@@ -1611,8 +1611,9 @@ This includes reverse lookups for addresses that have no names in the public DNS
 ([RFC 6303](https://www.rfc-editor.org/rfc/rfc6303)): private and shared IPv4 addresses, IPv4 and IPv6 link-local
 addresses, locally assigned IPv6 unique local addresses (`fd00::/8`), the documentation prefixes `192.0.2.0/24`,
 `198.51.100.0/24`, `203.0.113.0/24` and `2001:db8::/32`, `0.0.0.0/8`, `255.255.255.255` and `::`. They are answered
-locally with NXDOMAIN and never forwarded upstream. If a local server has names for such addresses, for example the
-router of a LAN, map the reverse zone to it with [`conditional`](#conditional-dns-resolution).
+locally with NXDOMAIN and never forwarded upstream. The loopback addresses `127.0.0.1` and `::1` have the name
+`localhost.`, and the rest of `127.0.0.0/8` is NXDOMAIN as well. If a local server has names for such addresses, for
+example the router of a LAN, map the reverse zone to it with [`conditional`](#conditional-dns-resolution).
 
 This also covers [RFC 9462 (Discovery of Designated Resolvers)](https://www.rfc-editor.org/rfc/rfc9462): queries
 for any name in `resolver.arpa.` (e.g. `_dns.resolver.arpa.`) are answered locally with NODATA and never
