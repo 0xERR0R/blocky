@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing/iotest"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -139,6 +140,30 @@ var _ = Describe("cachingDownloader", func() {
 			Expect(err).Should(Succeed())
 			Expect(entries).Should(HaveLen(1)) // no leftover temp file
 		})
+	})
+
+	It("preserves the cached file and validators after a body read error", func() {
+		const url = "http://example.com/list.txt"
+		path := cacheFilePath(dir, url)
+		Expect(os.WriteFile(path, []byte("old.example\n"), 0o600)).Should(Succeed())
+		sut.setValidators(url, `"old"`, "")
+
+		// TimeoutReader returns the prefix, then a one-time error, then EOF.
+		header := make(http.Header)
+		header.Set("ETag", `"new"`)
+		r, err := sut.serveAndStore(url, &downloadResponse{
+			header: header,
+			body:   io.NopCloser(iotest.TimeoutReader(strings.NewReader("prefix.example\n"))),
+		})
+		Expect(err).Should(Succeed())
+		prefix, err := io.ReadAll(r)
+		Expect(err).Should(MatchError(iotest.ErrTimeout))
+		Expect(string(prefix)).Should(Equal("prefix.example\n"))
+		Expect(r.Close()).Should(Succeed())
+
+		Expect(os.ReadFile(path)).Should(Equal([]byte("old.example\n")))
+		Expect(sut.conditionalHeader(url).Get("If-None-Match")).Should(Equal(`"old"`))
+		Expect(os.ReadDir(dir)).Should(HaveLen(1))
 	})
 
 	When("the reader is closed before EOF", func() {
