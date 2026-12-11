@@ -15,9 +15,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/0xERR0R/blocky/config"
-	"github.com/0xERR0R/blocky/util"
 	"github.com/avast/retry-go/v5"
-	"github.com/miekg/dns"
 	"github.com/moby/moby/api/types/container"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -428,15 +426,18 @@ func checkBlockyReadiness(ctx context.Context, cfg *config.Config, container tes
 		retry.DelayType(retry.BackOffDelay),
 		retry.Delay(time.Second)).Do(
 		func() error {
-			_, err = doDNSRequest(ctx, container, util.NewMsgWithQuestion("healthcheck.blocky.", dns.Type(dns.TypeA)))
+			// The health check of the container has shown that Blocky answers. A connection shows
+			// that the port is mapped, and it is no query: one for the health check name from
+			// this address would take a token of a rate limit and be in the statistics.
+			err = dialDNSPort(ctx, container)
 			if err != nil {
-				return fmt.Errorf("DNS request failed: %w", err)
+				return fmt.Errorf("DNS port is not reachable: %w", err)
 			}
 
 			return nil
 		})
 	if err != nil {
-		return fmt.Errorf("can't perform the DNS healthcheck request: %w", err)
+		return fmt.Errorf("can't connect to the DNS port: %w", err)
 	}
 
 	for _, httpPort := range cfg.Ports.HTTP {

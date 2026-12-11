@@ -27,6 +27,11 @@ func isFailure(response *model.Response) bool {
 	return response != nil && response.Res != nil && util.IsFailureRcode(response.Res.Rcode)
 }
 
+// maxHeaderRcode is the highest RCODE that the header of a message holds. A higher one, such as
+// BADVERS or BADCOOKIE, has its upper bits in the OPT record (RFC 6891 §6.1.3), which is of the
+// hop that it came over and is not passed on (§6.1.1).
+const maxHeaderRcode = 0xF
+
 // failureFor returns the reply that is passed on for query when reply, a failure reply,
 // answered it: the ID, the RD and CD flags and the question of query, with the RCODE and the
 // extended DNS errors of reply. A failure has nothing else to pass on.

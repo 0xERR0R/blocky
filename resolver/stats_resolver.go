@@ -30,8 +30,9 @@ type busSubscription struct {
 }
 
 // StatsResolver collects in-memory query statistics over a 24h window and
-// exposes them via the stats.Result snapshot. It sits at the top of the chain
-// so it observes every query's final disposition (including drops/filtered).
+// exposes them via the stats.Result snapshot. It sits at the top of the chain,
+// below the health check probe alone, so it observes every query's final disposition
+// (including drops/filtered).
 type StatsResolver struct {
 	configurable[*config.Statistics]
 	NextResolver
@@ -187,7 +188,7 @@ func buildSample(request *model.Request, resp *model.Response, err error) stats.
 	}
 
 	switch {
-	case err != nil && errors.Is(err, ErrRateLimited):
+	case err != nil && errors.Is(err, model.ErrRateLimited):
 		s.Disposition = stats.DispositionDropped
 	case err != nil || resp == nil:
 		s.Disposition = stats.DispositionErrored
@@ -196,7 +197,7 @@ func buildSample(request *model.Request, resp *model.Response, err error) stats.
 		s.RType = resp.RType.String()
 
 		if resp.Res != nil {
-			s.RCode = dns.RcodeToString[resp.Res.Rcode]
+			s.RCode = util.RcodeName(resp.Res.Rcode)
 		}
 	}
 

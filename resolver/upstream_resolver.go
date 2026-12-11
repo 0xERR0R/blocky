@@ -650,10 +650,11 @@ func (r *UpstreamResolver) testResolve(ctx context.Context) error {
 	// example.com MUST always resolve. See SUDN resolver
 	request := newRequest(exampleDomain, dns.Type(dns.TypeA))
 
-	// Of the failure replies only SERVFAIL fails the test: a server for a local zone answers
-	// REFUSED for the test's name, which says nothing of the server (RFC 1035 §4.1.1).
+	// Of the failure replies only SERVFAIL and an RCODE above 15 fail the test: a server for a
+	// local zone answers REFUSED for the test's name, which says nothing of the server
+	// (RFC 1035 §4.1.1).
 	response, err := r.Resolve(ctx, request)
-	if err == nil && response.Res.Rcode == dns.RcodeServerFailure {
+	if err == nil && (response.Res.Rcode == dns.RcodeServerFailure || response.Res.Rcode > maxHeaderRcode) {
 		err = failureError(response.Res.Rcode)
 	}
 

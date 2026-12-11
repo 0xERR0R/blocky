@@ -72,6 +72,18 @@ var _ = Describe("Collector", func() {
 			Expect(namesOf(res.TopBlockedDomains)).Should(ContainElement("rebind.example.com"))
 		})
 
+		It("counts a query that blocky does not serve as filtered, not as local or an error", func() {
+			sut.Record(answered("REJECTED", "A", "BADVERS", "example.com", "c1"))
+
+			res := sut.Snapshot()
+
+			Expect(res.Summary.Filtered).Should(Equal(1))
+			Expect(res.Summary.Local).Should(BeZero())
+			Expect(res.Summary.Errors).Should(BeZero())
+			Expect(res.Summary.Queries).Should(Equal(1))
+			Expect(namesOf(res.TopBlockedDomains)).Should(BeEmpty())
+		})
+
 		It("counts DNSSEC validation failures as errors, not blocked", func() {
 			sut.Record(answered("BLOCKED", "A", "NOERROR", "ads.com", "c1"))
 			sut.Record(answered("BOGUS", "A", "SERVFAIL", "bogus.example.com", "c1"))

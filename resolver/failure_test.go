@@ -307,3 +307,21 @@ var _ = Describe("An upstream that answers SERVFAIL", func() {
 		Entry("over QUIC", overQUIC),
 	)
 })
+
+// An RCODE above 15 says that the exchange with the upstream failed, as SERVFAIL says that the
+// upstream did.
+var _ = Describe("An upstream that answers with an RCODE above 15", func() {
+	It("fails the test query that an upstream is checked with at startup", func(ctx context.Context) {
+		upstream := NewMockUDPUpstreamServer().WithAnswerFn(func(*dns.Msg) *dns.Msg {
+			reply := new(dns.Msg)
+			reply.Rcode = dns.RcodeBadVers
+			reply.SetEdns0(1232, false)
+
+			return reply
+		})
+		resolver := newUpstreamResolverUnchecked(
+			newUpstreamConfig(upstream.Start(), defaultUpstreamsConfig), systemResolverBootstrap)
+
+		Expect(resolver.testResolve(ctx)).Should(MatchError(ContainSubstring("the upstream answered BADVERS")))
+	})
+})
