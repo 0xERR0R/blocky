@@ -527,6 +527,27 @@ var _ = Describe("DatabaseWriter", func() {
 			})
 		})
 
+		When("the flush interval isn't positive", func() {
+			DescribeTable("keeps writing entries",
+				func(flushPeriod time.Duration) {
+					writer = newDatabaseWriter(ctx, fixedDialect(sqliteDB), 7, flushPeriod, config.QueryLogTypeSqlite)
+					db := connected(writer)
+
+					writer.Write(&LogEntry{Start: time.Now()})
+
+					cancelFn()
+
+					shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					DeferCleanup(cancel)
+
+					Expect(writer.Shutdown(shutdownCtx)).Should(Succeed())
+					Expect(countLogEntries(db)).Should(BeNumerically("==", 1))
+				},
+				Entry("zero", time.Duration(0)),
+				Entry("negative", -time.Minute),
+			)
+		})
+
 		When("blocky shuts down", func() {
 			It("writes the pending entries", func() {
 				writer = newDatabaseWriter(ctx, fixedDialect(sqliteDB), 7, time.Hour, config.QueryLogTypeSqlite)
