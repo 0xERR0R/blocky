@@ -91,3 +91,33 @@ func TestLoadSourcesReaderPanic(t *testing.T) {
 	}
 	_ = LoadSources(t.Context(), make([]config.BytesSource, 2), 1, read, func(int) { consumed++ })
 }
+
+func TestLoadSourcesWriterPanic(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cleaned := make(chan struct{})
+	read := func(_ int, _ config.BytesSource, ch chan<- int) error {
+		defer close(cleaned)
+		for i := range cap(ch) + 2 {
+			select {
+			case ch <- i:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+
+		return nil
+	}
+	calls := 0
+	defer func() {
+		if p := recover(); p != "writer panic" || calls != 1 {
+			t.Errorf("panic %v after %d writer calls", p, calls)
+		}
+		select {
+		case <-cleaned:
+		default:
+			t.Error("writer panic propagated before reader cleanup")
+		}
+	}()
+	_ = LoadSources(ctx, make([]config.BytesSource, 1), 1, read, func(int) { calls++; panic("writer panic") })
+}

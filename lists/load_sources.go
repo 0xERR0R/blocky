@@ -29,18 +29,11 @@ func LoadSources[T any](ctx context.Context, sources []config.BytesSource, limit
 	const bufferSize = 1000
 	entries := make(chan T, bufferSize)
 	errs := make([]error, len(sources))
-	var panics []any
-	var panicMu sync.Mutex
+	var panics loadPanics
 	readOne := func(i int) {
 		// Keep the worker available for later sources; propagate reader panics
 		// on the caller only after the remaining entries have been drained.
-		defer func() {
-			if p := recover(); p != nil {
-				panicMu.Lock()
-				panics = append(panics, p)
-				panicMu.Unlock()
-			}
-		}()
+		defer panics.capture()
 		errs[i] = read(i, sources[i], entries)
 	}
 	var wg sync.WaitGroup
@@ -57,18 +50,43 @@ func LoadSources[T any](ctx context.Context, sources []config.BytesSource, limit
 		})
 	}
 	go func() { wg.Wait(); close(entries) }()
-	for entry := range entries {
-		add(entry)
+	func() {
+		defer panics.capture()
+		for entry := range entries {
+			add(entry)
+		}
+	}()
+	// If the writer panicked, readers may still be blocked on sends. Discard
+	// remaining entries until every reader (including its cleanup) is done.
+	for range entries {
 	}
-	if len(panics) == 1 {
-		panic(panics[0])
-	}
-	if len(panics) > 1 {
-		panic(panics)
-	}
+	panics.propagate()
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("producer error(s): %w", err)
 	}
 
 	return nil
+}
+
+type loadPanics struct {
+	mu     sync.Mutex
+	values []any
+}
+
+func (p *loadPanics) capture() {
+	if v := recover(); v != nil {
+		p.mu.Lock()
+		p.values = append(p.values, v)
+		p.mu.Unlock()
+	}
+}
+
+// propagate is called only after every operation using capture has finished.
+func (p *loadPanics) propagate() {
+	if len(p.values) == 1 {
+		panic(p.values[0])
+	}
+	if len(p.values) > 1 {
+		panic(p.values)
+	}
 }

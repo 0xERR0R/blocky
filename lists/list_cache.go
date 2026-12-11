@@ -153,14 +153,7 @@ func (b *ListCache) refresh(ctx context.Context) error {
 		return ctx.Err()
 	}
 
-	// Build one replacement cache at a time to bound peak memory.
-	var errs []error
-	for group, sources := range b.groupSources {
-		if ctx.Err() != nil {
-			errs = append(errs, ctx.Err())
-
-			break
-		}
+	err := forEachListGroup(ctx, b.groupSources, func(group string, sources []config.BytesSource) error {
 		err := b.createCacheForGroup(ctx, group, sources)
 		if err != nil {
 			count := b.groupedCache.ElementCount(group)
@@ -176,9 +169,7 @@ func (b *ListCache) refresh(ctx context.Context) error {
 				logger.Warn("Populating of group cache failed, using existing cache, if any")
 			}
 
-			errs = append(errs, fmt.Errorf("failed to create cache for group %s: %w", group, err))
-
-			continue
+			return fmt.Errorf("failed to create cache for group %s: %w", group, err)
 		}
 
 		count := b.groupedCache.ElementCount(group)
@@ -189,13 +180,39 @@ func (b *ListCache) refresh(ctx context.Context) error {
 			logFieldGroup:      group,
 			logFieldTotalCount: count,
 		}).Info("group import finished")
-	}
 
-	if err := errors.Join(errs...); err != nil {
+		return nil
+	})
+	if err != nil {
 		return fmt.Errorf("failed to refresh %s list cache: %w", b.listType, err)
 	}
 
 	return nil
+}
+
+// Build one replacement cache at a time, but isolate each group's failures
+// so that other groups can still publish before errors or panics propagate.
+func forEachListGroup(ctx context.Context, groups map[string][]config.BytesSource,
+	load func(string, []config.BytesSource) error,
+) error {
+	var panics loadPanics
+	var errs []error
+	for group, sources := range groups {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+
+			break
+		}
+		func() {
+			defer panics.capture()
+			if err := load(group, sources); err != nil {
+				errs = append(errs, err)
+			}
+		}()
+	}
+	panics.propagate()
+
+	return errors.Join(errs...)
 }
 
 func (b *ListCache) createCacheForGroup(
@@ -256,21 +273,20 @@ func (b *ListCache) seedFromDisk(ctx context.Context) {
 		return
 	}
 
-	for group, sources := range localSources {
-		if ctx.Err() != nil {
-			return
-		}
+	_ = forEachListGroup(ctx, localSources, func(group string, sources []config.BytesSource) error {
 		if err := b.createCacheForGroup(ctx, group, sources); err != nil {
 			logger().WithError(err).WithField(logFieldGroup, group).Debug("disk seed: skipping group with no usable local data")
 
-			continue // best-effort: never fail startup on a seed error
+			return nil // best-effort: never fail startup on a seed error
 		}
 
 		logger().WithFields(logrus.Fields{
 			logFieldGroup:      group,
 			logFieldTotalCount: b.groupedCache.ElementCount(group),
 		}).Debug("seeded group cache from disk")
-	}
+
+		return nil
+	})
 }
 
 // localSeedSources maps each group's configured sources to the ones loadable without
