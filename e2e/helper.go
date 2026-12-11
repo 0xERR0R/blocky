@@ -99,6 +99,23 @@ func doDNSRequest(ctx context.Context, container testcontainers.Container, messa
 	return msg, err
 }
 
+// dialDNSPort connects to the DNS port of the container over TCP and closes the connection.
+func dialDNSPort(ctx context.Context, container testcontainers.Container) error {
+	const timeout = 5 * time.Second
+
+	host, port, err := getContainerHostPort(ctx, container, "53/tcp")
+	if err != nil {
+		return err
+	}
+
+	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+	if err != nil {
+		return err
+	}
+
+	return conn.Close()
+}
+
 // getContainerHostPort returns the host and port of the given container and port.
 func getContainerHostPort(ctx context.Context, c testcontainers.Container, p string) (host, port string, err error) {
 	res, err := c.MappedPort(ctx, p)
