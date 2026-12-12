@@ -107,14 +107,13 @@ func (r *ECSResolver) Resolve(ctx context.Context, request *model.Request) (*mod
 		// Adopting the ECS subnet as the internal client IP (ecs.useAsClient) happens in the
 		// ECSClientResolver, which runs above the client-name lookup and the cache.
 
-		// Set the Edns0 subnet option if the client IP is IPv4 or IPv6 and the masks are set in the configuration
-		if r.cfg.IPv4Mask > 0 || r.cfg.IPv6Mask > 0 {
+		// Set the Edns0 subnet option when the configuration adds a subnet or provides a netmask
+		if r.cfg.HasNetmask() || r.cfg.HasAddedSubnet() {
 			r.setSubnet(so, request, logger)
 		}
 
-		// Remove the Edns0 subnet option if the client IP is IPv4 or IPv6 and the corresponding mask is not set
-		// and the forwardEcs option is not enabled
-		if r.cfg.IPv4Mask == 0 && r.cfg.IPv6Mask == 0 && so != nil && !r.cfg.Forward {
+		// Remove the Edns0 subnet option unless the configuration sets a subnet, a netmask, or enabled forwarding
+		if !r.cfg.HasNetmask() && so != nil && !r.cfg.Forward && !r.cfg.HasAddedSubnet() {
 			logger.Debug("remove edns0 subnet option")
 			util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](request.Req)
 		}
@@ -126,23 +125,32 @@ func (r *ECSResolver) Resolve(ctx context.Context, request *model.Request) (*mod
 // setSubnet appends the subnet information to the request as EDNS0 option
 // if the client IP is IPv4 or IPv6 and the corresponding mask is set in the configuration
 func (r *ECSResolver) setSubnet(so *dns.EDNS0_SUBNET, request *model.Request, logger *logrus.Entry) {
-	var subIP net.IP
-	if so != nil && r.cfg.Forward && so.Address != nil {
-		subIP = so.Address
-	} else {
-		subIP = request.ClientIP
-	}
-
 	var edsOption *dns.EDNS0_SUBNET
 
-	if ip := subIP.To4(); ip != nil && r.cfg.IPv4Mask > 0 {
-		if mip, err := maskIP(ip, r.cfg.IPv4Mask); err == nil {
-			edsOption = newEdnsSubnetOption(mip, ecsFamilyIPv4, r.cfg.IPv4Mask)
+	if so != nil && r.cfg.Forward && so.Address != nil {
+		// Forwarding an ECS has highest priority, when enabled
+		edsOption = newEdnsSubnetOption(so.Address, r.cfg.IPv4Mask, r.cfg.IPv6Mask)
+	}
+
+	if edsOption == nil {
+		// When setting a fixed subnet, choose between IPv4 and IPv6 based on incoming request
+		referenceIP := request.ClientIP
+		if so != nil && so.Address != nil {
+			referenceIP = so.Address
 		}
-	} else if ip := subIP.To16(); ip != nil && r.cfg.IPv6Mask > 0 {
-		if mip, err := maskIP(ip, r.cfg.IPv6Mask); err == nil {
-			edsOption = newEdnsSubnetOption(mip, ecsFamilyIPv6, r.cfg.IPv6Mask)
+
+		if referenceIP.To4() != nil && r.cfg.AddIPv4Subnet != nil {
+			ones, _ := r.cfg.AddIPv4Subnet.Mask.Size()
+			edsOption = newEdnsSubnetOption(r.cfg.AddIPv4Subnet.IP, config.ECSv4Mask(ones), 0)
+		} else if referenceIP.To16() != nil && r.cfg.AddIPv6Subnet != nil {
+			ones, _ := r.cfg.AddIPv6Subnet.Mask.Size()
+			edsOption = newEdnsSubnetOption(r.cfg.AddIPv6Subnet.IP, 0, config.ECSv6Mask(ones))
 		}
+	}
+
+	if edsOption == nil {
+		// Building an ECS from client IP has the lowest preference
+		edsOption = newEdnsSubnetOption(request.ClientIP, r.cfg.IPv4Mask, r.cfg.IPv6Mask)
 	}
 
 	if edsOption != nil {
@@ -162,12 +170,27 @@ func maskIP[maskType ECSMask](ip net.IP, mask maskType) (net.IP, error) {
 }
 
 // newEdnsSubnetOption( creates a new EDNS0 subnet option with the given IP, family and mask
-func newEdnsSubnetOption[maskType ECSMask](ip net.IP, family uint16, mask maskType) *dns.EDNS0_SUBNET {
-	return &dns.EDNS0_SUBNET{
-		Code:          dns.EDNS0SUBNET,
-		SourceScope:   ecsSourceScope,
-		Family:        family,
-		SourceNetmask: uint8(mask),
-		Address:       ip,
+func newEdnsSubnetOption(ip net.IP, maskv4 config.ECSv4Mask, maskv6 config.ECSv6Mask) *dns.EDNS0_SUBNET {
+	if ipv4 := ip.To4(); ipv4 != nil && maskv4 > 0 {
+		if mip, err := maskIP(ipv4, maskv4); err == nil {
+			return &dns.EDNS0_SUBNET{
+				Code:          dns.EDNS0SUBNET,
+				SourceScope:   ecsSourceScope,
+				Family:        ecsFamilyIPv4,
+				SourceNetmask: uint8(maskv4),
+				Address:       mip,
+			}
+		}
+	} else if ipv6 := ip.To16(); ipv6 != nil && maskv6 > 0 {
+		if mip, err := maskIP(ipv6, maskv6); err == nil {
+			return &dns.EDNS0_SUBNET{
+				Code:          dns.EDNS0SUBNET,
+				SourceScope:   ecsSourceScope,
+				Family:        ecsFamilyIPv6,
+				SourceNetmask: uint8(maskv6),
+				Address:       mip,
+			}
+		}
 	}
+	return nil
 }
