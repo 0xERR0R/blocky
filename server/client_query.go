@@ -1,9 +1,11 @@
 package server
 
 import (
+	"net/netip"
 	"strings"
 
 	"github.com/0xERR0R/blocky/model"
+	"github.com/0xERR0R/blocky/resolver"
 	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
 )
@@ -36,6 +38,16 @@ type clientQuery struct {
 
 	// hadEdns0 records whether the query carried an OPT record.
 	hadEdns0 bool
+
+	// subnet is the EDNS Client Subnet option of the query, or nil if it has none. The ECS
+	// resolver may put one of its own in its place (ecs.ipv4Mask, ecs.ipv6Mask), or send the
+	// client's on under a shorter prefix.
+	subnet *dns.EDNS0_SUBNET
+
+	// client is the address of the client that the query was answered for, in its address family,
+	// once it is answered (see resolveQuery): that of the connection, or the one of the subnet
+	// option if the resolver chain took that for the client (ecs.useAsClient).
+	client netip.Addr
 
 	// wantsDNSSEC is the state of the EDNS0 DO bit in the query.
 	wantsDNSSEC bool
@@ -70,6 +82,7 @@ func newClientQuery(request *model.Request) clientQuery {
 		checkingDisabled: request.Req.CheckingDisabled,
 		maxResponseSize:  getMaxResponseSize(request),
 		hadEdns0:         opt != nil,
+		subnet:           util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req),
 		wantsDNSSEC:      do,
 		wantsAD:          do || request.Req.AuthenticatedData,
 		recursionDesired: request.Req.RecursionDesired,
@@ -147,7 +160,7 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 		// Blocky doesn't implement DNS Cookies (RFC 7873), so a Server Cookie in the response is
 		// one an upstream issued for blocky itself, and blocky can't validate it when the client
 		// returns it. Passing it on also makes the presence of a cookie depend on which upstream
-		// answered and on whether the answer came from the cache (stored without an OPT record),
+		// answered and on whether the answer came from the cache (stored without one),
 		// and a client that tracks cookie support per server address — c-ares does — discards the
 		// cookieless answers of such a flip-flopping server as spoofed.
 		util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_COOKIE](res)
@@ -168,12 +181,69 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 		res.SetEdns0(dns.DefaultMsgSize, q.wantsDNSSEC)
 	}
 
+	q.setSubnet(res)
+
 	res.Truncate(q.maxResponseSize)
 
 	// Truncate turns compression off when the message fits uncompressed. Compress anyway: some
 	// stub resolvers drop uncompressed answers, and a forwarder in front of blocky may relay the
 	// answer to a client with a smaller buffer than the one it advertised.
 	res.Compress = true
+}
+
+// setSubnet makes the ECS option of res the one for the query (RFC 7871 §7.2.2): none for a
+// query without the option, and for a query with it the option of the query, with the scope
+// of this reply (see subnetScope) and, where it named none, the address of that answer.
+func (q clientQuery) setSubnet(res *dns.Msg) {
+	answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](res)
+
+	if q.subnet == nil {
+		if answered != nil {
+			util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](res)
+		}
+
+		return
+	}
+
+	own := *q.subnet
+	own.SourceScope = q.subnetScope(answered, len(res.Answer) > 0)
+
+	// "In a response to a query that specified only SOURCE PREFIX-LENGTH for privacy masking, the
+	// FAMILY and ADDRESS fields MUST contain the appropriate non-zero information" (RFC 7871 §7.3)
+	if answered != nil {
+		if address := resolver.ToldAddress(q.subnet, answered); address != nil {
+			own.Address = address
+		}
+	}
+
+	util.SetEdns0Option(res, &own)
+}
+
+// subnetScope returns the scope of the reply to a query with a subnet option (RFC 7871 §7.2.1).
+// It is never wider than the network within which blocky gives that answer to another client,
+// and 0, which says every address of the family, only where the answer is tied to no network.
+func (q clientQuery) subnetScope(answered *dns.EDNS0_SUBNET, hasAnswer bool) uint8 {
+	named := resolver.ClientSubnet(q.subnet)
+
+	switch {
+	case named.IsSingleIP() && named.Addr() == q.client:
+		// blocky answered for that very address of a client
+		return q.subnet.SourceNetmask
+	case answered == nil || answered.SourceScope == 0 || !hasAnswer:
+		// no subnet went upstream, its answer is for every address, or there is none (§7.3, §7.4)
+		return 0
+	case answered.Family != q.subnet.Family:
+		// an answer for a subnet of the other address family names no network of this one
+		return q.subnet.SourceNetmask
+	case resolver.ToldAddress(q.subnet, answered) != nil || named.Overlaps(resolver.ClientSubnet(answered)):
+		// the answer was made for the network of the option, a part of it or one around it, or
+		// for the network that the reply tells an option without an address
+		return answered.SourceScope
+	}
+
+	// The answer was made for another network than the option names. Blocky gives it to the
+	// queries that go upstream with the same subnet: no more of the option counts than its prefix.
+	return min(q.subnet.SourceNetmask, answered.SourceNetmask)
 }
 
 // For TCP returns 64k

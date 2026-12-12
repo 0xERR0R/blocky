@@ -538,6 +538,39 @@ func createRedisClient(ctx context.Context, cfg *config.Redis) (client *goredis.
 	return client, false, nil
 }
 
+// frontOfChain returns the resolvers at the front of the chain, in their order: those that run
+// for a query before one of the resolvers behind them answers it for its name
+func frontOfChain(ctx context.Context, cfg *config.Config, clientNames, queryLogging resolver.Resolver,
+) []resolver.Resolver {
+	return []resolver.Resolver{
+		resolver.NewStatsResolver(ctx, cfg.Statistics),
+		// stays above the ECS and client-name lookups: its bucket key must remain the
+		// connection's source IP. Keyed on the ECS address instead (ecs.useAsClient), the
+		// key would be attacker-controlled, letting a client both evade its own bucket and
+		// fill the bounded bucket store, which drops queries of every new client once full.
+		// Dropped queries therefore carry no client name and are attributed to the client
+		// IP in the statistics.
+		resolver.NewRateLimitingResolver(ctx, cfg.RateLimit),
+		// adopts the ECS subnet as the internal client IP (ecs.useAsClient) before the
+		// client-name lookup, blocking and the cache consume the client identity, so the
+		// ECS client is used for those features and is preserved across cache hits
+		resolver.NewECSClientResolver(cfg.ECS),
+		// above filtering and fqdnOnly, which answer a query on their own: a lookup below
+		// them would leave request.ClientNames empty for every query they short-circuit,
+		// and the statistics would attribute those to the raw client IP while the same
+		// client's other queries are attributed to its name
+		clientNames,
+		resolver.NewFilteringResolver(cfg.Filtering),
+		resolver.NewFQDNOnlyResolver(cfg.FQDNOnly),
+		resolver.NewEDEResolver(cfg.EDE),
+		queryLogging,
+		resolver.NewMetricsResolver(cfg.Prometheus),
+		// below the query log and the metrics, which show what it refuses, and above every
+		// resolver that answers: a name that blocky answers itself is refused too
+		resolver.NewECSRefusalResolver(cfg.ECS),
+	}
+}
+
 type redisBridgeResult struct {
 	decorator resolver.CacheDecorator
 	bridge    *redis.EventBusBridge
@@ -601,9 +634,9 @@ func createQueryResolver(
 
 	// cfg.DNSSEC gates the DO bit on prefetch reloads (they bypass the DNSSEC
 	// resolver above the cache).
-	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, decorator)
+	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, cfg.ECS, decorator)
 	// Pass upstreamTree to DNSSEC resolver so it can query for DNSKEY/DS records
-	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, upstreamTree)
+	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, cfg.ECS, upstreamTree)
 
 	multiErr := multierror.Append(
 		multierror.Prefix(utErr, "upstream tree resolver: "),
@@ -619,29 +652,7 @@ func createQueryResolver(
 		return nil, fmt.Errorf("failed to create query resolver components: %w", multiErr)
 	}
 
-	r := resolver.Chain(
-		resolver.NewStatsResolver(ctx, cfg.Statistics),
-		// stays above the ECS and client-name lookups: its bucket key must remain the
-		// connection's source IP. Keyed on the ECS address instead (ecs.useAsClient), the
-		// key would be attacker-controlled, letting a client both evade its own bucket and
-		// fill the bounded bucket store, which drops queries of every new client once full.
-		// Dropped queries therefore carry no client name and are attributed to the client
-		// IP in the statistics.
-		resolver.NewRateLimitingResolver(ctx, cfg.RateLimit),
-		// adopts the ECS subnet as the internal client IP (ecs.useAsClient) before the
-		// client-name lookup, blocking and the cache consume the client identity, so the
-		// ECS client is used for those features and is preserved across cache hits
-		resolver.NewECSClientResolver(cfg.ECS),
-		// above filtering and fqdnOnly, which answer a query on their own: a lookup below
-		// them would leave request.ClientNames empty for every query they short-circuit,
-		// and the statistics would attribute those to the raw client IP while the same
-		// client's other queries are attributed to its name
-		clientNames,
-		resolver.NewFilteringResolver(cfg.Filtering),
-		resolver.NewFQDNOnlyResolver(cfg.FQDNOnly),
-		resolver.NewEDEResolver(cfg.EDE),
-		queryLogging,
-		resolver.NewMetricsResolver(cfg.Prometheus),
+	r := resolver.Chain(append(frontOfChain(ctx, cfg, clientNames, queryLogging),
 		customDNS,
 		hostsFile,
 		// above blocking and the cache: it inspects only RESOLVED/CACHED answers
@@ -661,7 +672,7 @@ func createQueryResolver(
 		condUpstream,
 		resolver.NewSpecialUseDomainNamesResolver(cfg.SUDN),
 		upstreamTree,
-	)
+	)...)
 
 	return r, nil
 }
@@ -1037,6 +1048,9 @@ func (s *Server) resolveQuery(
 				util.QuestionToString(response.Res.Question))
 		}
 	}
+
+	// the client as the resolver chain took it, which the scope of a subnet option depends on
+	query.client = resolver.ClientAddress(&s.cfg.ECS, query.subnet, request.ClientIP)
 
 	query.normalizeResponse(response.Res)
 

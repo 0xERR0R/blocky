@@ -560,10 +560,10 @@ func udpRequestWithBufferFloor(msg *dns.Msg) *dns.Msg {
 }
 
 // isReplyTo reports whether reply is the reply of an upstream to query: a response with the
-// ID and the opcode of the query (RFC 1035 §4.1.1) and with its question (RFC 5452 §9.1).
-// Resolve asks it of what every transport returns.
+// ID and the opcode of the query (RFC 1035 §4.1.1), with its question (RFC 5452 §9.1) and with
+// no other client subnet than it (RFC 7871 §7.3). Resolve asks it of what every transport returns.
 func isReplyTo(query, reply *dns.Msg) bool {
-	if !reply.Response || reply.Id != query.Id || reply.Opcode != query.Opcode {
+	if !reply.Response || reply.Id != query.Id || reply.Opcode != query.Opcode || !answersSubnetOf(query, reply) {
 		return false
 	}
 
@@ -674,10 +674,42 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 		return nil, fmt.Errorf("failed to resolve upstream IPs for %s: %w", r.cfg.String(), err)
 	}
 
-	var (
-		resp *dns.Msg
-		ip   net.IP
-	)
+	resp, err := r.ask(ctx, logger, ips, request, request.Req)
+
+	// RFC 7871 §7.1.3: "If the Forwarding Resolver receives a REFUSED response when it sends a
+	// query that includes a non-zero ADDRESS, it MUST retry with no ADDRESS."
+	if subnet := refusedSubnet(request.Req, resp); err == nil && subnet != nil {
+		logger.WithField(logFieldUpstream, r.cfg.String()).Debug("client subnet refused, asking again with no address")
+
+		// "no ADDRESS set, i.e., SOURCE PREFIX-LENGTH is set to 0" (§7.1.2): sentTo makes that option
+		again := request.Req.Copy()
+		util.GetEdns0Option[*dns.EDNS0_SUBNET](again).SourceNetmask = 0
+
+		resp, err = r.ask(ctx, logger, ips, request, again)
+		if err == nil {
+			forSubnetAlone(resp, subnet)
+		}
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("all %d attempts to resolve via upstream %s failed: %w", retryAttempts, r.cfg.String(), err)
+	}
+
+	// An upstream's failure reply is a response, on every transport: no error holds a reply. It
+	// is built for the query that was asked (see failureFor).
+	if util.IsFailureRcode(resp.Rcode) {
+		resp = failureFor(request.Req, resp)
+	}
+
+	return &model.Response{Res: resp, Reason: r.reason}, nil
+}
+
+// ask sends query, the query of request or one in its place, to the upstream, at the next of its
+// addresses if one gives no reply in time, and returns the reply to it
+func (r *UpstreamResolver) ask(
+	ctx context.Context, logger *logrus.Entry, ips *IPSet, request *model.Request, query *dns.Msg,
+) (resp *dns.Msg, err error) {
+	var ip net.IP
 
 	err = retry.New(
 		retry.Context(ctx),
@@ -703,7 +735,8 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 			ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout.ToDuration())
 			defer cancel()
 
-			response, rtt, err := r.upstreamClient.callExternal(ctx, request.Req, upstreamURL)
+			sent := sentTo(query, ip) // its ECS option may depend on the transport
+			response, rtt, err := r.upstreamClient.callExternal(ctx, sent, upstreamURL)
 			if err != nil {
 				return fmt.Errorf("can't resolve request via upstream server %s (%s): %w", r.cfg, upstreamURL, err)
 			}
@@ -711,7 +744,7 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 			// Where a reply is compared with its query, whatever transport it came over. Over DoH
 			// and DoQ its ID is compared before that, when it is unpacked (unpackReplyWithID0).
 			// Asking again would not help, so neither is a timeout for the retry above.
-			if !isReplyTo(request.Req, response) {
+			if !isReplyTo(sent, response) {
 				return fmt.Errorf("upstream server %s (%s) sent a message that is not the reply to the query",
 					r.cfg, upstreamURL)
 			}
@@ -721,17 +754,8 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 
 			return nil
 		})
-	if err != nil {
-		return nil, fmt.Errorf("all %d attempts to resolve via upstream %s failed: %w", retryAttempts, r.cfg.String(), err)
-	}
 
-	// An upstream's failure reply is a response, on every transport: no error holds a reply. It
-	// is built for the query that was asked (see failureFor).
-	if util.IsFailureRcode(resp.Rcode) {
-		resp = failureFor(request.Req, resp)
-	}
-
-	return &model.Response{Res: resp, Reason: r.reason}, nil
+	return resp, err
 }
 
 func (r *UpstreamResolver) logResponse(
