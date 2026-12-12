@@ -11,8 +11,6 @@ import (
 	"github.com/0xERR0R/blocky/lists/parsers"
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
-	"github.com/ThinkChaos/parcour"
-	"github.com/ThinkChaos/parcour/jobgroup"
 	"github.com/miekg/dns"
 	"github.com/sirupsen/logrus"
 )
@@ -20,8 +18,6 @@ import (
 const (
 	// reduce initial capacity so we don't waste memory if there are less entries than before
 	memReleaseFactor = 2
-
-	producersBuffCap = 1000
 )
 
 type HostsFileEntry = parsers.HostsFileEntry
@@ -180,45 +176,23 @@ func (r *HostsFileResolver) loadSources(ctx context.Context) error {
 
 	logger.Debug("loading hosts files")
 
-	//nolint:ineffassign,staticcheck,wastedassign // keep `ctx :=` so if we use ctx in the future, we use the correct one
-	consumersGrp, ctx := jobgroup.WithContext(ctx)
-	defer consumersGrp.Close()
-
-	producersGrp := jobgroup.WithMaxConcurrency(consumersGrp, r.cfg.Loading.Concurrency)
-	defer producersGrp.Close()
-
-	producers := parcour.NewProducersWithBuffer[*HostsFileEntry](producersGrp, consumersGrp, producersBuffCap)
-	defer producers.Close()
-
-	for i, source := range r.cfg.Sources {
-		producers.GoProduce(func(ctx context.Context, hostsChan chan<- *HostsFileEntry) error {
-			locInfo := fmt.Sprintf("item #%d", i)
-
-			opener, err := lists.NewSourceOpener(locInfo, source, r.downloader)
-			if err != nil {
-				return fmt.Errorf("failed to create source opener for %s: %w", locInfo, err)
-			}
-
-			err = r.parseFile(ctx, opener, hostsChan)
-			if err != nil {
-				return fmt.Errorf("error parsing %s: %w", opener, err) // err is parsers.ErrTooManyErrors
-			}
-
-			return nil
-		})
-	}
-
 	newHosts := newSplitHostsDataWithSameCapacity(r.hosts)
+	read := func(i int, source config.BytesSource, hostsChan chan<- *HostsFileEntry) error {
+		locInfo := fmt.Sprintf("item #%d", i)
 
-	producers.GoConsume(func(ctx context.Context, ch <-chan *HostsFileEntry) error {
-		for entry := range ch {
-			newHosts.add(entry)
+		opener, err := lists.NewSourceOpener(locInfo, source, r.downloader)
+		if err != nil {
+			return fmt.Errorf("failed to create source opener for %s: %w", locInfo, err)
+		}
+
+		err = r.parseFile(ctx, opener, hostsChan)
+		if err != nil {
+			return fmt.Errorf("error parsing %s: %w", opener, err) // err is parsers.ErrTooManyErrors
 		}
 
 		return nil
-	})
-
-	err := producers.Wait()
+	}
+	err := lists.LoadSources(ctx, r.cfg.Sources, r.cfg.Loading.Concurrency, read, newHosts.add)
 	if err != nil {
 		return fmt.Errorf("failed to load hosts file sources: %w", err)
 	}

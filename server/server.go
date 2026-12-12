@@ -962,15 +962,17 @@ type msgWriter interface {
 	WriteMsg(msg *dns.Msg) error
 }
 
-func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWriter) {
+// handleReq writes the reply to request to w. It reports whether the rate limiter dropped the
+// query: there is no reply then, which a transport that owes its client a response says itself.
+func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWriter) (dropped bool) {
 	// The resolver chain mutates request.Req in place, so capture what the client itself asked for
 	// up front: every reply is formed for that, not for the mutated request.
 	query := newClientQuery(request)
 
 	response, err := s.resolveQuery(ctx, request, query)
 	switch {
-	case errors.Is(err, resolver.ErrRateLimited):
-		return
+	case errors.Is(err, model.ErrRateLimited):
+		return true
 	case err != nil:
 		log.FromCtx(ctx).Error("error on processing request:", err)
 
@@ -980,6 +982,8 @@ func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWri
 		err := w.WriteMsg(response.Res)
 		util.LogOnError(ctx, "can't write message: ", err)
 	}
+
+	return false
 }
 
 // resolve returns the response to request, formed for the query as the client sent it.
@@ -1006,13 +1010,10 @@ func (s *Server) resolveQuery(
 
 	defer cancel()
 
-	// Blocky doesn't implement DNS Cookies (RFC 7873), so a Server Cookie a client returns is one
-	// an upstream issued and blocky can neither validate nor reissue it. Forwarding it is worse
-	// than dropping it: it is likely to reach a different upstream than the one that issued it
-	// (`parallel_best` picks at random), which can't validate it either and may answer BADCOOKIE.
-	// The OPT record itself is kept, since it still carries the DO bit and the buffer size the
-	// client advertised.
-	util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_COOKIE](request.Req)
+	// An option that is between two hosts only (a DNS Cookie, a TCP keepalive timeout, padding,
+	// NSID) is not sent on to an upstream, which is another host. The OPT record and its other
+	// options are kept. Every query that a resolver makes for the client is made from this one.
+	util.RemoveEdns0HopOptions(request.Req)
 
 	switch {
 	case len(request.Req.Question) != 1:

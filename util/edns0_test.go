@@ -241,6 +241,96 @@ var _ = Describe("EDNS0 utils", func() {
 		})
 	})
 
+	Describe("RemoveEdns0HopOptions", func() {
+		// option returns an option with the given code of the IANA registry
+		option := func(code uint16) dns.EDNS0 {
+			return &dns.EDNS0_LOCAL{Code: code, Data: []byte{1}}
+		}
+
+		It("removes cookies, the TCP keepalive timeout and padding, and keeps the record with the other options", func() {
+			subnet := new(dns.EDNS0_SUBNET)
+
+			baseMsg.SetEdns0(1232, true)
+			baseMsg.IsEdns0().Option = []dns.EDNS0{
+				new(dns.EDNS0_COOKIE), subnet, new(dns.EDNS0_TCP_KEEPALIVE), new(dns.EDNS0_PADDING), new(dns.EDNS0_COOKIE),
+			}
+
+			RemoveEdns0HopOptions(baseMsg)
+
+			opt := baseMsg.IsEdns0()
+			Expect(opt).ShouldNot(BeNil())
+			Expect(opt.Option).Should(Equal([]dns.EDNS0{subnet}))
+			Expect(opt.UDPSize()).Should(BeNumerically("==", 1232))
+			Expect(opt.Do()).Should(BeTrue())
+		})
+
+		DescribeTable("removes an option that its RFC makes a matter of one hop",
+			func(code uint16) {
+				kept := option(dns.EDNS0LOCALSTART)
+
+				baseMsg.SetEdns0(1232, false)
+				baseMsg.IsEdns0().Option = []dns.EDNS0{option(code), kept}
+
+				RemoveEdns0HopOptions(baseMsg)
+
+				Expect(baseMsg.IsEdns0().Option).Should(Equal([]dns.EDNS0{kept}))
+			},
+			Entry("LLQ, 1 (RFC 8764)", uint16(1)),
+			Entry("NSID, 3 (RFC 5001)", uint16(3)),
+			Entry("EXPIRE, 9 (RFC 7314)", uint16(9)),
+			Entry("COOKIE, 10 (RFC 7873)", uint16(10)),
+			Entry("edns-tcp-keepalive, 11 (RFC 7828)", uint16(11)),
+			Entry("Padding, 12 (RFC 7830)", uint16(12)),
+			Entry("CHAIN, 13 (RFC 7901)", uint16(13)),
+			Entry("Report-Channel, 18 (RFC 9567)", uint16(18)),
+			Entry("ZONEVERSION, 19 (RFC 9660)", uint16(19)),
+		)
+
+		DescribeTable("keeps an option that is about the query or its answer, and one that it does not know",
+			func(code uint16) {
+				kept := option(code)
+
+				baseMsg.SetEdns0(1232, false)
+				baseMsg.IsEdns0().Option = []dns.EDNS0{kept}
+
+				RemoveEdns0HopOptions(baseMsg)
+
+				Expect(baseMsg.IsEdns0().Option).Should(Equal([]dns.EDNS0{kept}))
+			},
+			Entry("Update Lease, 2 (RFC 9664)", uint16(2)),
+			Entry("DAU, 5 (RFC 6975)", uint16(5)),
+			Entry("DHU, 6 (RFC 6975)", uint16(6)),
+			Entry("N3U, 7 (RFC 6975)", uint16(7)),
+			Entry("edns-client-subnet, 8 (RFC 7871)", uint16(8)),
+			Entry("edns-key-tag, 14 (RFC 8145)", uint16(14)),
+			Entry("Extended DNS Error, 15 (RFC 8914)", uint16(15)),
+			Entry("MQTYPE-Query, 20 (RFC 10029)", uint16(20)),
+			Entry("MQTYPE-Response, 21 (RFC 10029)", uint16(21)),
+			Entry("Structured DNS Error, 26", uint16(26)),
+			Entry("an option that has no RFC, 16", uint16(16)),
+			Entry("an option for local use, 65001", uint16(65001)),
+		)
+
+		It("keeps the record when it had these options only", func() {
+			baseMsg.SetEdns0(1232, false)
+			baseMsg.IsEdns0().Option = []dns.EDNS0{new(dns.EDNS0_PADDING)}
+
+			RemoveEdns0HopOptions(baseMsg)
+
+			Expect(baseMsg.IsEdns0()).ShouldNot(BeNil())
+			Expect(baseMsg.IsEdns0().Option).Should(BeEmpty())
+		})
+
+		It("leaves a message without an OPT record, and no message, as they are", func() {
+			msg := new(dns.Msg)
+
+			RemoveEdns0HopOptions(msg)
+			Expect(msg.Extra).Should(BeEmpty())
+
+			Expect(func() { RemoveEdns0HopOptions(nil) }).ShouldNot(Panic())
+		})
+	})
+
 	Describe("SetEdns0Option", func() {
 		When("Option is not present", func() {
 			var eso *dns.EDNS0_SUBNET
