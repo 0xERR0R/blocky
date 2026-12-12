@@ -20,7 +20,10 @@ const (
 
 	// DNS constants
 	edns0BufferSize = 4096 // RFC 6891 standard EDNS0 buffer size
-	ipv6Length      = 16
+
+	// RFC 6147 §5.1.7: TTL limit of a synthesized AAAA RR when the AAAA response has no SOA
+	noSOASynthesisTTL = 600
+	ipv6Length        = 16
 
 	// RFC 6052 prefix lengths (bits)
 	prefixLen96 = 96
@@ -267,7 +270,14 @@ func (r *DNS64Resolver) synthesizeFromA(
 	}
 
 	// Synthesize AAAA records
-	synthesizedAAAA := r.synthesizeAAAARecords(aRecords, cnameRecords, dnameRecords, logger)
+	// RFC 6147 §5.1.7: the TTL is at most the SOA's TTL from the negative AAAA
+	// response, or 600 seconds when that response carries no SOA.
+	ttlLimit := uint32(noSOASynthesisTTL)
+	if soas := util.ExtractRecordsFromSlice[*dns.SOA](aaaaResponse.Res.Ns); len(soas) > 0 {
+		ttlLimit = soas[0].Hdr.Ttl
+	}
+
+	synthesizedAAAA := r.synthesizeAAAARecords(aRecords, cnameRecords, dnameRecords, ttlLimit, logger)
 
 	// Build response
 	syntheticResponse := new(dns.Msg)
@@ -345,10 +355,11 @@ func (r *DNS64Resolver) synthesizeAAAARecords(
 	aRecords []*dns.A,
 	cnameRecords []*dns.CNAME,
 	dnameRecords []*dns.DNAME,
+	ttlLimit uint32,
 	logger *logrus.Entry,
 ) []*dns.AAAA {
 	// Calculate minimum TTL across ALL records in the resolution chain for cache coherency
-	minTTL := calculateMinimumTTL(aRecords, cnameRecords, dnameRecords, logger)
+	minTTL := min(calculateMinimumTTL(aRecords, cnameRecords, dnameRecords, logger), ttlLimit)
 
 	// Synthesize AAAA records
 	var aaaaRecords []*dns.AAAA

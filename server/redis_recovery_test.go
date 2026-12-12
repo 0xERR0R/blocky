@@ -149,8 +149,10 @@ var _ = Describe("Optional Redis recovery", func() {
 		Expect(srv).Should(BeNil())
 		Expect(err).Should(MatchError(ContainSubstring("failed to load trust anchors")))
 		Expect(ctx.Err()).ShouldNot(HaveOccurred())
-		Eventually(redisServer.CurrentConnectionCount).Should(BeZero())
-		Consistently(redisServer.CurrentConnectionCount).WithTimeout(time.Second).Should(BeZero())
+		// miniredis may count a connection only after its client has closed it, so a first
+		// zero is not final: the count must stay at zero for a second (100 polls, 10 ms apart).
+		Eventually(redisServer.CurrentConnectionCount).WithPolling(10 * time.Millisecond).
+			MustPassRepeatedly(100).WithTimeout(5 * time.Second).Should(BeZero())
 		Expect(evt.Bus().HasCallback(evt.BlockingStateChanged)).Should(BeFalse())
 	},
 		Entry("after a successful Ping", false),

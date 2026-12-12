@@ -581,13 +581,16 @@ var _ = Describe("CustomDNSResolver", func() {
 				Entry("for a CNAME to another CNAME of the mapping", "cname2.example.", []any{cname2, cname}),
 			)
 
-			It("ends in the REFUSED of a target that is blocked, as a blocked response with its reason", func() {
+			It("ends in the REFUSED of a target that is blocked, as a blocked response with its reason and its label", func() {
 				m = &mockResolver{}
 				m.On("Resolve", mock.Anything)
 				m.ResolveFn = func(_ context.Context, req *Request) (*Response, error) {
 					refused := new(dns.Msg).SetRcode(req.Req, dns.RcodeRefused)
 
-					return &Response{Res: refused, RType: ResponseTypeBLOCKED, Reason: "BLOCKED (ads)"}, nil
+					return &Response{
+						Res: refused, RType: ResponseTypeBLOCKED,
+						Reason: "BLOCKED (ads: example.com)", ReasonLabel: "BLOCKED (ads)",
+					}, nil
 				}
 				sut.Next(m)
 
@@ -595,7 +598,8 @@ var _ = Describe("CustomDNSResolver", func() {
 					SatisfyAll(
 						HaveNoAnswer(),
 						HaveResponseType(ResponseTypeBLOCKED),
-						HaveReason("BLOCKED (ads)"),
+						HaveReason("BLOCKED (ads: example.com)"),
+						HaveReasonLabel("BLOCKED (ads)"),
 						HaveReturnCode(dns.RcodeRefused),
 					))
 			})

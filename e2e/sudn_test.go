@@ -34,6 +34,7 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 			`PTR 1.0.128.100.in-addr.arpa/NOERROR("PTR public.example. 300")`,
 			`PTR 1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.d.f.ip6.arpa/NOERROR("PTR ula.example. 300")`,
 			`PTR 1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.c.f.ip6.arpa/NOERROR("PTR nonlocal.example. 300")`,
+			`PTR 1.0.0.127.in-addr.arpa/NOERROR("PTR upstream.example. 300")`,
 			`PTR _matter._tcp.default.service.arpa/NOERROR("PTR device._matter._tcp.default.service.arpa. 300")`,
 			`AAAA host.default.service.arpa/NOERROR("AAAA fd00::1 300")`,
 			`DS service.arpa/NOERROR("DS 12345 8 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF 300")`,
@@ -58,6 +59,12 @@ var _ = Describe("Special Use Domain Names (SUDN)", func() {
 				msg := util.NewMsgWithQuestion("something.localhost.", A)
 				Expect(doDNSRequest(ctx, blocky, msg)).
 					Should(BeDNSRecord("something.localhost.", A, "127.0.0.1"))
+			})
+
+			It("should answer PTR for the loopback address locally with localhost", func(ctx context.Context) {
+				msg := util.NewMsgWithQuestion("1.0.0.127.in-addr.arpa.", PTR)
+				Expect(doDNSRequest(ctx, blocky, msg)).
+					Should(BeDNSRecord("1.0.0.127.in-addr.arpa.", PTR, "localhost."))
 			})
 
 			It("should return NXDOMAIN for .invalid", func(ctx context.Context) {

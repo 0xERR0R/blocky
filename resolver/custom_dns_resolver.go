@@ -544,12 +544,15 @@ func (r *CustomDNSResolver) processCNAME(
 }
 
 // aliasResponse returns the response to query, a query for an alias, that following the alias
-// ends with (see aliasReply). A failure is the target's: the response has the type and the
-// reason of target, which say whose it is, an upstream's or a block's.
+// ends with (see aliasReply). A failure is the target's: the response is that of target with
+// the reply for the alias, so all that says whose it is, an upstream's or a block's, stays.
 func aliasResponse(query *dns.Msg, cname *dns.CNAME, target *model.Response) *model.Response {
 	reply := aliasReply(query, cname, target.Res)
 	if util.IsFailureRcode(reply.Rcode) {
-		return &model.Response{Res: reply, RType: target.RType, Reason: target.Reason}
+		failure := *target
+		failure.Res = reply
+
+		return &failure
 	}
 
 	return customDNSResponse(reply)
