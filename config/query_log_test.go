@@ -114,6 +114,77 @@ var _ = Describe("QueryLogConfig", func() {
 			Expect(cfg.censoredTarget()).ShouldNot(ContainSubstring("secretpw"))
 			Expect(cfg.censoredTarget()).Should(ContainSubstring(secretObfuscator))
 		})
+
+		DescribeTable("censors only the password, as it is written in the target",
+			func(logType QueryLogType, target, expected string) {
+				cfg := QueryLog{Type: logType, Target: Secret(target)}
+				Expect(cfg.censoredTarget()).Should(Equal(expected))
+			},
+			Entry("percent-encoded password in a URL",
+				QueryLogTypePostgresql,
+				"postgres://blocky:p%40ss%2Fword@db:5432/blocky?sslmode=disable",
+				"postgres://blocky:"+secretObfuscator+"@db:5432/blocky?sslmode=disable"),
+			Entry("password with a percent sign in a DSN without scheme",
+				QueryLogTypeMysql,
+				"blocky:p%40ssword@unix(/run/mysqld/mysqld.sock)/blocky",
+				"blocky:"+secretObfuscator+"@unix(/run/mysqld/mysqld.sock)/blocky"),
+			Entry("password that is also the host and database name",
+				QueryLogTypePostgresql,
+				"postgres://blocky:db@db:5432/db",
+				"postgres://blocky:"+secretObfuscator+"@db:5432/db"),
+			Entry("empty password",
+				QueryLogTypePostgresql,
+				"postgres://blocky:@db:5432/blocky",
+				"postgres://blocky:"+secretObfuscator+"@db:5432/blocky"),
+			Entry("password with ':' and '@', and a '@' in the query",
+				QueryLogTypePostgresql,
+				"postgres://blocky:p:w@rd@[::1]:5432?application_name=a@b",
+				"postgres://blocky:"+secretObfuscator+"@[::1]:5432?application_name=a@b"),
+			Entry("user without a password",
+				QueryLogTypePostgresql,
+				"postgres://blocky@db:5432/blocky",
+				"postgres://blocky@db:5432/blocky"),
+			Entry("password as a query parameter",
+				QueryLogTypePostgresql,
+				"postgres://blocky@db:5432/blocky?sslmode=disable&password=p%40ss&application_name=password#password=x",
+				"postgres://blocky@db:5432/blocky?sslmode=disable&password="+secretObfuscator+
+					"&application_name=password#password=x"),
+			Entry("password in the user info and as a query parameter",
+				QueryLogTypePostgresql,
+				"postgres://blocky:secret@db/blocky?password=secret&sslpassword=other",
+				"postgres://blocky:"+secretObfuscator+"@db/blocky?password="+secretObfuscator+
+					"&sslpassword="+secretObfuscator),
+			Entry("password as a query parameter with a '#'",
+				QueryLogTypePostgresql,
+				"postgres://blocky@db/blocky?password=secret#tail",
+				"postgres://blocky@db/blocky?password="+secretObfuscator),
+			Entry("password as a query parameter with spaces around the key",
+				QueryLogTypePostgresql,
+				"postgres://blocky@db/blocky? password =secret&sslmode=disable",
+				"postgres://blocky@db/blocky? password ="+secretObfuscator+"&sslmode=disable"),
+			Entry("copies of the password in another query parameter",
+				QueryLogTypePostgresql,
+				"postgres://blocky:p%40ss@db/p@ss?application_name=p%40ss&options=p@ss",
+				"postgres://blocky:"+secretObfuscator+"@db/p@ss?application_name="+secretObfuscator+
+					"&options="+secretObfuscator),
+			Entry("password that is part of the name of a password parameter",
+				QueryLogTypePostgresql,
+				"postgres://blocky:pass@db/blocky?password=other&sslpassword=tls",
+				"postgres://blocky:"+secretObfuscator+"@db/blocky?password="+secretObfuscator+
+					"&sslpassword="+secretObfuscator),
+			Entry("copy of the password in the user name",
+				QueryLogTypePostgresql,
+				"postgres://secret-user:secret@db/blocky",
+				"postgres://"+secretObfuscator+"-user:"+secretObfuscator+"@db/blocky"),
+			Entry("copy of the percent-decoded password in the user name",
+				QueryLogTypePostgresql,
+				"postgres://p@ss-user:p%40ss@db/blocky",
+				"postgres://"+secretObfuscator+"-user:"+secretObfuscator+"@db/blocky"),
+			Entry("query without a password parameter",
+				QueryLogTypeMysql,
+				"blocky@unix(/run/mysqld/mysqld.sock)/blocky?parseTime=true&passwordless",
+				"blocky@unix(/run/mysqld/mysqld.sock)/blocky?parseTime=true&passwordless"),
+		)
 	})
 
 	Describe("QueryLogType enum", func() {
