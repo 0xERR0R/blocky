@@ -49,6 +49,9 @@ type DNSSECResolver struct {
 	// upstreams picks the upstream group of a client when there are several; validation
 	// results are cached per group
 	upstreams *UpstreamTreeResolver
+	// ecs says with which client subnet a query goes to the upstream (see upstreamOption): a
+	// validation failure is one of the answer for that subnet
+	ecs config.ECS
 	// failureCache is the cache of validation failures: the questions whose second reply failed
 	// validation too, or did not come, and those with a lookup that ended without a reply, each
 	// with what its client was told and for how long it is refused (see refused)
@@ -56,11 +59,14 @@ type DNSSECResolver struct {
 }
 
 // NewDNSSECResolver creates a new DNSSEC resolver instance
-func NewDNSSECResolver(ctx context.Context, cfg config.DNSSEC, upstream Resolver) (ChainedResolver, error) {
+func NewDNSSECResolver(
+	ctx context.Context, cfg config.DNSSEC, ecsCfg config.ECS, upstream Resolver,
+) (ChainedResolver, error) {
 	// Create resolver with config
 	r := &DNSSECResolver{
 		configurable: withConfig(&cfg),
 		typed:        withType("dnssec"),
+		ecs:          ecsCfg,
 	}
 	// NewUpstreamTreeResolver returns the group resolver itself when only one group exists, so
 	// any other upstream means a single view
@@ -135,7 +141,7 @@ func (r *DNSSECResolver) Resolve(ctx context.Context, request *model.Request) (*
 
 	if r.validator != nil && len(request.Req.Question) > 0 {
 		q.view = r.upstreamGroup(logger, request)
-		q.subnet = util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+		q.subnet = upstreamOption(&r.ecs, request)
 	}
 
 	return r.answer(ctx, logger, request, q)
@@ -143,8 +149,8 @@ func (r *DNSSECResolver) Resolve(ctx context.Context, request *model.Request) (*
 
 // askedQuery is a query of a client as this resolver keeps what validation finds for it. view is
 // the upstream group of the client: its clients share what is kept. subnet is the client subnet
-// option that the query has when it comes to this resolver, if it has one: the one part of the
-// message that a resolver below sets anew or removes. Both are those of the second ask too. key
+// that the query goes to the upstream with (see upstreamOption), if it goes with one: a resolver
+// below sets its option anew or removes it. Both are those of the second ask too. key
 // names the query in the cache of validation failures, once something needs it (see failureKey),
 // and last is the failure that the cache held for the query when it was last asked, if it held
 // one (see refused).
@@ -255,10 +261,10 @@ func (r *DNSSECResolver) answer(
 // entries of the cache bound its memory (RFC 9520 §3.2).
 //
 // The client subnet option is the part of the message that a resolver below sets anew or removes
-// (see ECSResolver). The digest takes it as subnet, the option that the query came with, and the
-// message without one, so the key of a query is the same before and after the query went down.
-// What that resolver adds from the address of the client is no part of the key. The key is empty
-// for a message that cannot be packed: the cache neither answers nor keeps its query.
+// (see ECSResolver). The digest takes it as subnet, the client subnet that the query goes to the
+// upstream with (RFC 7871 §7.3.1), and the message without the option, so the key of a query is
+// the same before and after the query went down. The key is empty for a message that cannot be
+// packed: the cache neither answers nor keeps its query.
 func failureCacheKey(request *model.Request, view string, subnet *dns.EDNS0_SUBNET) string {
 	query := request.Req.Copy()
 	query.Id = 0

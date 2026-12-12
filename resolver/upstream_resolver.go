@@ -560,10 +560,10 @@ func udpRequestWithBufferFloor(msg *dns.Msg) *dns.Msg {
 }
 
 // isReplyTo reports whether reply is the reply of an upstream to query: a response with the
-// ID and the opcode of the query (RFC 1035 §4.1.1) and with its question (RFC 5452 §9.1).
-// Resolve asks it of what every transport returns.
+// ID and the opcode of the query (RFC 1035 §4.1.1), with its question (RFC 5452 §9.1) and with
+// no other client subnet than it (RFC 7871 §7.3). Resolve asks it of what every transport returns.
 func isReplyTo(query, reply *dns.Msg) bool {
-	if !reply.Response || reply.Id != query.Id || reply.Opcode != query.Opcode {
+	if !reply.Response || reply.Id != query.Id || reply.Opcode != query.Opcode || !answersSubnetOf(query, reply) {
 		return false
 	}
 
@@ -703,7 +703,8 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 			ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout.ToDuration())
 			defer cancel()
 
-			response, rtt, err := r.upstreamClient.callExternal(ctx, request.Req, upstreamURL)
+			sent := sentTo(request.Req, ip) // its ECS option may depend on the transport
+			response, rtt, err := r.upstreamClient.callExternal(ctx, sent, upstreamURL)
 			if err != nil {
 				return fmt.Errorf("can't resolve request via upstream server %s (%s): %w", r.cfg, upstreamURL, err)
 			}
@@ -711,7 +712,7 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 			// Where a reply is compared with its query, whatever transport it came over. Over DoH
 			// and DoQ its ID is compared before that, when it is unpacked (unpackReplyWithID0).
 			// Asking again would not help, so neither is a timeout for the retry above.
-			if !isReplyTo(request.Req, response) {
+			if !isReplyTo(sent, response) {
 				return fmt.Errorf("upstream server %s (%s) sent a message that is not the reply to the query",
 					r.cfg, upstreamURL)
 			}

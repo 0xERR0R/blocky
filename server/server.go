@@ -601,9 +601,9 @@ func createQueryResolver(
 
 	// cfg.DNSSEC gates the DO bit on prefetch reloads (they bypass the DNSSEC
 	// resolver above the cache).
-	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, decorator)
+	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, cfg.ECS, decorator)
 	// Pass upstreamTree to DNSSEC resolver so it can query for DNSKEY/DS records
-	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, upstreamTree)
+	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, cfg.ECS, upstreamTree)
 
 	multiErr := multierror.Append(
 		multierror.Prefix(utErr, "upstream tree resolver: "),
@@ -1037,6 +1037,9 @@ func (s *Server) resolveQuery(
 				util.QuestionToString(response.Res.Question))
 		}
 	}
+
+	// the client as the resolver chain took it, which the scope of a subnet option depends on
+	query.client = resolver.ClientAddress(&s.cfg.ECS, query.subnet, request.ClientIP)
 
 	query.normalizeResponse(response.Res)
 
