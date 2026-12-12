@@ -189,13 +189,39 @@ func (r *ECSResolver) Resolve(ctx context.Context, request *model.Request) (*mod
 // the upstream, or nil if it goes without one. It is the one place that says so: ECSResolver
 // makes the query so, and what the cache keeps of its answer follows from it.
 func upstreamOption(cfg *config.ECS, request *model.Request) *dns.EDNS0_SUBNET {
-	so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+	option, _ := subnetFor(cfg, util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req), request.ClientIP)
 
+	return option
+}
+
+// OwnIdentityBlock returns the address block that a query with the ECS option own, from the
+// address ip, is answered for as for blocky itself, because its address is unroutable (see
+// subnetFor): as the ECS option of an answer for that block. Every other query has none.
+func OwnIdentityBlock(cfg *config.ECS, own *dns.EDNS0_SUBNET, ip net.IP) *dns.EDNS0_SUBNET {
+	_, block := subnetFor(cfg, own, ip)
+	if !block.IsValid() {
+		return nil
+	}
+
+	family, bits := ecsFamilyIPv6, uint8(block.Bits()) //nolint:gosec // a prefix has at most 128 bits
+	if block.Addr().Is4() {
+		family = ecsFamilyIPv4
+	}
+
+	return &dns.EDNS0_SUBNET{
+		Code: dns.EDNS0SUBNET, Family: family, Address: block.Addr().AsSlice(), SourceNetmask: bits, SourceScope: bits,
+	}
+}
+
+// subnetFor returns the ECS option with which a query with the option so, from the address ip,
+// goes to the upstream, or nil if it goes without one. If that is because its address is
+// unroutable, it also returns the block of that address.
+func subnetFor(cfg *config.ECS, so *dns.EDNS0_SUBNET, ip net.IP) (*dns.EDNS0_SUBNET, netip.Prefix) {
 	// An option with a prefix of 0 goes on with every setting: it names no subnet and says that
 	// none is to be added (RFC 7871 §7.1.2). It has the address family of the transport where it
 	// is sent (see sentTo).
 	if so != nil && so.SourceNetmask == 0 {
-		return inQuery(so)
+		return inQuery(so), netip.Prefix{}
 	}
 
 	// The client's own option goes to the upstream only with ecs.forward. Without it the option
@@ -208,7 +234,7 @@ func upstreamOption(cfg *config.ECS, request *model.Request) *dns.EDNS0_SUBNET {
 	// A mask sets the subnet of the client's address, or of the address of an option that is sent
 	// on, if the mask for its address family is set in the configuration. The family of an option
 	// is its FAMILY field, whatever form its address has (RFC 7871 §6).
-	from, mask4, mask6 := clientOption(cfg, own, request.ClientIP), cfg.IPv4Mask, cfg.IPv6Mask
+	from, mask4, mask6 := clientOption(cfg, own, ip), cfg.IPv4Mask, cfg.IPv6Mask
 	if so != nil && so.Address != nil {
 		// without a mask for its family an option that is sent on still has a longest prefix
 		from = so
@@ -224,11 +250,20 @@ func upstreamOption(cfg *config.ECS, request *model.Request) *dns.EDNS0_SUBNET {
 		masked = maskedOption(from.Address, ecsFamilyIPv6, mask6, own)
 	}
 
-	if masked != nil {
-		return masked
+	if masked == nil {
+		return inQuery(so), netip.Prefix{}
 	}
 
-	return inQuery(so)
+	// Resolvers "SHOULD at least treat unroutable addresses, such as some of the address blocks
+	// defined in [RFC6890], as equivalent to the Recursive Resolver's own identity" (RFC 7871
+	// §11.3): no subnet goes. A prefix without address bits names no address, and goes on.
+	if named := ClientSubnet(from); !cfg.SendUnroutable && !named.Addr().IsUnspecified() {
+		if block := unroutableBlock(named); block.IsValid() {
+			return nil, block
+		}
+	}
+
+	return masked, netip.Prefix{}
 }
 
 // namesOne reports whether option names one address: it has the full prefix of its address family

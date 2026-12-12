@@ -1583,6 +1583,11 @@
           ],
           "description": "Subnet mask for IPv6 EDNS Client Subnet; adds ECS option when greater than zero (max 128).",
           "default": "0"
+        },
+        "sendUnroutable": {
+          "type": "boolean",
+          "description": "Send unroutable subnets upstream too: private, shared, link-local, loopback, documentation and other such addresses.",
+          "default": false
         }
       },
       "additionalProperties": false,

@@ -52,6 +52,8 @@ type ECS struct {
 	IPv4Mask ECSv4Mask `default:"0" yaml:"ipv4Mask"`
 	// Subnet mask for IPv6 EDNS Client Subnet; adds ECS option when greater than zero (max 128).
 	IPv6Mask ECSv6Mask `default:"0" yaml:"ipv6Mask"`
+	// Send unroutable subnets upstream too: private, shared, link-local, loopback, documentation and other such addresses.
+	SendUnroutable bool `default:"false" yaml:"sendUnroutable"`
 }
 
 // IsEnabled returns true if the ECS resolver is enabled
@@ -65,6 +67,7 @@ func (c *ECS) LogConfig(logger *logrus.Entry) {
 	logger.Infof("Forward       = %t", c.Forward)
 	logger.Infof("IPv4 netmask  = %d", c.IPv4Mask)
 	logger.Infof("IPv6 netmask  = %d", c.IPv6Mask)
+	logger.Infof("Send unroutable = %t", c.SendUnroutable)
 }
 
 // unmarshalInternal unmarshals the subnet mask from the given text and checks if the value is valid

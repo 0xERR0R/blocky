@@ -1591,12 +1591,13 @@ Configuration parameters:
 
 EDNS Client Subnet (ECS) configuration parameters:
 
-| Parameter       | Type | Mandatory | Default value | Description                                                                                   |
-| --------------- | ---- | --------- | ------------- | --------------------------------------------------------------------------------------------- |
-| ecs.useAsClient | bool | no        | false         | Use ECS information if it is present with a netmask is 32 for IPv4 or 128 for IPv6 as CientIP |
-| ecs.forward     | bool | no        | false         | Forward ECS option to upstream                                                                |
-| ecs.ipv4Mask    | int  | no        | 0             | Add ECS option for IPv4 requests if mask is greater than zero (max value 32)                  |
-| ecs.ipv6Mask    | int  | no        | 0             | Add ECS option for IPv6 requests if mask is greater than zero (max value 128)                 |
+| Parameter          | Type | Mandatory | Default value | Description                                                                                   |
+| ------------------ | ---- | --------- | ------------- | --------------------------------------------------------------------------------------------- |
+| ecs.useAsClient    | bool | no        | false         | Use ECS information if it is present with a netmask is 32 for IPv4 or 128 for IPv6 as CientIP |
+| ecs.forward        | bool | no        | false         | Forward ECS option to upstream                                                                |
+| ecs.ipv4Mask       | int  | no        | 0             | Add ECS option for IPv4 requests if mask is greater than zero (max value 32)                  |
+| ecs.ipv6Mask       | int  | no        | 0             | Add ECS option for IPv6 requests if mask is greater than zero (max value 128)                 |
+| ecs.sendUnroutable | bool | no        | false         | Send unroutable subnets upstream too: private, shared, link-local, loopback, documentation    |
 
 The ECS option of a client's own query is sent on to the upstream only if `ecs.forward` is set. Without it the option
 is removed, also when no `ecs` option is set at all, and a mask for the address family of the client sets the subnet
@@ -1619,6 +1620,23 @@ that the upstream does not learn the address of a single client
 ([RFC 7871 §11.1](https://www.rfc-editor.org/rfc/rfc7871#section-11.1)). A mask for the address family of the option
 is the longest prefix in their place, and it may be longer: with `ecs.forward` and `ecs.ipv4Mask: 32` a client's
 option with a prefix of 32 bits is sent on whole.
+
+The subnet of an unroutable address does not go to the upstream: resolvers "SHOULD at least treat unroutable
+addresses, such as some of the address blocks defined in [RFC6890], as equivalent to the Recursive Resolver's own
+identity" ([RFC 7871 §11.3](https://www.rfc-editor.org/rfc/rfc7871#section-11.3)). Unroutable is an address of a block
+that the IANA special-purpose address registries
+([IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry),
+[IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry)) have as not globally reachable: the private
+(`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), shared (`100.64.0.0/10`), link-local, loopback and
+documentation (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`) addresses among them, and an
+IPv4-mapped address in an option of the IPv6 family. That holds for the address of a client that a mask would make a
+subnet of, and for a client's option that `ecs.forward` would send on. Such a query goes to the upstream without the
+option, as one of blocky's own: an upstream that adds a subnet itself adds blocky's, and all these clients share one
+answer in the [cache](#caching). With `ecs.sendUnroutable: true` such an address goes to the upstream as every other
+does. A blocky in front of another one needs that, to tell the other one the addresses of its clients, which
+`ecs.useAsClient` takes there (see the example below). The setting is one for the instance, as the subnet of a query
+is decided before its upstream is chosen. Without it an internal upstream gets no subnet of such a client either, a
+[conditional](#conditional-dns-resolution) one included; with it a public upstream gets them all.
 
 A query with an ECS option that is not used is refused
 ([RFC 7871 §7.5](https://www.rfc-editor.org/rfc/rfc7871#section-7.5)): when an `ecs` option is set, `ecs.forward` is
@@ -1667,6 +1685,8 @@ is asked with it.
 
 A reply of an upstream whose ECS option names another subnet than its query had is not taken
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): that upstream has given no reply to the query.
+An ECS option in the reply to a query that went without one is not used: it "MUST NOT be included"
+([RFC 7871 §7.2.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.1)), and is no answer for a subnet.
 
 The reply to a query without an ECS option has none, and the reply to a query with an ECS option has that option
 ([RFC 7871 §7.2.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.2)). Its scope is never wider than the network
@@ -1676,8 +1696,12 @@ within which blocky gives the same answer to another client
 - the whole prefix, when the option names, with a full prefix, the address of the client that blocky answered: the
   address that the query came from, or the one that `ecs.useAsClient` took from the option. What blocky does by
   client, such as blocking, is for that address alone;
+- the prefix of the address block of an unroutable address, when blocky asked for that address as for itself: every
+  address of the block gets that answer ([RFC 7871 §10](https://www.rfc-editor.org/rfc/rfc7871#section-10)), so the
+  scope is 8 for `10.1.2.0/24`. It is an answer for that block, and what follows holds for it as for an upstream's;
 - 0, which says every address of the family, only where the answer is tied to no network: no subnet went to the
-  upstream, the upstream's answer has a scope of 0, or the reply has no answer, as a failure to any other client;
+  upstream for another reason, the upstream's answer has a scope of 0, or the reply has no answer, as a failure to any
+  other client;
 - that of the upstream's answer, when that was made for the network of the option, a part of it or one around it:
   with `ecs.forward`, or with a mask and an option for the client's own network, also when the answer comes from
   the cache;
@@ -1687,15 +1711,17 @@ within which blocky gives the same answer to another client
 
 An option that names a prefix and no address is told the address that its answer was made for, within its prefix,
 with the scope of that answer, or scope 0 for a reply without an answer
-([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): the subnet that a mask sent, or with
-`ecs.forward` the address in the upstream's reply.
+([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): the subnet that a mask sent, with
+`ecs.forward` the address in the upstream's reply, or the block of an unroutable address.
 
 !!! example
 
     ```yaml
+    # a blocky in front of another one tells it the full addresses of its clients
     ecs:
       ipv4Mask: 32
       ipv6Mask: 128
+      sendUnroutable: true
     ```
 
 ## Special Use Domain Names

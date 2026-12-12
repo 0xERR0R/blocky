@@ -39,6 +39,9 @@ var _ = Describe("EcsResolver", func() {
 		err = defaults.Set(&sutConfig)
 		Expect(err).Should(Succeed())
 
+		// these specs have addresses of the documentation blocks, which go upstream only with this
+		sutConfig.SendUnroutable = true
+
 		mockAnswer = new(dns.Msg)
 		origIP = net.ParseIP("1.2.3.4").To4()
 		ecsIP = net.ParseIP("4.3.2.1").To4()
@@ -143,6 +146,8 @@ var _ = Describe("EcsResolver", func() {
 	// §11.1 names 24 bits of IPv4 and 56 of IPv6
 	DescribeTable("sends at most 24 bits of an IPv4 address and 56 of an IPv6 address on, unless a mask is set for it",
 		func(ctx context.Context, ecs config.ECS, option, sent string) {
+			ecs.SendUnroutable = true
+
 			sut = NewECSResolver(ecs).(*ECSResolver)
 			sut.Next(m)
 
@@ -401,7 +406,7 @@ var _ = Describe("EcsResolver", func() {
 
 		When("the only mask is for IPv4", func() {
 			BeforeEach(func() {
-				sutConfig = config.ECS{IPv4Mask: 24}
+				sutConfig = config.ECS{IPv4Mask: 24, SendUnroutable: true}
 			})
 
 			It("should remove the option of a client with an IPv6 address", func(ctx context.Context) {
@@ -492,7 +497,7 @@ var _ = Describe("EcsResolver", func() {
 
 		BeforeEach(func() {
 			sent = nil
-			sutConfig = config.ECS{IPv4Mask: 24}
+			sutConfig = config.ECS{IPv4Mask: 24, SendUnroutable: true}
 		})
 
 		When("ecs.forward is on", func() {
@@ -599,6 +604,8 @@ var _ = Describe("EcsResolver", func() {
 		func(ctx context.Context, ecs config.ECS, address string, prefix uint8, sentAddress string, sentPrefix uint8) {
 			var sent *dns.EDNS0_SUBNET
 
+			ecs.SendUnroutable = true
+
 			sut = NewECSResolver(ecs).(*ECSResolver)
 			sut.Next(m)
 
@@ -633,7 +640,8 @@ var _ = Describe("EcsResolver", func() {
 	It("sends the query on as a copy, so that a second ask of the request gets the same subnet", func(ctx context.Context) {
 		var sent []*dns.EDNS0_SUBNET
 
-		sut = NewECSResolver(config.ECS{UseAsClient: true, IPv4Mask: 24, IPv6Mask: 120}).(*ECSResolver)
+		sut = NewECSResolver(
+			config.ECS{UseAsClient: true, IPv4Mask: 24, IPv6Mask: 120, SendUnroutable: true}).(*ECSResolver)
 		sut.Next(m)
 
 		// what ecs.useAsClient made of the request: the client's address is that of its option

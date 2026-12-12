@@ -703,6 +703,18 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 				Entry("with the address that the upstream answered for, to such a query of the IPv6 family",
 					subnet(2, "::", 56, 0), subnet(2, "2001:db8::", 56, 56)),
 			)
+
+			// RFC 7871 §7.2.1: "If an ECS option was not included in a query, one MUST NOT be included
+			// in the response". One that comes all the same is no answer for a subnet.
+			It("has no ECS option of the upstream in the reply to a query that had none", func() {
+				response, err := ask(nil, subnet(1, "192.0.2.0", 24, 24))
+				Expect(err).Should(Succeed())
+				Expect(response.Res).ShouldNot(HaveEdnsOption(dns.EDNS0SUBNET))
+
+				response, err = ask(subnet(1, "192.0.2.0", 24, 0), subnet(1, "192.0.2.0", 24, 24))
+				Expect(err).Should(Succeed())
+				Expect(response.Res).Should(HaveEdnsOption(dns.EDNS0SUBNET))
+			})
 		})
 
 		// RFC 7871 §7.1.3: "If the Forwarding Resolver receives a REFUSED response when it sends a

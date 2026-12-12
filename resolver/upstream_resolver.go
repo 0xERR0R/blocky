@@ -749,6 +749,12 @@ func (r *UpstreamResolver) ask(
 					r.cfg, upstreamURL)
 			}
 
+			// "If an ECS option was not included in a query, one MUST NOT be included in the
+			// response" (RFC 7871 §7.2.1): one that comes all the same is no answer for a subnet
+			if util.GetEdns0Option[*dns.EDNS0_SUBNET](sent) == nil {
+				util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](response)
+			}
+
 			resp = response
 			r.logResponse(logger, request, response, ip, rtt)
 
