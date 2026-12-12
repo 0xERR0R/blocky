@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/0xERR0R/blocky/model"
@@ -153,25 +154,7 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 		util.StripDNSSECRecords(res, q.qType)
 	}
 
-	if !q.hadEdns0 {
-		// don't return an OPT record to a client that didn't use EDNS0 (RFC 6891 section 7)
-		util.RemoveEdns0Record(res)
-	} else if opt := res.IsEdns0(); opt != nil {
-		// RFC 3225 §3: the DO bit of the query is copied into the response
-		opt.SetDo(q.wantsDNSSEC)
-
-		// Not every OPT reaching this point is the upstream's: util.SetEdns0Option, which the EDE
-		// resolver uses to annotate cache hits and blocked answers, builds one without a class
-		// field. RFC 6891 §6.2.4 makes a peer read that zero as 512 and shrink its buffer to match.
-		if opt.UDPSize() == 0 {
-			opt.SetUDPSize(dns.DefaultMsgSize)
-		}
-	} else {
-		// RFC 6891 §6.1.1: a response to an EDNS0 query must carry an OPT record. Cache hits
-		// are served from bytes packed without one; resolvers such as systemd-resolved read
-		// its absence as a server without EDNS0 support and downgrade.
-		res.SetEdns0(dns.DefaultMsgSize, q.wantsDNSSEC)
-	}
+	q.setOwnEdns0(res)
 
 	q.setSubnet(res)
 
@@ -181,6 +164,22 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 	// stub resolvers drop uncompressed answers, and a forwarder in front of blocky may relay the
 	// answer to a client with a smaller buffer than the one it advertised.
 	res.Compress = true
+}
+
+// setOwnEdns0 takes every OPT record off res, as an upstream's is not forwarded (RFC 6891 §6.1.1),
+// and gives it blocky's own if the query had one (§7): blocky's payload size, version 0 and no
+// flag but the DO bit of the query (RFC 3225 §3), with the options that res came with.
+func (q clientQuery) setOwnEdns0(res *dns.Msg) {
+	var options []dns.EDNS0
+	if opt := res.IsEdns0(); opt != nil {
+		options = opt.Option
+	}
+
+	res.Extra = slices.DeleteFunc(res.Extra, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeOPT })
+
+	if q.hadEdns0 {
+		res.SetEdns0(dns.DefaultMsgSize, q.wantsDNSSEC).IsEdns0().Option = options
+	}
 }
 
 // setSubnet makes the ECS option of res the one for the query (RFC 7871 §7.2.2): none for a

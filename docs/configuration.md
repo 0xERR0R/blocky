@@ -1685,7 +1685,8 @@ resolver do so:
 
 Every other option stays on its hop: DNS cookies, the TCP keepalive timeout, padding, NSID and the other options that
 have an RFC, and every option that has none, such as a vendor's or one for local use. The client subnet is not part of
-this rule: the [ECS settings](#edns-client-subnet-options) decide about it.
+this rule: the [ECS settings](#edns-client-subnet-options) decide about it. The OPT record of a reply is Blocky's own,
+with its payload size and the DO bit of the query.
 
 A setup that relies on an option without an RFC going through, for example a device identifier that a router adds for
 a filtering upstream, names its code:

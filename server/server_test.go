@@ -1791,6 +1791,37 @@ var _ = Describe("Running DNS server", func() {
 				}))
 				Expect(codesOf(reply)).Should(Equal([]uint16{dns.EDNS0EDE, 20292, dns.EDNS0LOCALSTART, dns.EDNS0SUBNET}))
 			})
+
+			// RFC 6891 section 6.1.1: an OPT record is not forwarded, so no field of the upstream's
+			// record goes on: its payload size, its version, its flags, a second record
+			Context("when the upstream's response has two OPT records of its own", func() {
+				chainWithTwoRecords := func(req *model.Request) *dns.Msg {
+					res := chainWithUpstreamOptions(req)
+					res.IsEdns0().SetUDPSize(1232)
+					res.IsEdns0().Hdr.Ttl = 0x0101_8040 // an extended RCODE, version 1, DO and a flag without a name
+					res.Extra = append(res.Extra, dns.Copy(res.IsEdns0()))
+
+					return res
+				}
+
+				It("gives the response the one OPT record of the server", func() {
+					reply := resolveWithOptions(newServerWithChain(chainWithTwoRecords), A)
+
+					Expect(reply.Extra).Should(HaveLen(1))
+					Expect(reply.IsEdns0().UDPSize()).Should(BeNumerically("==", dns.DefaultMsgSize))
+					Expect(reply.IsEdns0().Hdr.Ttl).Should(BeZero())
+					Expect(codesOf(reply)).Should(Equal([]uint16{dns.EDNS0EDE, dns.EDNS0SUBNET}))
+				})
+
+				It("gives the response none for a client that did not use EDNS0", func() {
+					_, req := newRequest(ctx, net.ParseIP("1.2.3.4"), "", model.RequestProtocolTCP,
+						util.NewMsgWithQuestion("example.com.", A))
+
+					resp, err := newServerWithChain(chainWithTwoRecords).resolve(ctx, req)
+					Expect(err).Should(Succeed())
+					Expect(resp.Res.Extra).Should(BeEmpty())
+				})
+			})
 		})
 
 		When("the query or the response has an EDNS Client Subnet option", func() {
