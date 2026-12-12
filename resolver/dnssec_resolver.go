@@ -2,42 +2,19 @@ package resolver
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/resolver/dnssec"
 	"github.com/0xERR0R/blocky/util"
-	expirationcache "github.com/0xERR0R/expiration-cache"
 	"github.com/miekg/dns"
 	"github.com/sirupsen/logrus"
 )
 
-const (
-	// ednsUDPSize is the EDNS0 UDP buffer size
-	ednsUDPSize = 4096
-
-	// failureCacheSize is the number of questions that the cache of validation failures holds (see
-	// refused): a resolver limits the memory of that cache (RFC 9520 §3.2). The questions of
-	// clients fill it, one entry each, whatever the replies hold: with more of them the one that
-	// was not asked for the longest time is forgotten. It is asked again, and its next failure is
-	// a first one.
-	failureCacheSize = 1000
-
-	// firstRefusal is the time for which a query is refused when it goes to the cache of
-	// validation failures for the first time: the least that a failure is cached for (RFC 9520
-	// §3.2). A failure that follows another is refused for longer (see refusalAfter).
-	firstRefusal = time.Second
-
-	// failureMemory is the time for which the cache of validation failures keeps a failure after
-	// the refusal of its query has ended, so that the next failure of the query counts as one
-	// that follows it. It is the longest refusal: a query that fails whenever its refusal is
-	// over stays in the cache, and one that nobody asks for leaves it.
-	failureMemory = dnssec.BogusTTL
-)
+// ednsUDPSize is the EDNS0 UDP buffer size
+const ednsUDPSize = 4096
 
 // DNSSECResolver is responsible for DNSSEC validation of DNS responses
 type DNSSECResolver struct {
@@ -49,18 +26,21 @@ type DNSSECResolver struct {
 	// upstreams picks the upstream group of a client when there are several; validation
 	// results are cached per group
 	upstreams *UpstreamTreeResolver
-	// failureCache is the cache of validation failures: the questions whose second reply failed
-	// validation too, or did not come, and those with a lookup that ended without a reply, each
-	// with what its client was told and for how long it is refused (see refused)
-	failureCache *expirationcache.ExpirationLRUCache[validationFailure]
+	// failures is the cache of resolution failures, which has the validation failures of this
+	// resolver: what the client was told, and for how long its query is refused (see refused)
+	failures *FailureCache
 }
 
-// NewDNSSECResolver creates a new DNSSEC resolver instance
-func NewDNSSECResolver(ctx context.Context, cfg config.DNSSEC, upstream Resolver) (ChainedResolver, error) {
+// NewDNSSECResolver creates a new DNSSEC resolver instance. failures is the cache of resolution
+// failures, in which it keeps the validation failures.
+func NewDNSSECResolver(
+	ctx context.Context, cfg config.DNSSEC, failures *FailureCache, upstream Resolver,
+) (ChainedResolver, error) {
 	// Create resolver with config
 	r := &DNSSECResolver{
 		configurable: withConfig(&cfg),
 		typed:        withType("dnssec"),
+		failures:     failures,
 	}
 	// NewUpstreamTreeResolver returns the group resolver itself when only one group exists, so
 	// any other upstream means a single view
@@ -89,11 +69,6 @@ func NewDNSSECResolver(ctx context.Context, cfg config.DNSSEC, upstream Resolver
 			cfg.MaxUpstreamQueries,
 			cfg.ClockSkewToleranceSec,
 		)
-
-		r.failureCache = expirationcache.NewCache[validationFailure](ctx, expirationcache.Options{
-			CleanupInterval: dnssec.BogusTTL,
-			MaxSize:         failureCacheSize,
-		})
 
 		logger.Infof("DNSSEC resolver initialized with %d root trust anchor(s)",
 			len(trustAnchors.GetRootTrustAnchors()))
@@ -135,33 +110,27 @@ func (r *DNSSECResolver) Resolve(ctx context.Context, request *model.Request) (*
 
 	if r.validator != nil && len(request.Req.Question) > 0 {
 		q.view = r.upstreamGroup(logger, request)
-		q.subnet = util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+		q.subnet = upstreamOption(&r.failures.ecs, request)
 	}
 
 	return r.answer(ctx, logger, request, q)
 }
 
-// askedQuery is a query of a client as this resolver keeps what validation finds for it. view is
-// the upstream group of the client: its clients share what is kept. subnet is the client subnet
-// option that the query has when it comes to this resolver, if it has one: the one part of the
-// message that a resolver below sets anew or removes. Both are those of the second ask too. key
-// names the query in the cache of validation failures, once something needs it (see failureKey),
-// and last is the failure that the cache held for the query when it was last asked, if it held
-// one (see refused).
+// askedQuery is a client's query as this resolver handles it: view is its upstream group,
+// subnet the client subnet that it goes to the upstream with (see upstreamOption), key its name
+// in the cache of resolution failures and last the failure that the cache held for it.
 type askedQuery struct {
 	view   string
 	subnet *dns.EDNS0_SUBNET
 	key    string
-	last   *validationFailure
+	last   *resolutionFailure
 }
 
-// failureKey returns what names q, the query of request, in the cache of validation failures
-// (see failureCacheKey). The key is formed when it is first asked for, which is when the cache has
-// an entry that the query may match, or when its failure is kept: a query whose reply validates
-// while the cache is empty costs no copy of its message and no digest.
-func (q *askedQuery) failureKey(request *model.Request) string {
+// validationKey returns the key of q, the query of request, in the cache of resolution
+// failures (see failureKey). It is formed when something first needs it.
+func (q *askedQuery) validationKey(request *model.Request) string {
 	if q.key == "" {
-		q.key = failureCacheKey(request, q.view, q.subnet)
+		q.key = failureKey(failureOfValidation, q.view, request.Req, q.subnet)
 	}
 
 	return q.key
@@ -170,8 +139,8 @@ func (q *askedQuery) failureKey(request *model.Request) string {
 // answer returns what the client gets for request, the query q: the reply of the next resolver
 // as its validation leaves it. A reply that fails validation is asked for once more before the
 // client gets SERVFAIL (see askAgain), and what validation says of the second reply stands,
-// whatever that is. A query that the cache of validation failures holds is refused for a while
-// without being asked (see refused).
+// whatever that is. A query for which the cache of resolution failures holds a validation
+// failure is refused for a while without being asked (see refused).
 func (r *DNSSECResolver) answer(
 	ctx context.Context, logger *logrus.Entry, request *model.Request, q *askedQuery,
 ) (*model.Response, error) {
@@ -180,9 +149,9 @@ func (r *DNSSECResolver) answer(
 	if validates {
 		if failure := r.refused(request, q); failure != nil {
 			logger.Debugf("DNSSEC validation failure cached for %s - returning SERVFAIL without asking: %s",
-				request.Req.Question[0].Name, failure.reason)
+				request.Req.Question[0].Name, failure.reply.Reason)
 
-			return failure.response(request), nil
+			return failure.answer(request)
 		}
 	}
 
@@ -243,55 +212,13 @@ func (r *DNSSECResolver) answer(
 	return response, nil
 }
 
-// failureCacheKey returns what names the query of request in the cache of validation failures, for
-// the clients of the upstream group view: the SHA-256 digest of the message as this resolver
-// passes it on, every octet of it but the ID, with the query name in canonical form. The upstream
-// gets the message of the client, and a query with RD clear, in another class or with another
-// EDNS version or option gets another reply than the query that a client sends ordinarily for
-// that name and type. So a failure is kept for the queries that go to the upstream in the form of
-// the one that failed, and for no other: RFC 4035 §4.7 keeps it by <QNAME, QTYPE, QCLASS> and
-// lets the cache be no means to deny service, which the rest of the message is part of the key
-// for. A digest makes an entry as large for a message of 64 KiB as for one of 30 octets, so the
-// entries of the cache bound its memory (RFC 9520 §3.2).
-//
-// The client subnet option is the part of the message that a resolver below sets anew or removes
-// (see ECSResolver). The digest takes it as subnet, the option that the query came with, and the
-// message without one, so the key of a query is the same before and after the query went down.
-// What that resolver adds from the address of the client is no part of the key. The key is empty
-// for a message that cannot be packed: the cache neither answers nor keeps its query.
-func failureCacheKey(request *model.Request, view string, subnet *dns.EDNS0_SUBNET) string {
-	query := request.Req.Copy()
-	query.Id = 0
-
-	for i := range query.Question {
-		query.Question[i].Name = dns.CanonicalName(query.Question[i].Name)
-	}
-
-	util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](query)
-
-	packed, err := query.Pack()
-	if err != nil {
-		return ""
-	}
-
-	named := append([]byte(view+"\x00"), packed...)
-	if subnet != nil {
-		named = fmt.Appendf(named, "\x00%d %d %d %s",
-			subnet.Family, subnet.SourceNetmask, subnet.SourceScope, subnet.Address)
-	}
-
-	digest := sha256.Sum256(named)
-
-	return string(digest[:])
-}
-
 // failed returns what the client gets for request, the query q, when verdict says that the reply
 // to it failed validation. ctx is the context that the reply was validated in. A first reply is
 // asked for once more, and what its validation leaves of the second reply is what the client gets
 // (see askAgain). Otherwise the client gets the SERVFAIL that tells of the failure: when the
 // reply is the second, and when no second reply comes. The query has then failed twice, and goes
-// to the cache of validation failures, which refuses it for the time that refusalAfter gives and
-// remembers the failure for failureMemory beyond that (see refused).
+// to the cache of resolution failures, which refuses it for a time and remembers the failure
+// beyond that (see refused, FailureCache.refusalAfter).
 //
 // A validation that ran out of a budget says how much work its reply asked for, and nothing that
 // is kept (see dnssec.Verdict): its reply is not asked for again, as a second one would not have
@@ -312,7 +239,7 @@ func (r *DNSSECResolver) failed(
 	ctx context.Context, logger *logrus.Entry, request *model.Request, q *askedQuery, verdict dnssec.Verdict,
 ) (*model.Response, error) {
 	name := request.Req.Question[0].Name
-	failure := &validationFailure{code: verdict.EDE, reason: "DNSSEC validation failed: " + verdict.Text}
+	failure := createServFailResponseDNSSEC(request, verdict.EDE, "DNSSEC validation failed: "+verdict.Text)
 
 	if !request.AskedAgain && !verdict.RanOut && !verdict.NoReply {
 		logger.Debugf("DNSSEC validation failed for %s - asking again: %s", name, verdict.Text)
@@ -327,103 +254,30 @@ func (r *DNSSECResolver) failed(
 	}
 
 	if !verdict.RanOut {
-		if key := q.failureKey(request); key != "" {
-			failure.refused = refusalAfter(q.last)
-			r.failureCache.Put(key, failure, failure.refused+failureMemory)
-		}
+		r.failures.keep(q.validationKey(request), q.last, newResolutionFailure(request, failure, nil))
 	}
 
 	// Invalid DNSSEC, or validation that could not be completed - return SERVFAIL
 	logger.Warnf("DNSSEC validation failed for %s - returning SERVFAIL: %s", name, verdict.Text)
 
-	return failure.response(request), nil
+	return failure, nil
 }
 
-// validationFailure is what a client is told of a reply that failed validation: the INFO-CODE and
-// the text of the extended DNS error on its SERVFAIL (see createServFailResponseDNSSEC). In the
-// cache of validation failures it also says for how long its query is refused (see refusalAfter).
-type validationFailure struct {
-	code    uint16
-	reason  string
-	refused time.Duration
-}
-
-// response returns the SERVFAIL that tells the client of request of the failure
-func (f *validationFailure) response(request *model.Request) *model.Response {
-	return createServFailResponseDNSSEC(request, f.code, f.reason)
-}
-
-// refused returns the failure that the query q is refused for, and nil if the cache of validation
-// failures refuses it for none. Such a query is answered with that failure, and nothing is asked
-// or validated for it. The cache knows a query by its whole message (see failureCacheKey), and a
-// query needs its key only while the cache holds an entry.
-//
-// A failure is cached for the time of its refusal (see refusalAfter): that is the cached failure
-// of RFC 9520 §3.2 below, and nothing is sent for its query until that time is over. The entry
-// stays for failureMemory after it, only so that the next failure counts as one that follows. So
-// a query is refused while more than failureMemory is left of its entry, and asked as any other
-// after that. q.last is the entry that the cache holds for it now (see failed and validated).
-//
-// RFC 9520 §3.4, which updates RFC 4035 §4.7: "security-aware resolvers MUST cache DNSSEC
-// validation failures, with some restrictions". RFC 9520 §3.2: "When an incoming query matches a
-// cached resolution failure, the resolver MUST NOT send any corresponding outgoing queries until
-// after the cache entries expire." The restrictions are those of RFC 4035 §4.7:
-//   - A resolver "SHOULD only answer from the BAD cache after the number of times that responses
-//     to queries for that particular <QNAME, QTYPE, QCLASS> have failed to validate exceeds a
-//     threshold value". Here that is two: the first reply and the one that is asked for again
-//     (see askAgain). A query whose validation ran out of a budget is not kept, and one with a
-//     lookup that ended without a reply is kept from the first (see failed).
-//   - "The implementation MUST assign a TTL. This TTL SHOULD be small". It is a second for a
-//     first failure and at most dnssec.BogusTTL, a minute, for one that follows others (see
-//     refusalAfter): within the 1 second to 5 minutes of RFC 9520 §3.2.
-//   - The memory of the cache is limited (RFC 9520 §3.2): see failureCacheSize.
-//
-// A client that sets CD validates itself and gets the data as it is (see skipValidationReason).
-// Its query is another one than that of a client without CD, and no reply to it is validated, so
-// nothing is kept for it and nothing refused to it.
-func (r *DNSSECResolver) refused(request *model.Request, q *askedQuery) *validationFailure {
+// refused returns the validation failure that the query q is refused for, or nil: a query whose
+// replies failed validation twice is answered with that failure for a time, without being
+// asked (RFC 9520 §3.4, RFC 4035 §4.7). It is looked up above the cache of answers, which may
+// hold what failed. Nothing is validated for a query with CD, so none is kept for it.
+func (r *DNSSECResolver) refused(request *model.Request, q *askedQuery) *resolutionFailure {
 	q.last = nil
 
-	if r.failureCache.TotalCount() == 0 {
+	if r.failures.holdsNone(failureOfValidation) {
 		return nil
 	}
 
-	key := q.failureKey(request)
-	if key == "" {
-		return nil
-	}
-
-	last, left := r.failureCache.Get(key)
-	if left <= 0 {
-		return nil
-	}
-
+	refused, last := r.failures.lookup(q.validationKey(request))
 	q.last = last
 
-	if left <= failureMemory {
-		return nil
-	}
-
-	return last
-}
-
-// refusalAfter returns for how long a query is refused that goes to the cache of validation
-// failures. last is the failure that the cache held for the query when it was asked, or nil:
-//   - A first failure is refused for firstRefusal. "Many validation errors will be transient"
-//     (RFC 4035 §4.7), and a failure that passes costs the clients of its query a second.
-//   - A failure that follows another, with no reply to the query that validated in between (see
-//     validated), is refused for twice the time of the last one, up to dnssec.BogusTTL: a
-//     resolver "SHOULD employ an exponential or linear backoff algorithm to increase the cache
-//     duration for persistent resolution failures" (RFC 9520 §3.2).
-//
-// Queries of several clients that fail at one time found the same in the cache when they were
-// asked: they count as one failure, and are refused for the same time.
-func refusalAfter(last *validationFailure) time.Duration {
-	if last == nil {
-		return firstRefusal
-	}
-
-	return min(2*last.refused, dnssec.BogusTTL)
+	return refused
 }
 
 // validated ends the row of failures of q, a query with a reply that validation did not refuse:
@@ -431,7 +285,7 @@ func refusalAfter(last *validationFailure) time.Duration {
 // failure of the query when the query was asked.
 func (r *DNSSECResolver) validated(q *askedQuery) {
 	if q.last != nil {
-		r.failureCache.Remove(q.key)
+		r.failures.resolved(q.key)
 	}
 }
 
@@ -445,7 +299,7 @@ func (r *DNSSECResolver) validated(q *askedQuery) {
 // response (perhaps due to message truncation), then a security-aware resolver MUST resend the
 // query", and it "MUST bound the work it puts into answering any particular query". So the
 // upstream is asked once more, and no more than that, and a question whose replies fail twice
-// goes to the cache of validation failures (see refused). Unbound asks again up to five times,
+// goes to the cache of resolution failures (see refused). Unbound asks again up to five times,
 // past its cache: it prefers another server to the one that sent the reply, and behind a single
 // forwarder asks that one again (val-max-restart, val_blacklist). It keeps a result that stays
 // bad for a minute (val-bogus-ttl).

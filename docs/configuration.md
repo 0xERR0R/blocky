@@ -783,6 +783,10 @@ The target resolution in step 2 goes through the regular resolver chain. If
 [rebinding protection](#dns-rebinding-protection) is enabled and the target resolves to a
 private IP via the general upstreams, add the target name to its allowlist.
 
+The query for the target is the client's query with the name of the target: its flags (RD, CD, AD), the DO bit and
+its EDNS options, such as an [ECS option](#edns-client-subnet-options), go to the upstream as they do for a name
+without a CNAME.
+
 The query for the CNAME is answered with what the resolution of the target ends with, as a client gets it that
 follows the CNAME itself ([RFC 6604 §3](https://www.rfc-editor.org/rfc/rfc6604#section-3)):
 
@@ -1188,6 +1192,7 @@ With following parameters you can tune the caching behavior:
 | caching.prefetchThreshold     | int             | no        | 5             | Name queries threshold for prefetch                                                                                                                                                                                                                                                                                                                                                                            |
 | caching.prefetchMaxItemsCount | int             | no        | 0 (unlimited) | Max number of domains to be kept in cache for prefetching (soft limit). Default (0): unlimited. Useful on systems with limited amount of RAM.                                                                                                                                                                                                                                                                  |
 | caching.cacheTimeNegative     | duration format | no        | 30m           | Time how long negative results (NXDOMAIN response or empty result) are cached. A value of -1 will disable caching for negative results. The limit that `caching.minTime` describes for a response with DNSSEC signatures applies to a negative result too                                                                                                                                                                                                                                                                        |
+| caching.cacheTimeFailure      | duration format | no        | 1s            | Time for which a query whose resolution failed is not asked again, from 1s to 5m (see [Failed queries](#failed-queries)). |
 | caching.exclude               | Regex list      | no        |               | Exclusions rules as regex expressions of domains that won't be cached at all. Such as: /lan$/ or /^.*\.host\.com$/                                                                                                                                                                                                                                                                                                 |
 
 !!! example
@@ -1202,6 +1207,37 @@ With following parameters you can tune the caching behavior:
         - /.*\.local$/
         - /.*\.host\.com\.(jp|fr)$/
     ```
+
+### Failed queries
+
+A query whose resolution failed is not asked again at once
+([RFC 9520 §3.2](https://www.rfc-editor.org/rfc/rfc9520#section-3.2)). A resolution fails when none of the upstreams
+that were asked has an answer: they sent no reply (a timeout or an error), or a reply that reports a failure, such as
+SERVFAIL or REFUSED; or, with [DNSSEC validation](#dnssec), when the answer failed validation. For the time of
+`caching.cacheTimeFailure` the same query gets what the failed one got, its RCODE and its extended DNS errors, and no
+upstream is asked. Each time the query fails again within a minute after that, with no answer in between, the time
+doubles, up to a minute, or up to `caching.cacheTimeFailure` if that is longer. So a name that fails costs the
+upstreams few queries, and a name that failed stays failed for up to that time after its upstream has recovered.
+
+`caching.cacheTimeFailure` is from 1s to 5m, the bounds of RFC 9520. A value outside of the bounds is not valid: Blocky
+logs a warning and uses the default. Failures are kept in every configuration, also with the cache of answers off
+(`caching.maxTime: -1`): RFC 9520 requires this of a resolver, and no setting turns it off. A query that got no reply
+in time is kept too, and gets Blocky's SERVFAIL at once while it is. Up to 1000 failures of the upstreams and up to
+1000 validation failures are kept, each kind with a bound of its own.
+
+The same query is one of a client of the same upstream group, for the same name, type and class, with the same RD, CD
+and DO flags, and with the same client subnet if one goes to the upstream with it (see
+[EDNS Client Subnet options](#edns-client-subnet-options)). The AD flag, the payload size and the letter case of the
+name make no other query. A query in a form that the clients of a resolver do not send (another opcode or EDNS
+version, an EDNS option that Blocky does not know) is kept apart from the ordinary query for its name.
+
+A failure of the upstreams stands in for the query that would go to them: a query that the cache has an answer for
+gets that answer. A reply that is given again from a kept failure is no reply of an upstream: it has the response
+type `CACHED` and the reason `CACHED FAILURE` in the query log, the metrics and the statistics, and with `ede.enable`
+a SERVFAIL gets the extended error "Cached Error" (13) next to its own. A query that got no reply ends in an error
+again. Kept failures are not part of the cache of answers: `caching.maxTime`, `caching.cacheTimeNegative`,
+`caching.maxItemsCount` and `caching.exclude` do not apply to them, and they are not synchronized through
+[Redis](#redis).
 
 ## Redis
 
@@ -1596,6 +1632,70 @@ EDNS Client Subnet (ECS) configuration parameters:
 | ecs.ipv4Mask    | int  | no        | 0             | Add ECS option for IPv4 requests if mask is greater than zero (max value 32)                  |
 | ecs.ipv6Mask    | int  | no        | 0             | Add ECS option for IPv6 requests if mask is greater than zero (max value 128)                 |
 
+If `ecs.useAsClient` or a mask is set and `ecs.forward` is not, the ECS option of a client's own query is not sent on
+to the upstream. It is removed, and a mask for the address family of the client sets the subnet of the client's
+address in its place. An option with a prefix length of 0 names no subnet and asks that none be added: it is sent on
+with every setting, with the address family of the upstream's address
+([RFC 7871 §7.1.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.2)). An option that is sent on has a scope of 0,
+whatever scope the client gave it ([RFC 7871 §6](https://www.rfc-editor.org/rfc/rfc7871#section-6)).
+
+The address family of an option is the one that its FAMILY field names
+([RFC 7871 §6](https://www.rfc-editor.org/rfc/rfc7871#section-6)). An IPv4-mapped address in an option of the IPv6
+family is an IPv6 address: `ecs.ipv6Mask` sets its subnet, also when `ecs.useAsClient` took it for the client's.
+
+The option of a client is sent on with `ecs.forward`, and when no `ecs` option is set at all. A query that goes to the
+upstream with an ECS option, the client's own or the one that a mask sets, gets an answer that the upstream may give
+for that subnet only. The [cache](#caching) keeps an answer for the network that it is for, which the scope of its
+reply says ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1)):
+
+- With a scope above 0 it is for the network of that many bits of the subnet. A scope that is longer than the prefix of
+  the subnet makes it an answer for the queries with that very subnet.
+- With a scope of 0 it is for every subnet of the address family, and without an ECS option in the reply for all
+  clients, also for those whose query goes without the option
+  ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)).
+- A reply that has no record in its answer section (NXDOMAIN, or no data of the type) is tied to no network, whatever
+  scope it has: it is for all clients too ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1),
+  [§7.4](https://www.rfc-editor.org/rfc/rfc7871#section-7.4)).
+- The answer to a query with a prefix length of 0 is one for such queries only, and so is the answer to a query
+  without the option, or with one that is not sent on, for the queries without it.
+- A subnet that has a prefix and no address bits names no network: the upstream answers such a query for one that it
+  chose ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)). With a scope above 0 its answer is one
+  for such queries only, and such a query gets no answer that a subnet with address bits got with a scope above 0.
+
+A query gets the answer to a query with its own subnet, or else the one for the longest network that holds its
+subnet ([RFC 7871 §7.3.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.2)), and asks the upstream if there is
+none. For one name and type the answers of 100 subnets of each address family are kept
+([RFC 7871 §11.3](https://www.rfc-editor.org/rfc/rfc7871#section-11.3)): the answer for a further subnet is not kept
+until one of them has expired. Each is an entry of the cache (`caching.maxItemsCount`), and so is the list of them
+that a name has: when a full cache drops that list before the answers, the name can keep more for a time, and the
+cache never more than its limit. Prefetching renews an answer with the subnet that it was asked for with, and
+counts the queries that each subnet's answer is given to on their own (`caching.prefetchThreshold`).
+
+A reply of an upstream whose ECS option names another subnet than its query had is not taken
+([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): that upstream has given no reply to the query.
+
+The reply to a query without an ECS option has none, and the reply to a query with an ECS option has that option
+([RFC 7871 §7.2.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.2)). Its scope is never wider than the network
+within which blocky gives the same answer to another client
+([RFC 7871 §7.2.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.1)):
+
+- the whole prefix, when the option names, with a full prefix, the address of the client that blocky answered: the
+  address that the query came from, or the one that `ecs.useAsClient` took from the option. What blocky does by
+  client, such as blocking, is for that address alone;
+- 0, which says every address of the family, only where the answer is tied to no network: no subnet went to the
+  upstream, the upstream's answer has a scope of 0, or the reply has no answer, as a failure to any other client;
+- that of the upstream's answer, when that was made for the network of the option, a part of it or one around it:
+  with `ecs.forward`, or with a mask and an option for the client's own network, also when the answer comes from
+  the cache;
+- the prefix of the subnet that went to the upstream, and no more than the option's own, when the answer was made
+  for another network than the option names: a mask's subnet in the place of the client's, or a subnet that has
+  none of the option's address bits left, and for an option of the other address family its whole prefix.
+
+An option that names a prefix and no address is told the address that its answer was made for, within its prefix,
+with the scope of that answer, or scope 0 for a reply without an answer
+([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): the subnet that a mask sent, or with
+`ecs.forward` the address in the upstream's reply.
+
 !!! example
 
     ```yaml
@@ -1774,15 +1874,17 @@ the client gets:
   §3.1), and the client gets its SERVFAIL after one wait for them.
 - The cache holds the second response in the place of the first, if it is one that can be cached.
 - A query that fails validation twice, because its second response failed too or did not come, or once because a
-  lookup got no reply (or one that reports a failure), is answered SERVFAIL for the next second, with the EDE code
-  of that failure, without further upstream queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2
-  and §3.4). Each time it fails so again within a minute after that, with no response that validated in between,
-  the time doubles, up to a minute: a failure that passes costs a second, and one that stays is asked once a
-  minute. The two times are not configurable. Blocky keeps up to 1000 such queries, each for the upstream group of
-  its client and in the form in which it was sent: a query for the same name and type with other flags, another
-  class or other EDNS data is asked as usual, and so is one of a client that sets the CD bit. A validation that ran
-  out of its limits (see [DoS Protection](#dos-protection)) is not kept. Other names of a zone that fails
-  validation cost two upstream queries and two validations each.
+  lookup got no reply (or one that reports a failure), is answered SERVFAIL for the time of
+  `caching.cacheTimeFailure` (a second by default), with the EDE code of that failure, without further upstream
+  queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2 and §3.4). Each time it fails so again within
+  a minute after that, with no response that validated in between, the time doubles, up to a minute or to
+  `caching.cacheTimeFailure` if that is longer; with the default, a failure that passes costs a second, and one
+  that stays is asked once a minute. These are the times of every failed query (see
+  [Failed queries](#failed-queries)). Blocky keeps up to 1000 validation failures, each for the upstream group of
+  its client and for its name, type and class: a query for another class, without the RD flag or in a form that
+  the clients of a resolver do not send is asked as usual, and so is one of a client that sets the CD bit, for
+  which nothing is validated. A validation that ran out of its limits (see [DoS Protection](#dos-protection)) is
+  not kept. Other names of a zone that fails validation cost two upstream queries and two validations each.
 - With [DNS64](#dns64), the AAAA response and the A response that AAAA records are synthesized from are validated
   one after the other, each as a response of its own, with a second ask and limits of its own (see
   [DoS Protection](#dos-protection)). When one of the two fails validation, the client gets its SERVFAIL, and
@@ -2106,8 +2208,7 @@ You can configure a custom exclusion set using the `dns64.exclusionSet` paramete
 DNS64 handles DNSSEC as follows:
 
 - **Validation**: With [DNSSEC validation](#dnssec-validation) enabled, the AAAA response and the A response are validated before synthesis, as any other response is (RFC 6147 Section 5.5); if either fails, SERVFAIL is returned and nothing is synthesized. Neither is validated for a client that sets the CD bit: unless it sets the DO bit too, synthesis goes on with the two responses as they are
-- **DO bit**: Copied from original AAAA query to A query (preserves client's DNSSEC request)
-- **CD bit**: Copied from original AAAA query to A query (preserves checking-disabled flag)
+- **A query**: It is the client's AAAA query with the type A. The DO bit (the client's DNSSEC request), the CD bit (checking disabled), the other flags and the EDNS options, such as an [ECS option](#edns-client-subnet-options), go to the upstream as they do with the AAAA query
 - **DO and CD bits both set**: No synthesis, for a client that validates and synthesizes itself (RFC 6147 Section 5.5)
 - **AD bit**: Always **cleared** in synthesized responses (synthesis breaks authentication)
 - **Extended DNS Error**: Synthesized responses include EDE code 4 (Forged Answer)
