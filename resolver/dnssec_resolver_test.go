@@ -537,6 +537,37 @@ var _ = Describe("DNSSECResolver", func() {
 		})
 	})
 
+	Describe("the DAU, DHU and N3U options of a client's query", func() {
+		BeforeEach(func() {
+			sutConfig.Validate = true
+		})
+
+		JustBeforeEach(func() {
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+			Expect(err).Should(Succeed())
+
+			sut, _ = resolver.(*DNSSECResolver)
+			sut.Next(mockUpstream)
+		})
+
+		// RFC 6975 section 4.2.1: a resolver that validates sends each on with the union of the
+		// client's list and its own
+		It("go on with what the validator supports added to the client's list", func() {
+			req := util.NewMsgWithQuestion("example.com.", A)
+			req.SetEdns0(4096, true)
+			req.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_DAU{Code: dns.EDNS0DAU, AlgCode: []uint8{dns.ED448}}}
+
+			response, _ := util.NewMsgWithAnswer("example.com.", 300, A, "192.0.2.1")
+			mockUpstream.On("Resolve", mock.Anything).Return(&model.Response{Res: response}, nil)
+
+			_, err := sut.Resolve(ctx, &model.Request{Req: req, Protocol: model.RequestProtocolUDP})
+			Expect(err).Should(Succeed())
+
+			Expect(req.IsEdns0().Option).Should(HaveLen(1))
+			Expect(req.IsEdns0().Option[0].(*dns.EDNS0_DAU).AlgCode).Should(ContainElements(dns.ED448, dns.ED25519))
+		})
+	})
+
 	Describe("createServFailResponseDNSSEC", func() {
 		It("should create SERVFAIL response with EDE", func() {
 			req := util.NewMsgWithQuestion("example.com.", A)
