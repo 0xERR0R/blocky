@@ -200,6 +200,14 @@ This applies to all of them. The default strategy is blocking.
 
 For `init.strategy`, the "init" is testing the given resolvers for each group. The potentially fatal error, depending on the strategy, is if a group has no functional resolvers.
 
+Blocky pads every query that it sends to an upstream over DoT, DoH or DoQ to a multiple of 128 octets (the EDNS Padding
+option, [RFC 8467 §4.1](https://www.rfc-editor.org/rfc/rfc8467#section-4.1)), also the queries that it makes itself,
+such as those for the address of an upstream and those of DNSSEC validation. Over DoT a padded query stays within the
+payload size that it advertises ([RFC 7830 §4](https://www.rfc-editor.org/rfc/rfc7830#section-4)); over DoH and DoQ
+that size is ignored ([RFC 8484 §6](https://www.rfc-editor.org/rfc/rfc8484#section-6),
+[RFC 9250 §4.6](https://www.rfc-editor.org/rfc/rfc9250#section-4.6)). Queries over plain DNS are not padded
+([RFC 7830 §6](https://www.rfc-editor.org/rfc/rfc7830#section-6)).
+
 ### Upstream Groups
 
 To resolve a DNS query, blocky needs external public or private DNS resolvers. Blocky supports DNS resolvers with

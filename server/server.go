@@ -992,20 +992,19 @@ func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWri
 	return false
 }
 
-// paddedSize returns the most that the padded reply to query may be long over w: the payload size
-// of the query over DNS over TLS (RFC 7830 §4), any length over DNS over HTTPS whose TLS this
-// server ends (RFC 8484 §6), and 0 where it does not know the transport to be encrypted.
+// paddedSize returns the most that the padded reply to query may be long over w (see
+// util.Edns0PaddingLimit): over DNS over TLS, and over DNS over HTTPS whose TLS this server ends.
+// It is 0 where the server does not know the transport to be encrypted.
 func paddedSize(w msgWriter, query *dns.Msg) int {
 	switch w := w.(type) {
 	case httpMsgWriter:
 		// what a proxy in front does with a request that came over plain HTTP is not known here
 		if w.encrypted {
-			return dns.MaxMsgSize
+			return util.Edns0PaddingLimit(query, true)
 		}
 	case dns.ConnectionStater:
-		if opt := query.IsEdns0(); opt != nil && w.ConnectionState() != nil {
-			// "Values lower than 512 MUST be treated as equal to 512" (RFC 6891 §6.2.3)
-			return max(int(opt.UDPSize()), dns.MinMsgSize)
+		if w.ConnectionState() != nil {
+			return util.Edns0PaddingLimit(query, false)
 		}
 	}
 
