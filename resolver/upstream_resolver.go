@@ -732,7 +732,7 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 		resp = failureFor(request.Req, resp)
 	}
 
-	return &model.Response{Res: resp, Reason: r.reason}, nil
+	return &model.Response{Res: attributed(resp), Reason: r.reason}, nil
 }
 
 func (r *UpstreamResolver) logResponse(

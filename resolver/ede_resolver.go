@@ -18,6 +18,34 @@ import (
 // OPT small; the full reason is still recorded in the query log.
 const maxEDETextLength = 200
 
+// upstreamEDESource is what the text of an upstream's extended DNS error begins with when it goes
+// on to the client, to whom every option of a reply is blocky's: "the source of the error SHOULD
+// be attributed in the EXTRA-TEXT field" (RFC 8914 §3). Which upstream it was is not for a client.
+const upstreamEDESource = "upstream"
+
+// attributed returns reply, the reply of an upstream, with every extended DNS error that it has
+// marked as that of an upstream
+func attributed(reply *dns.Msg) *dns.Msg {
+	opt := reply.IsEdns0()
+	if opt == nil {
+		return reply
+	}
+
+	for _, option := range opt.Option {
+		ede, ok := option.(*dns.EDNS0_EDE)
+
+		switch {
+		case !ok:
+		case ede.ExtraText == "":
+			ede.ExtraText = upstreamEDESource
+		default:
+			ede.ExtraText = upstreamEDESource + ": " + ede.ExtraText
+		}
+	}
+
+	return reply
+}
+
 // A EDEResolver is responsible for adding the reason for the response as EDNS0 option
 type EDEResolver struct {
 	configurable[*config.EDE]

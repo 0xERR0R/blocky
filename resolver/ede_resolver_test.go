@@ -362,3 +362,33 @@ var _ = Describe("EdeResolver", func() {
 		})
 	})
 })
+
+var _ = Describe("The extended DNS errors of an upstream's reply", func() {
+	// RFC 8914 section 3: the client takes an option of a reply for one of the resolver that sent
+	// it, so an extended error that is passed on says in its text that it is another's
+	It("are marked as an upstream's, with the text that they came with", func() {
+		nsid := &dns.EDNS0_NSID{Code: dns.EDNS0NSID, Nsid: "6e73"}
+
+		reply := new(dns.Msg)
+		reply.SetEdns0(1232, false)
+		reply.IsEdns0().Option = []dns.EDNS0{
+			&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: "no reply from 192.0.2.53"},
+			nsid,
+			&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNoReachableAuthority},
+		}
+
+		Expect(attributed(reply)).Should(BeIdenticalTo(reply))
+		Expect(reply.IsEdns0().Option).Should(Equal([]dns.EDNS0{
+			&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: "upstream: no reply from 192.0.2.53"},
+			nsid,
+			&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNoReachableAuthority, ExtraText: "upstream"},
+		}))
+	})
+
+	It("leaves a reply without an OPT record as it is", func() {
+		reply := new(dns.Msg)
+
+		Expect(attributed(reply)).Should(BeIdenticalTo(reply))
+		Expect(reply.Extra).Should(BeEmpty())
+	})
+})
