@@ -2,7 +2,6 @@ package resolver
 
 import (
 	"context"
-	"errors"
 	"math"
 	"net"
 	"net/netip"
@@ -21,7 +20,10 @@ const (
 
 	// DNS constants
 	edns0BufferSize = 4096 // RFC 6891 standard EDNS0 buffer size
-	ipv6Length      = 16
+
+	// RFC 6147 §5.1.7: TTL limit of a synthesized AAAA RR when the AAAA response has no SOA
+	noSOASynthesisTTL = 600
+	ipv6Length        = 16
 
 	// RFC 6052 prefix lengths (bits)
 	prefixLen96 = 96
@@ -217,14 +219,6 @@ func (r *DNS64Resolver) synthesizeFromA(
 
 	// Send A query through next resolver
 	aResponse, err := r.next.Resolve(ctx, &aRequest)
-	// An upstream's SERVFAIL arrives as a response or in an UpstreamServerError. The error
-	// is handled as the response if it holds the reply to this query: such an error can
-	// also hold the reply to a bootstrap lookup for the upstream.
-	if upstreamErr := replyTo(aReq, err); upstreamErr != nil {
-		aResponse = &model.Response{Res: upstreamErr.Msg, RType: model.ResponseTypeRESOLVED, Reason: upstreamErr.Error()}
-		err = nil
-	}
-
 	if err != nil {
 		logger.Debugf("A query failed: %v", err)
 
@@ -276,7 +270,14 @@ func (r *DNS64Resolver) synthesizeFromA(
 	}
 
 	// Synthesize AAAA records
-	synthesizedAAAA := r.synthesizeAAAARecords(aRecords, cnameRecords, dnameRecords, logger)
+	// RFC 6147 §5.1.7: the TTL is at most the SOA's TTL from the negative AAAA
+	// response, or 600 seconds when that response carries no SOA.
+	ttlLimit := uint32(noSOASynthesisTTL)
+	if soas := util.ExtractRecordsFromSlice[*dns.SOA](aaaaResponse.Res.Ns); len(soas) > 0 {
+		ttlLimit = soas[0].Hdr.Ttl
+	}
+
+	synthesizedAAAA := r.synthesizeAAAARecords(aRecords, cnameRecords, dnameRecords, ttlLimit, logger)
 
 	// Build response
 	syntheticResponse := new(dns.Msg)
@@ -306,27 +307,6 @@ func (r *DNS64Resolver) synthesizeFromA(
 		RType:  model.ResponseTypeSYNTHESIZED,
 		Reason: "DNS64",
 	}, nil
-}
-
-// replyTo returns the first UpstreamServerError in err if it holds the reply to query: its
-// message has the ID of the query and passes responseMatchesRequest, as the DoT connection pool
-// matches a reply. Failing that, each of joined errors, as those of raced upstreams, is asked.
-func replyTo(query *dns.Msg, err error) *UpstreamServerError {
-	if upstreamErr, ok := errors.AsType[*UpstreamServerError](err); ok &&
-		upstreamErr.Msg.Id == query.Id && responseMatchesRequest(query, upstreamErr.Msg) {
-		return upstreamErr
-	}
-
-	var joined interface{ Unwrap() []error }
-	if errors.As(err, &joined) {
-		for _, memberErr := range joined.Unwrap() {
-			if upstreamErr := replyTo(query, memberErr); upstreamErr != nil {
-				return upstreamErr
-			}
-		}
-	}
-
-	return nil
 }
 
 // calculateMinimumTTL calculates the minimum TTL across all records in the resolution chain
@@ -375,10 +355,11 @@ func (r *DNS64Resolver) synthesizeAAAARecords(
 	aRecords []*dns.A,
 	cnameRecords []*dns.CNAME,
 	dnameRecords []*dns.DNAME,
+	ttlLimit uint32,
 	logger *logrus.Entry,
 ) []*dns.AAAA {
 	// Calculate minimum TTL across ALL records in the resolution chain for cache coherency
-	minTTL := calculateMinimumTTL(aRecords, cnameRecords, dnameRecords, logger)
+	minTTL := min(calculateMinimumTTL(aRecords, cnameRecords, dnameRecords, logger), ttlLimit)
 
 	// Synthesize AAAA records
 	var aaaaRecords []*dns.AAAA

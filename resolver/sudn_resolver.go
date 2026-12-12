@@ -23,6 +23,27 @@ var (
 	// See Wikipedia for an up-to-date reference:
 	// https://en.wikipedia.org/wiki/Special-use_domain_name
 	sudnHandlers = map[string]sudnHandler{
+		// RFC 6303
+		// https://www.rfc-editor.org/rfc/rfc6303
+		//
+		// The reverse zones of the IANA Locally-Served DNS Zones registry that
+		// no RFC below covers.
+		//
+		// Section 4.2
+		"0.in-addr.arpa.":               sudnNXDomain,
+		"127.in-addr.arpa.":             sudnLocalhostPTR,
+		"2.0.192.in-addr.arpa.":         sudnNXDomain,
+		"100.51.198.in-addr.arpa.":      sudnNXDomain,
+		"113.0.203.in-addr.arpa.":       sudnNXDomain,
+		"255.255.255.255.in-addr.arpa.": sudnNXDomain,
+		// Section 4.3
+		"0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.": sudnNXDomain,
+		loopbackV6ReverseName: sudnLocalhostPTR,
+		// Section 4.4, also RFC 4193 section 4.4
+		"d.f.ip6.arpa.": sudnNXDomain,
+		// Section 4.6
+		"8.b.d.0.1.0.0.2.ip6.arpa.": sudnNXDomain,
+
 		// RFC 6598
 		// https://www.rfc-editor.org/rfc/rfc6598
 		//
@@ -242,6 +263,34 @@ func sudnLocalhost(request *model.Request, cfg *config.SUDN) *model.Response {
 
 	response := newSUDNResponse(request, dns.RcodeSuccess)
 	response.Res.Answer = []dns.RR{rr}
+
+	return response
+}
+
+// The reverse names of 127.0.0.1 and ::1, the addresses of `localhost.`.
+const (
+	loopbackV4ReverseName = "1.0.0.127.in-addr.arpa."
+	loopbackV6ReverseName = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa."
+)
+
+// sudnLocalhostPTR answers the reverse zones of the loopback addresses (RFC
+// 6303 Sections 4.2 and 4.3): the reverse names of the addresses of `localhost.`
+// hold `PTR localhost.` (RFC 1912 Section 4.1), they and the names above them
+// exist (RFC 8020), and every other name is NXDOMAIN.
+func sudnLocalhostPTR(request *model.Request, cfg *config.SUDN) *model.Response {
+	q := request.Req.Question[0]
+
+	if !dns.IsSubDomain(q.Name, loopbackV4ReverseName) && !dns.IsSubDomain(q.Name, loopbackV6ReverseName) {
+		return sudnNXDomain(request, cfg)
+	}
+
+	isAddress := strings.EqualFold(q.Name, loopbackV4ReverseName) || strings.EqualFold(q.Name, loopbackV6ReverseName)
+	if !isAddress || q.Qtype != dns.TypePTR {
+		return sudnNoData(request, cfg)
+	}
+
+	response := newSUDNResponse(request, dns.RcodeSuccess)
+	response.Res.Answer = []dns.RR{&dns.PTR{Hdr: util.CreateHeader(q, 0), Ptr: "localhost."}}
 
 	return response
 }

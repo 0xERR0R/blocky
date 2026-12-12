@@ -2,7 +2,6 @@ package resolver
 
 import (
 	"context"
-	"errors"
 	"net"
 	"time"
 
@@ -16,9 +15,6 @@ import (
 	"github.com/sirupsen/logrus"
 	"golang.org/x/time/rate"
 )
-
-// ErrRateLimited signals that handleReq must write no response.
-var ErrRateLimited = errors.New("client rate-limited")
 
 const (
 	// rateLimitBucketCap bounds the in-memory bucket store; hardcoded for v1.
@@ -100,7 +96,7 @@ func (r *RateLimitingResolver) Resolve(ctx context.Context, req *model.Request) 
 	}
 	r.recordDrop(req, entry)
 
-	return nil, ErrRateLimited
+	return nil, model.ErrRateLimited
 }
 
 func (r *RateLimitingResolver) isAllowlisted(ip net.IP) bool {

@@ -317,8 +317,9 @@ func (r *DNSSECResolver) failed(
 	if !request.AskedAgain && !verdict.RanOut && !verdict.NoReply {
 		logger.Debugf("DNSSEC validation failed for %s - asking again: %s", name, verdict.Text)
 
+		// An upstream's failure reply is no second reply either: the failure of the first one stands
 		again, err := r.askAgain(ctx, logger, request, q)
-		if err == nil {
+		if err == nil && (!isFailure(again) || again.RType == model.ResponseTypeBOGUS) {
 			return again, nil
 		}
 
@@ -493,6 +494,12 @@ func markAuthentic(msg *dns.Msg, lifetimes dnssec.Lifetimes) {
 func skipValidationReason(request *model.Request, response *model.Response) string {
 	if response == nil || response.Res == nil {
 		return ""
+	}
+
+	// A failure reply is no answer: there is nothing in it to validate, and it is no validation
+	// failure to keep. Unbound validates NOERROR and NXDOMAIN only (needs_validation).
+	if isFailure(response) {
+		return util.RcodeName(response.Res.Rcode) + ", which is no answer"
 	}
 
 	// Only public-upstream answers carry a chain of trust in the public DNS hierarchy and

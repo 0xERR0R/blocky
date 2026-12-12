@@ -818,18 +818,36 @@ var _ = Describe("QueryLoggingResolver", func() {
 			Expect(m.matches(newRequestWithClient("example.com.", A, "192.0.2.11"))).Should(BeFalse())
 		})
 
-		It("matches a CIDR entry only against the client IP", func() {
+		It("matches the same clients as clientGroupsBlock", func() {
 			logger, _ := log.NewMockEntry()
-			m := newIgnoredClients([]string{"192.0.2.0/24"}, logger)
+			entries := []string{"192.0.2.10", "192.0.2.64/28", "nas", "*-ap", "host.example.com"}
+			m := newIgnoredClients(entries, logger)
 
-			Expect(m.matches(newRequestWithClient("example.com.", A, "198.51.100.1", "192.0.2.0/24"))).Should(BeFalse())
+			groups := make(map[string][]string, len(entries))
+			for _, e := range entries {
+				groups[e] = []string{"g"}
+			}
+			blocking := newClientIndex(groups)
+
+			for _, req := range []*Request{
+				newRequestWithClient("example.com.", A, "192.0.2.10"),
+				newRequestWithClient("example.com.", A, "192.0.2.70"),
+				newRequestWithClient("example.com.", A, "192.0.2.80", "NAS"),
+				newRequestWithClient("example.com.", A, "192.0.2.80", "office-ap"),
+				newRequestWithClient("example.com.", A, "192.0.2.80", "host.example.com"),
+				newRequestWithClient("example.com.", A, "192.0.2.80", "laptop"),
+				newRequestWithClient("example.com.", A, "198.51.100.1"),
+			} {
+				_, inGroup := blocking.mostSpecific(req.ClientNames, req.ClientIP)
+				Expect(m.matches(req)).Should(Equal(inGroup), "client %v %v", req.ClientIP, req.ClientNames)
+			}
 		})
 
 		It("warns and skips invalid entries but keeps valid ones", func() {
 			logger, hook := log.NewMockEntry()
 			m := newIgnoredClients([]string{"[", "  ", "printer"}, logger)
 
-			Expect(m.globs).Should(BeEmpty())
+			Expect(m.idx.names).Should(BeEmpty())
 			Expect(m.matches(newRequestWithClient("example.com.", A, "192.0.2.1", "printer"))).Should(BeTrue())
 			Expect(hook.Messages).Should(HaveEach(ContainSubstring("invalid")))
 			Expect(hook.Messages).Should(HaveLen(2))

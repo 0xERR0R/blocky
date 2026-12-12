@@ -44,6 +44,26 @@ var _ = Describe("clientIndex", func() {
 		})
 	})
 
+	Describe("matchesAny", func() {
+		DescribeTable("matches what forEachMatch would yield",
+			func(names []string, ip string, expected bool) {
+				var yielded bool
+
+				idx.forEachMatch(names, net.ParseIP(ip), func(string) { yielded = true })
+
+				Expect(idx.matchesAny(names, net.ParseIP(ip))).Should(Equal(expected))
+				Expect(yielded).Should(Equal(expected))
+			},
+			Entry("a literal name", []string{"LAPTOP"}, "192.0.2.1", true),
+			Entry("a glob", []string{"lapdog"}, "192.0.2.1", true),
+			Entry("the exact IP", []string{"phone"}, "10.0.0.5", true),
+			Entry("a CIDR", nil, "10.9.9.9", true),
+			Entry("an FQDN identifier as a literal client name", []string{"client.example"}, "192.0.2.1", true),
+			Entry("an unknown client", []string{"phone"}, "192.0.2.1", false),
+			Entry("no names and no IP", nil, "", false),
+		)
+	})
+
 	Describe("mostSpecific", func() {
 		DescribeTable("picks one value",
 			func(names []string, ip, expected string) {
