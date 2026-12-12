@@ -149,8 +149,10 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 		// returns it. Passing it on also makes the presence of a cookie depend on which upstream
 		// answered and on whether the answer came from the cache (stored without an OPT record),
 		// and a client that tracks cookie support per server address — c-ares does — discards the
-		// cookieless answers of such a flip-flopping server as spoofed.
-		util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_COOKIE](res)
+		// cookieless answers of such a flip-flopping server as spoofed. An upstream's TCP
+		// keepalive timeout, its padding and its identifier (NSID) are between it and blocky in
+		// the same way, as every option of one hop is, and go no further either.
+		util.RemoveEdns0HopOptions(res)
 
 		// RFC 3225 §3: the DO bit of the query is copied into the response
 		opt.SetDo(q.wantsDNSSEC)

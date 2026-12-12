@@ -52,6 +52,48 @@ func TestCancelBlockedListProducer(t *testing.T) {
 	})
 }
 
+type panicFirstGroupCache struct {
+	stringcache.GroupedStringCache
+
+	failedGroup string
+}
+
+func (c *panicFirstGroupCache) Refresh(group string) stringcache.GroupFactory {
+	if c.failedGroup == "" {
+		c.failedGroup = group
+		panic("group panic")
+	}
+
+	return c.GroupedStringCache.Refresh(group)
+}
+
+func TestGroupPanicIsolation(t *testing.T) {
+	for _, operation := range []string{"refresh", "seed"} {
+		t.Run(operation, func(t *testing.T) {
+			cache := &panicFirstGroupCache{GroupedStringCache: stringcache.NewInMemoryGroupedStringCache()}
+			b := &ListCache{groupedCache: cache, refreshSem: make(chan struct{}, 1), groupSources: map[string][]config.BytesSource{
+				"a": {config.TextBytesSource("a.example")}, "b": {config.TextBytesSource("b.example")},
+			}}
+			b.cfg.Downloads.CachePath = t.TempDir()
+			defer func() {
+				if p := recover(); p != "group panic" {
+					t.Fatalf("unexpected panic: %v", p)
+				}
+				for group := range b.groupSources {
+					if group != cache.failedGroup && cache.ElementCount(group) != 1 {
+						t.Errorf("healthy group %s not published", group)
+					}
+				}
+			}()
+			if operation == "seed" {
+				b.seedFromDisk(t.Context())
+			} else {
+				_ = b.Refresh(t.Context())
+			}
+		})
+	}
+}
+
 var _ = Describe("ListCache", func() {
 	var (
 		tmpDir                         *TmpFolder
@@ -177,7 +219,10 @@ var _ = Describe("ListCache", func() {
 				mockDownloader.On("DownloadFile", mock.Anything, mock.Anything).
 					Return(io.NopCloser(strings.NewReader("old-head.example\nold-tail.example\n")), nil).Once()
 				lists = map[string][]config.BytesSource{
-					"ads": {mockListSource(), config.TextBytesSource("healthy.example")},
+					"ads": {
+						{Type: config.BytesSourceTypeFile, From: filepath.Join(GinkgoT().TempDir(), "missing")},
+						mockListSource(), config.TextBytesSource("healthy.example"),
+					},
 				}
 			})
 
