@@ -153,6 +153,8 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			entry(PTR, "1.0.0.127.in-addr.arpa.", dns.RcodeSuccess, BeDNSRecord("1.0.0.127.in-addr.arpa.", PTR, "localhost.")),
 			entry(PTR, "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.", dns.RcodeSuccess,
 				BeDNSRecord("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.", PTR, "localhost.")),
+			entry(dns.Type(dns.TypeANY), "1.0.0.127.in-addr.arpa.", dns.RcodeSuccess,
+				BeDNSRecord("1.0.0.127.in-addr.arpa.", PTR, "localhost.")),
 			entry(PTR, "2.0.0.127.in-addr.arpa.", dns.RcodeNameError),
 			entry(A, "something.invalid.", dns.RcodeNameError),
 			entry(A, "something.local.", dns.RcodeNameError),
@@ -236,6 +238,9 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 				"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.d.f.ip6.arpa.", "d.f.ip6.arpa."),
 			Entry("PTR for 192.0.2.1", PTR, "1.2.0.192.in-addr.arpa.", "2.0.192.in-addr.arpa."),
 			Entry("PTR for 0.0.0.1", PTR, "1.0.0.0.in-addr.arpa.", "0.in-addr.arpa."),
+			Entry("PTR for 127.0.0.2", PTR, "2.0.0.127.in-addr.arpa.", "127.in-addr.arpa."),
+			Entry("PTR for 127.1.0.1", PTR, "1.0.1.127.in-addr.arpa.", "127.in-addr.arpa."),
+			Entry("A below the reverse name of ::1", A, "x."+loopbackV6ReverseName, loopbackV6ReverseName),
 			Entry("DS below the apex of 10.in-addr.arpa.", DS, "0.10.in-addr.arpa.", "10.in-addr.arpa."),
 			Entry("A under home.arpa.", A, "something.home.arpa.", "home.arpa."),
 			Entry("PTR under service.arpa. in mixed case", PTR,
@@ -299,6 +304,7 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			Entry("A for 10.0.0.1", A, "1.0.0.10.in-addr.arpa.", "10.in-addr.arpa."),
 			Entry("A for fd00::5", A,
 				"5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa.", "d.f.ip6.arpa."),
+			Entry("A for 127.0.1.1, a name of the hosts file", A, "1.1.0.127.in-addr.arpa.", "127.in-addr.arpa."),
 		)
 
 		DescribeTable("locally-served zones: SOA at the apex",
@@ -323,6 +329,8 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			Entry("168.192.in-addr.arpa. in mixed case", dns.Type(dns.TypeSOA),
 				"168.192.In-Addr.Arpa.", "168.192.in-addr.arpa."),
 			Entry("ANY for service.arpa.", dns.Type(dns.TypeANY), "service.arpa.", "service.arpa."),
+			Entry("127.in-addr.arpa.", dns.Type(dns.TypeSOA), "127.in-addr.arpa.", "127.in-addr.arpa."),
+			Entry("the zone of ::1", dns.Type(dns.TypeSOA), loopbackV6ReverseName, loopbackV6ReverseName),
 			Entry("ANY for 168.192.in-addr.arpa.", dns.Type(dns.TypeANY), "168.192.in-addr.arpa.", "168.192.in-addr.arpa."),
 		)
 
@@ -400,7 +408,7 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 		)
 
 		DescribeTable("should answer NODATA for the other types of a loopback reverse name and for the names above it",
-			func(qType dns.Type, qName string) {
+			func(qType dns.Type, qName, zone string) {
 				resp, err := sut.Resolve(ctx, newRequest(qName, qType))
 				Expect(err).Should(Succeed())
 				Expect(resp).Should(SatisfyAll(
@@ -408,10 +416,14 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 					HaveReason("Special-Use Domain Name"),
 					HaveReturnCode(dns.RcodeSuccess),
 					HaveNoAnswer(),
+					HaveSOARecord(sudnNegativeTTL, sudnNegativeTTL),
+					haveSOAOwners(zone),
 				))
 			},
-			Entry("AAAA for 127.0.0.1", AAAA, "1.0.0.127.in-addr.arpa."),
-			Entry("PTR for 0.0.127.in-addr.arpa.", PTR, "0.0.127.in-addr.arpa."),
+			Entry("AAAA for 127.0.0.1", AAAA, "1.0.0.127.in-addr.arpa.", "127.in-addr.arpa."),
+			Entry("PTR for 0.0.127.in-addr.arpa.", PTR, "0.0.127.in-addr.arpa.", "127.in-addr.arpa."),
+			Entry("PTR for 0.127.in-addr.arpa. in upper case", PTR, "0.127.IN-ADDR.ARPA.", "127.in-addr.arpa."),
+			Entry("AAAA for ::1", AAAA, loopbackV6ReverseName, loopbackV6ReverseName),
 		)
 
 		// RFC 9462: Discovery of Designated Resolvers (DDR).
