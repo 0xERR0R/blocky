@@ -182,12 +182,15 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 		Expect(r.IsEdns0().Option).Should(ContainElement(ede))
 	})
 
-	It("returns the AAAA response when the bootstrap lookup for the A query gets SERVFAIL", func(ctx context.Context) {
+	// The bootstrap server has the IPv4 address of the upstream, and a SERVFAIL for its IPv6
+	// address is no address of that family: the A query reaches the upstream
+	It("synthesizes when the bootstrap lookup for the A query gets SERVFAIL for one address family", func(ctx context.Context) {
 		q, r := resolve(ctx, bootstrapFails, false)
-		Expect(r.Rcode).Should(Equal(dns.RcodeRefused))
+		Expect(r.Rcode).Should(Equal(dns.RcodeSuccess))
 		Expect(r.Question).Should(Equal(q.Question))
 		Expect(r.Id).Should(Equal(q.Id))
-		Expect(r.Answer).Should(BeEmpty())
+		Expect(r.Answer).Should(HaveLen(1))
+		Expect(r.Answer[0].(*dns.AAAA).AAAA.String()).Should(Equal("64:ff9b::c000:201"))
 	})
 
 	DescribeTable("returns the SERVFAIL of one raced upstream when the bootstrap lookup of the other gets SERVFAIL",

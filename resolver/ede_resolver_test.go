@@ -219,6 +219,75 @@ var _ = Describe("EdeResolver", func() {
 			})
 		})
 
+		// The response type tells where an answer came from, not why a query failed
+		DescribeTable("gives an upstream's failure reply no extended error from its response type",
+			func(rType ResponseType, rcode int, has *dns.EDNS0_EDE) {
+				failed := new(dns.Msg)
+				failed.Rcode = rcode
+
+				if has != nil {
+					util.SetEdns0Option(failed, has)
+				}
+
+				next := &mockResolver{}
+				next.On("Resolve", mock.Anything).Return(&Response{Res: failed, RType: rType, Reason: rType.String()}, nil)
+				sut.Next(next)
+
+				resp, err := sut.Resolve(ctx, newRequest("example.com.", A))
+				Expect(err).Should(Succeed())
+
+				if has == nil {
+					Expect(resp).ShouldNot(HaveEdnsOption(dns.EDNS0EDE))
+				} else {
+					Expect(util.GetEdns0Option[*dns.EDNS0_EDE](resp.Res)).Should(Equal(has))
+				}
+			},
+			Entry("the SERVFAIL of a conditional upstream, which keeps the extended error that it has",
+				ResponseTypeCONDITIONAL, dns.RcodeServerFailure, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}),
+			Entry("the SERVFAIL of a conditional upstream that has none",
+				ResponseTypeCONDITIONAL, dns.RcodeServerFailure, nil),
+			Entry("the REFUSED of a conditional upstream, which keeps the extended error that it has",
+				ResponseTypeCONDITIONAL, dns.RcodeRefused, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited}),
+			Entry("the REFUSED of a conditional upstream that has none", ResponseTypeCONDITIONAL, dns.RcodeRefused, nil),
+		)
+
+		It("gives the REFUSED of a blocked query the extended error of its type", func() {
+			refused := new(dns.Msg)
+			refused.Rcode = dns.RcodeRefused
+
+			next := &mockResolver{}
+			next.On("Resolve", mock.Anything).Return(&Response{Res: refused, RType: ResponseTypeBLOCKED, Reason: "BLOCKED"}, nil)
+			sut.Next(next)
+
+			Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+				Should(WithTransform(extractEdeOption, HaveField("InfoCode", Equal(dns.ExtendedErrorCodeBlocked))))
+		})
+
+		It("gives the NXDOMAIN of a conditional upstream, which is an answer, the extended error of its type", func() {
+			noSuchName := new(dns.Msg)
+			noSuchName.Rcode = dns.RcodeNameError
+
+			next := &mockResolver{}
+			next.On("Resolve", mock.Anything).
+				Return(&Response{Res: noSuchName, RType: ResponseTypeCONDITIONAL, Reason: "CONDITIONAL"}, nil)
+			sut.Next(next)
+
+			Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+				Should(WithTransform(extractEdeOption, HaveField("InfoCode", Equal(dns.ExtendedErrorCodeForgedAnswer))))
+		})
+
+		It("gives a SERVFAIL of the DNSSEC resolver that has no extended error DNSSEC Bogus", func() {
+			failed := new(dns.Msg)
+			failed.Rcode = dns.RcodeServerFailure
+
+			next := &mockResolver{}
+			next.On("Resolve", mock.Anything).Return(&Response{Res: failed, RType: ResponseTypeBOGUS}, nil)
+			sut.Next(next)
+
+			Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+				Should(WithTransform(extractEdeOption, HaveField("InfoCode", Equal(dns.ExtendedErrorCodeDNSBogus))))
+		})
+
 		When("resolver returns a blocked response with an oversized reason", func() {
 			longReason := "BLOCKED (ads: /" + strings.Repeat("a", 500) + "/)"
 

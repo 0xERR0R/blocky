@@ -52,25 +52,21 @@ type QueryLoggingResolver struct {
 }
 
 // ignoredClients matches the queryLog.ignore.clients entries against the client
-// of a request, the same way blocking.clientGroupsBlock identifies clients.
+// of a request. It uses the same clientIndex as blocking.clientGroupsBlock and
+// customDNS.clientMapping, so an entry matches exactly the clients it would there.
 type ignoredClients struct {
-	// exact holds the lowercased literal entries: IPs (normalized) and client
-	// names. It is checked against the client IP and every client name.
-	exact map[string]struct{}
-	// cidrs holds the entries that parse as a CIDR.
-	cidrs []*net.IPNet
-	// globs holds the lowercased client name patterns, matched with filepath.Match.
-	globs []string
+	idx clientIndex[struct{}]
 }
 
 // newIgnoredClients builds a matcher for the queryLog.ignore.clients rules.
 // Returns nil when no clients are configured, so the per-query path stays free.
+// Invalid entries are logged and skipped, so they never stop blocky from starting.
 func newIgnoredClients(clients []string, logger *logrus.Entry) *ignoredClients {
 	if len(clients) == 0 {
 		return nil
 	}
 
-	m := &ignoredClients{exact: make(map[string]struct{}, len(clients))}
+	byID := make(map[string]struct{}, len(clients))
 
 	for _, c := range clients {
 		id := strings.ToLower(strings.TrimSpace(c))
@@ -87,16 +83,6 @@ func newIgnoredClients(clients []string, logger *logrus.Entry) *ignoredClients {
 
 				continue
 			}
-
-			m.globs = append(m.globs, id)
-
-			continue
-		}
-
-		if _, ipNet, err := net.ParseCIDR(id); err == nil {
-			m.cidrs = append(m.cidrs, ipNet)
-
-			continue
 		}
 
 		// Normalize IPs, so that an IPv4-mapped IPv6 address matches the IPv4 entry
@@ -104,41 +90,15 @@ func newIgnoredClients(clients []string, logger *logrus.Entry) *ignoredClients {
 			id = ip.String()
 		}
 
-		m.exact[id] = struct{}{}
+		byID[id] = struct{}{}
 	}
 
-	return m
+	return &ignoredClients{idx: newClientIndex(byID)}
 }
 
 // matches reports whether the request comes from an ignored client.
 func (m *ignoredClients) matches(request *model.Request) bool {
-	if request.ClientIP != nil {
-		if _, ok := m.exact[request.ClientIP.String()]; ok {
-			return true
-		}
-
-		for _, ipNet := range m.cidrs {
-			if ipNet.Contains(request.ClientIP) {
-				return true
-			}
-		}
-	}
-
-	for _, name := range request.ClientNames {
-		name = strings.ToLower(name)
-
-		if _, ok := m.exact[name]; ok {
-			return true
-		}
-
-		for _, pattern := range m.globs {
-			if matched, _ := filepath.Match(pattern, name); matched {
-				return true
-			}
-		}
-	}
-
-	return false
+	return m.idx.matchesAny(request.ClientNames, request.ClientIP)
 }
 
 func GetQueryLoggingWriter(ctx context.Context, cfg config.QueryLog, instanceID string) (querylog.Writer, error) {

@@ -17,6 +17,7 @@ import (
 	"github.com/0xERR0R/blocky/model"
 
 	"github.com/miekg/dns"
+	"github.com/onsi/ginkgo/v2"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -159,8 +160,7 @@ func newTestDOHUpstream(fn func(request *dns.Msg) (response *dns.Msg),
 		err = msg.Unpack(body)
 		panicOnError("can't deserialize message: ", err)
 
-		response := fn(msg)
-		response.SetReply(msg)
+		response := mockReply(msg, fn(msg))
 
 		b, err := response.Pack()
 
@@ -181,6 +181,32 @@ func newTestDOHUpstream(fn func(request *dns.Msg) (response *dns.Msg),
 
 	upstream, err := config.ParseUpstream(server.URL)
 
+	panicOnError("can't resolve address: ", err)
+
+	return upstream
+}
+
+// newTestDOHUpstreamReplying creates a test DoH upstream that sends what reply returns as it
+// is, so that a reply can be one that does not fit its query
+func newTestDOHUpstreamReplying(reply func(request *dns.Msg) *dns.Msg) config.Upstream {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		panicOnError("can't read request: ", err)
+
+		msg := new(dns.Msg)
+		panicOnError("can't deserialize message: ", msg.Unpack(body))
+
+		b, err := reply(msg).Pack()
+		panicOnError("can't serialize message: ", err)
+
+		w.Header().Set("Content-Type", "application/dns-message")
+
+		_, err = w.Write(b)
+		panicOnError("can't write response: ", err)
+	}))
+	ginkgo.DeferCleanup(server.Close)
+
+	upstream, err := config.ParseUpstream(server.URL)
 	panicOnError("can't resolve address: ", err)
 
 	return upstream

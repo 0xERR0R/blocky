@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"fmt"
 	"net"
 	"sync/atomic"
 
@@ -91,13 +92,7 @@ func (m *mockTCPUDPUpstreamServer) StartUDPOnly() config.Upstream {
 func (m *mockTCPUDPUpstreamServer) start(udp, tcp bool) config.Upstream {
 	ip := net.ParseIP("127.0.0.1")
 
-	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
-	panicOnError("can't create UDP connection: ", err)
-
-	port := udpConn.LocalAddr().(*net.UDPAddr).Port
-
-	tcpLn, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: ip, Port: port})
-	panicOnError("can't create TCP listener: ", err)
+	udpConn, tcpLn, port := listenUDPAndTCP(ip)
 
 	if udp {
 		m.udpSrv = &dns.Server{PacketConn: udpConn, Handler: m.handler(&m.udpCount, m.udpAnswer)}
@@ -122,4 +117,31 @@ func (m *mockTCPUDPUpstreamServer) start(udp, tcp bool) config.Upstream {
 	}
 
 	return config.Upstream{Net: config.NetProtocolTcpUdp, Host: ip.String(), Port: uint16(port)}
+}
+
+// listenUDPAndTCP returns a UDP socket and a TCP listener on one port of ip, and the port. The
+// system chooses the port for the UDP socket, and its number need not be free over TCP: any
+// other socket of the host may hold it there. Then the UDP socket is closed again and the system
+// chooses another port, at most portAttempts times.
+func listenUDPAndTCP(ip net.IP) (*net.UDPConn, *net.TCPListener, int) {
+	const portAttempts = 10
+
+	var lastErr error
+
+	for range portAttempts {
+		udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
+		panicOnError("can't create UDP connection: ", err)
+
+		port := udpConn.LocalAddr().(*net.UDPAddr).Port
+
+		tcpLn, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: ip, Port: port})
+		if err == nil {
+			return udpConn, tcpLn, port
+		}
+
+		lastErr = err
+		_ = udpConn.Close()
+	}
+
+	panic(fmt.Errorf("can't create TCP listener on the port of a UDP socket, tried %d ports: %w", portAttempts, lastErr))
 }

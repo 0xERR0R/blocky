@@ -356,6 +356,28 @@ var _ = Describe("ClientResolver", Label("clientNamesResolver"), func() {
 					Expect(request.ClientNames).Should(ConsistOf("192.168.178.25"))
 				})
 			})
+			DescribeTable("should use fallback for client name, and log that the lookup failed, when the upstream answers it with a failure reply",
+				func(rcode int, logged string) {
+					failed := new(dns.Msg)
+					failed.Rcode = rcode
+
+					clientMockResolver := &mockResolver{}
+					clientMockResolver.On("Resolve", mock.Anything).Return(&Response{Res: failed}, nil)
+					sut.externalResolver = clientMockResolver
+
+					logger, hook := log.NewMockEntry()
+					ctx, _ = log.NewCtx(ctx, logger)
+
+					request := newRequestWithClient("google.de.", dns.Type(dns.TypeA), "192.168.178.25")
+					Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+
+					Expect(request.ClientNames).Should(ConsistOf("192.168.178.25"))
+					Expect(hook.Messages).Should(ContainElement(logged))
+				},
+				Entry("SERVFAIL", dns.RcodeServerFailure, "can't resolve client name: the upstream answered SERVFAIL"),
+				Entry("REFUSED", dns.RcodeRefused, "can't resolve client name: the upstream answered REFUSED"),
+				Entry("NOTIMP", dns.RcodeNotImplemented, "can't resolve client name: the upstream answered NOTIMP"),
+			)
 
 			When("Client has no IP", func() {
 				BeforeEach(func() {

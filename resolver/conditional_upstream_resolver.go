@@ -9,7 +9,6 @@ import (
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
 
-	"github.com/miekg/dns"
 	"github.com/sirupsen/logrus"
 )
 
@@ -64,12 +63,12 @@ func (r *ConditionalUpstreamResolver) processRequest(
 	if strings.Contains(domainFromQuestion, ".") {
 		// try with domain with and without sub-domains
 		if domain, resolver, found := searchDomainOrParent(r.mapping, domainFromQuestion); found {
-			resp, err := r.internalResolve(ctx, resolver, domainFromQuestion, domain, request)
+			resp, err := r.internalResolve(ctx, resolver, domain, request)
 
 			return true, resp, err
 		}
 	} else if resolver, found := r.mapping["."]; found {
-		resp, err := r.internalResolve(ctx, resolver, domainFromQuestion, domainFromQuestion, request)
+		resp, err := r.internalResolve(ctx, resolver, domainFromQuestion, request)
 
 		return true, resp, err
 	}
@@ -130,19 +129,22 @@ func (r *ConditionalUpstreamResolver) Resolve(ctx context.Context, request *mode
 	return response, nil
 }
 
-func (r *ConditionalUpstreamResolver) internalResolve(ctx context.Context, reso Resolver, doFQ, do string,
+func (r *ConditionalUpstreamResolver) internalResolve(ctx context.Context, reso Resolver, do string,
 	req *model.Request,
 ) (*model.Response, error) {
 	// internal request resolution
 	ctx, logger := r.log(ctx)
 
-	req.Req.Question[0].Name = dns.Fqdn(doFQ)
+	// The upstream is asked with the query as it is, as a default upstream is: the name keeps
+	// the letter case in which the client sent it
 	response, err := reso.Resolve(ctx, req)
 
 	if err == nil {
 		response.Reason = "CONDITIONAL"
 		response.RType = model.ResponseTypeCONDITIONAL
 
+		// An upstream may answer under another spelling of the name. A rewrite is put back by
+		// the name that was asked, so the response has that one.
 		if len(response.Res.Question) > 0 {
 			response.Res.Question[0].Name = req.Req.Question[0].Name
 		}

@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 
 	"github.com/0xERR0R/blocky/config"
@@ -66,6 +67,11 @@ func (r *StrictResolver) String() string {
 func (r *StrictResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	ctx, logger := r.log(ctx)
 
+	var (
+		errs    []error
+		failure *model.Response
+	)
+
 	// start with first resolver
 	for _, resolver := range *r.resolvers.Load() {
 		logger.Debugf("using %s as resolver", resolver.resolver)
@@ -74,6 +80,20 @@ func (r *StrictResolver) Resolve(ctx context.Context, request *model.Request) (*
 		if err != nil {
 			// log error and try next upstream
 			logger.WithField("resolver", resolver.resolver).Debug("resolution failed from resolver, cause: ", err)
+
+			errs = append(errs, err)
+
+			continue
+		}
+
+		if isFailure(resp) {
+			// try next upstream; the first failure reply is the response if none has an answer
+			logger.WithField("resolver", resolver.resolver).
+				Debugf("resolver answered %s", util.RcodeName(resp.Res.Rcode))
+
+			if failure == nil {
+				failure = resp
+			}
 
 			continue
 		}
@@ -88,5 +108,11 @@ func (r *StrictResolver) Resolve(ctx context.Context, request *model.Request) (*
 		return resp, nil
 	}
 
-	return nil, errors.New("resolution was not successful, no resolver returned an answer in time")
+	if failure != nil {
+		return failure, nil
+	}
+
+	// Keep the upstreams' errors, as parallel_best does
+	return nil, fmt.Errorf("resolution was not successful, no resolver returned an answer in time: %w",
+		errors.Join(errs...))
 }

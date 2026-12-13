@@ -181,7 +181,10 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 
 	ctx, dnsReq := newRequestFromHTTP(httpReq.Context(), httpReq, msg, s.cfg.ParsedTrustedProxies()...)
 
-	s.handleReq(ctx, dnsReq, httpMsgWriter{rw})
+	if s.handleReq(ctx, dnsReq, httpMsgWriter{rw}) {
+		// An HTTP request cannot be left without a response as a DNS query can: RFC 6585 §4.
+		http.Error(rw, "rate limit exceeded", http.StatusTooManyRequests)
+	}
 }
 
 type httpMsgWriter struct {

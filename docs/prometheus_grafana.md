@@ -13,7 +13,7 @@ Following metrics will be exported:
 | blocky_build_info                                | Version number and build info                            |
 | blocky_denylist_cache_entries                    | Gauge of entries in the denylist cache, partitioned by group |
 | blocky_allowlist_cache_entries                   | Gauge of entries in the allowlist cache, partitioned by group |
-| blocky_error_total                               | Counter of total queries that ended in error for any reason |
+| blocky_error_total                               | Counter of total queries that ended in an error, without a response. A reply with which an upstream reports a failure, such as SERVFAIL or REFUSED, is a response, counted by `blocky_response_total` |
 | blocky_query_total                               | Counter of total queries, partitioned by client and DNS request type (A, AAAA, PTR, etc) |
 | blocky_request_duration_seconds                  | Histogram of request duration, partitioned by response type (Blocked, cached, etc)  |
 | blocky_response_total                            | Counter of responses, partitioned by response type (Blocked, cached, etc), DNS response code, and reason |
