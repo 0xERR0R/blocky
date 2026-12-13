@@ -1623,25 +1623,30 @@ registry](https://www.iana.org/assignments/locally-served-dns-zones/) are answer
 6303](https://www.rfc-editor.org/rfc/rfc6303)): the private and shared IPv4 reverse zones (`10.in-addr.arpa.`,
 `16.172.in-addr.arpa.` to `31.172.in-addr.arpa.`, `168.192.in-addr.arpa.`, `64.100.in-addr.arpa.` to
 `127.100.in-addr.arpa.`), the link-local reverse zones (`254.169.in-addr.arpa.`, `8.e.f.ip6.arpa.` to
-`b.e.f.ip6.arpa.`), the other reverse zones of the registry (`0.in-addr.arpa.`, `255.255.255.255.in-addr.arpa.`, the
-zone of `::`, `d.f.ip6.arpa.` for locally assigned unique local addresses, and the documentation prefixes
-`2.0.192.in-addr.arpa.`, `100.51.198.in-addr.arpa.`, `113.0.203.in-addr.arpa.` and `8.b.d.0.1.0.0.2.ip6.arpa.`),
-`home.arpa.` ([RFC 8375](https://www.rfc-editor.org/rfc/rfc8375)) and `service.arpa.` ([RFC
-9665](https://www.rfc-editor.org/rfc/rfc9665), used by Thread and Matter devices). The zone apex holds only an SOA
-record, every name below it is NXDOMAIN, and negative answers carry the zone's SOA with a TTL of 5 minutes, so
-downstream caches can cache them. A name in these zones that [custom DNS](#custom-dns) or the [hosts file](#hosts-file)
-has records for, including the reverse name of its address, exists: queries for its other types get NODATA instead. The
-names above it in the zone, and those above a zone mapped or rewritten with `conditional` or custom DNS, exist as well,
-so they get NODATA rather than NXDOMAIN. For `home.arpa.` and `service.arpa.`, DS queries for the zone apex are
-forwarded, as their RFCs require, so DNSSEC-validating clients receive the parent zone's proof that the zones are
-unsigned. For the reverse zones they are answered locally with NODATA, because many public resolvers answer them without
-that proof. DNSSEC-validating clients behind blocky need these reverse zones as negative trust anchors or local zones,
-which most validators configure by default.
+`b.e.f.ip6.arpa.`), the loopback reverse zones (`127.in-addr.arpa.` and the zone of `::1`), the other reverse zones of
+the registry (`0.in-addr.arpa.`, `255.255.255.255.in-addr.arpa.`, the zone of `::`, `d.f.ip6.arpa.` for locally assigned
+unique local addresses, and the documentation prefixes `2.0.192.in-addr.arpa.`, `100.51.198.in-addr.arpa.`,
+`113.0.203.in-addr.arpa.` and `8.b.d.0.1.0.0.2.ip6.arpa.`), `home.arpa.` ([RFC
+8375](https://www.rfc-editor.org/rfc/rfc8375)) and `service.arpa.` ([RFC 9665](https://www.rfc-editor.org/rfc/rfc9665),
+used by Thread and Matter devices). The zone apex holds only an SOA record, every name below it is NXDOMAIN, and
+negative answers carry the zone's SOA with a TTL of 5 minutes, so downstream caches can cache them. In the loopback
+reverse zones, the reverse names of `127.0.0.1` and `::1` hold `PTR localhost.`, and they and the names above them
+exist. A name in these zones that [custom DNS](#custom-dns) or the [hosts file](#hosts-file) has records for exists,
+including the reverse name of its address and a name that a custom DNS `rewrite` maps to it: queries for its other types
+get NODATA instead. The names above it in the zone exist as well, and so do the names above a zone mapped with
+`conditional`, directly or through a `rewrite`, and the keys of a `rewrite` of `conditional` or custom DNS with the
+names above them: they get NODATA rather than NXDOMAIN. For `home.arpa.` and `service.arpa.`, DS queries for the zone
+apex are forwarded, as their RFCs require, so DNSSEC-validating clients receive the parent zone's proof that the zones
+are unsigned. For the reverse zones they are answered locally with NODATA, because many public resolvers answer them
+without that proof. DNSSEC-validating clients behind blocky need these reverse zones as negative trust anchors or local
+zones, which most validators configure by default.
 
-If a local server answers one of these zones, for example a router for the reverse zone of its LAN, or a Thread
-border router acting as SRP registrar for `default.service.arpa.`, map the zone to it with
+If a local server answers one of these zones, for example a router for the reverse zone of its LAN, or a Thread border
+router acting as SRP registrar for `default.service.arpa.`, map the zone to it with
 [`conditional`](#conditional-dns-resolution). Conditional mappings take precedence over this handling, so the rest of
-the special-use domain protection stays enabled.
+the special-use domain protection stays enabled. With `fallbackUpstream`, a query that the mapped server fails to answer
+(no reply, SERVFAIL or REFUSED) gets that failure rather than the zone's negative answer, which downstream caches would
+keep after the server has recovered. Custom DNS with `fallbackUpstream` does the same for an alias whose target fails.
 
 Configuration parameters:
 
