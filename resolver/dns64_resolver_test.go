@@ -807,6 +807,51 @@ var _ = Describe("DNS64Resolver", func() {
 	})
 
 	Describe("TTL handling", func() {
+		// RFC 6147 §5.1.7: min(A TTL, TTL of the SOA in the negative AAAA response),
+		// or min(A TTL, 600) when that response has no SOA
+		DescribeTable("limits the TTL by the SOA of the negative AAAA response",
+			func(soaTTL *uint32, aTTL, expected uint32) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetReply(request)
+				if soaTTL != nil {
+					aaaaResponse.Ns = []dns.RR{&dns.SOA{
+						Hdr:    dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: *soaTTL},
+						Ns:     "ns.example.com.",
+						Mbox:   "admin.example.com.",
+						Minttl: 3600,
+					}}
+				}
+
+				aResponse := new(dns.Msg)
+				aResponse.SetReply(util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA)))
+				aResponse.Answer = []dns.RR{&dns.A{
+					Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: aTTL},
+					A:   net.ParseIP("192.0.2.1"),
+				}}
+
+				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+					return req.Req.Question[0].Qtype == dns.TypeAAAA
+				})).Return(&model.Response{Res: aaaaResponse}, nil)
+
+				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+					return req.Req.Question[0].Qtype == dns.TypeA
+				})).Return(&model.Response{Res: aResponse}, nil)
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.Answer).Should(HaveLen(1))
+				Expect(resp.Res.Answer[0].(*dns.AAAA).Hdr.Ttl).Should(Equal(expected))
+			},
+			Entry("SOA TTL below the A TTL", new(uint32(60)), uint32(300), uint32(60)),
+			Entry("SOA TTL above the A TTL", new(uint32(900)), uint32(300), uint32(300)),
+			Entry("SOA TTL above 600", new(uint32(900)), uint32(3600), uint32(900)),
+			Entry("no SOA, A TTL above 600", nil, uint32(3600), uint32(600)),
+			Entry("no SOA, A TTL below 600", nil, uint32(300), uint32(300)),
+		)
+
 		When("multiple A records with different TTLs", func() {
 			It("should use minimum TTL for all AAAA records", func() {
 				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
@@ -1234,9 +1279,10 @@ var _ = Describe("DNS64Resolver", func() {
 				Expect(err).Should(Succeed())
 				Expect(resp.RType).Should(Equal(model.ResponseTypeSYNTHESIZED))
 
-				// Verify synthesized AAAA has proper TTL (should match A record TTL)
+				// Verify synthesized AAAA has proper TTL: the A record's 1800, limited to
+				// 600 because the AAAA response has no SOA (RFC 6147 §5.1.7)
 				aaaa := resp.Res.Answer[0].(*dns.AAAA)
-				Expect(aaaa.Hdr.Ttl).Should(Equal(uint32(1800)))
+				Expect(aaaa.Hdr.Ttl).Should(Equal(uint32(600)))
 
 				// Verify response is cacheable (has positive TTL)
 				Expect(aaaa.Hdr.Ttl).Should(BeNumerically(">", 0))

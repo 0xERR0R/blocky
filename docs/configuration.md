@@ -365,9 +365,13 @@ and not about the server.
     `refused` mode) is not final next to an upstream that answers: `strict` asks the next upstream for the blocked
     name, `parallel_best` and `random` take another upstream's answer, and the upstream that blocks is chosen far less
     often for an hour after each block. A REFUSED says that this server does not answer the query
-    ([RFC 9520 §2](https://www.rfc-editor.org/rfc/rfc9520#section-2)), not that the name must not resolve. To keep
-    such a filter final, make it the only upstream of its group, let it block with an answer (NXDOMAIN or the zero
-    address), or block in this Blocky.
+    ([RFC 9520 §2](https://www.rfc-editor.org/rfc/rfc9520#section-2)), not that the name must not resolve.
+
+    With another upstream in its group, a filter that blocks with an answer (NXDOMAIN or the zero address) is final
+    only with `strict`, only as the first upstream of the group, and only while it responds: `parallel_best` returns
+    the answer of whichever of the upstreams it picks is faster, and `random` asks the filter for only some of the
+    queries. For a filter that is final with every strategy, make it the only upstream of its group, or block in this
+    Blocky.
 
 !!! example
 
@@ -518,6 +522,8 @@ must be given in punycode (`xn--…`) form.
 Blocky can enforce a per-client query rate limit at the head of the resolver chain. **Disabled by default.** This is _not_ a DDoS defense — for that, run [fail2ban](https://www.fail2ban.org/) or [crowdsec](https://www.crowdsec.net/) at the firewall, which can drop traffic before it reaches Blocky. The limiter is intended for misbehaving clients, runaway scripts, and the kind of low-volume amplification that can enroll a public Blocky instance in someone else's DNS reflection attack ([issue #1135](https://github.com/0xERR0R/blocky/issues/1135)).
 
 When a client exceeds its bucket, the query is **dropped silently** (no UDP response, no DNS error) so that amplification ratio against a spoofed-source attacker is zero. A WARN log line is emitted (throttled to ≤ 1 line per bucket per second) so fail2ban can match against it.
+
+An HTTP request cannot be left without a response. Over DoH and for `/api/query`, a dropped query gets the status `429 Too Many Requests` ([RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585#section-4)) and no DNS message; it is logged and counted like every dropped query.
 
 ### Configuration
 

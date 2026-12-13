@@ -2,6 +2,7 @@ package model
 
 //go:generate go tool go-enum -f=$GOFILE --marshal --names
 import (
+	"errors"
 	"net"
 	"time"
 
@@ -78,6 +79,10 @@ type Response struct {
 // UDP // is the UDP protocol
 // )
 type RequestProtocol uint8
+
+// ErrRateLimited is the error of a query that the rate limiter dropped. Its client gets no
+// reply, or the HTTP status 429 where the transport owes it a response.
+var ErrRateLimited = errors.New("client rate-limited")
 
 // Request represents client's DNS request
 type Request struct {

@@ -35,17 +35,18 @@ var (
 		// https://www.rfc-editor.org/rfc/rfc6303
 		//
 		// The reverse zones of the IANA Locally-Served DNS Zones registry that
-		// no RFC below covers. The loopback zones of sections 4.2 and 4.3 are
-		// left out: they should hold a PTR record for the loopback address.
+		// no RFC below covers.
 		//
 		// Section 4.2
 		"0.in-addr.arpa.":               sudnLocallyServed,
+		"127.in-addr.arpa.":             sudnLocalhostPTR,
 		"2.0.192.in-addr.arpa.":         sudnLocallyServed,
 		"100.51.198.in-addr.arpa.":      sudnLocallyServed,
 		"113.0.203.in-addr.arpa.":       sudnLocallyServed,
 		"255.255.255.255.in-addr.arpa.": sudnLocallyServed,
 		// Section 4.3
 		"0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.": sudnLocallyServed,
+		loopbackV6ReverseName: sudnLocalhostPTR,
 		// Section 4.4, also RFC 4193 section 4.4
 		"d.f.ip6.arpa.": sudnLocallyServed,
 		// Section 4.6
@@ -274,6 +275,37 @@ func sudnLocalhost(request *model.Request, cfg *config.SUDN, zone string) *model
 	return response
 }
 
+// The reverse names of 127.0.0.1 and ::1, the addresses of `localhost.`.
+const (
+	loopbackV4ReverseName = "1.0.0.127.in-addr.arpa."
+	loopbackV6ReverseName = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa."
+)
+
+// sudnLocalhostPTR answers the reverse zones of the loopback addresses (RFC
+// 6303 Sections 4.2 and 4.3) like sudnLocallyServed, except that the reverse
+// names of the addresses of `localhost.` hold `PTR localhost.` (RFC 1912
+// Section 4.1): those names and the names above them exist (RFC 8020).
+func sudnLocalhostPTR(request *model.Request, _ *config.SUDN, zone string) *model.Response {
+	q := request.Req.Question[0]
+
+	if strings.EqualFold(q.Name, loopbackV4ReverseName) || strings.EqualFold(q.Name, loopbackV6ReverseName) {
+		if q.Qtype == dns.TypePTR || q.Qtype == dns.TypeANY {
+			hdr := util.CreateHeader(q, 0)
+			hdr.Rrtype = dns.TypePTR
+
+			response := newSUDNResponse(request, dns.RcodeSuccess)
+			response.Res.Answer = []dns.RR{&dns.PTR{Hdr: hdr, Ptr: "localhost."}}
+
+			return response
+		}
+	}
+
+	// dns.IsSubDomain takes the parent first: q.Name is one of those names or above one.
+	exists := dns.IsSubDomain(q.Name, loopbackV4ReverseName) || dns.IsSubDomain(q.Name, loopbackV6ReverseName)
+
+	return answerLocallyServed(request, zone, exists || request.HasLocalRecords)
+}
+
 func sudnRFC6762AppendixG(request *model.Request, cfg *config.SUDN, zone string) *model.Response {
 	if !cfg.RFC6762AppendixG {
 		return nil
@@ -299,12 +331,18 @@ func sudnRFC6762AppendixG(request *model.Request, cfg *config.SUDN, zone string)
 // NXDOMAIN that has no DNSSEC proof, which blocky's own validation would turn
 // into SERVFAIL.
 func sudnLocallyServed(request *model.Request, _ *config.SUDN, zone string) *model.Response {
+	return answerLocallyServed(request, zone, request.HasLocalRecords)
+}
+
+// answerLocallyServed is sudnLocallyServed, with exists saying whether the name
+// below the apex exists.
+func answerLocallyServed(request *model.Request, zone string, exists bool) *model.Response {
 	q := request.Req.Question[0]
 	soa := util.CreateSOAForNegativeResponse(dns.Question{Name: zone}, sudnNegativeTTL)
 
 	if !strings.EqualFold(q.Name, zone) {
 		rcode := dns.RcodeNameError
-		if request.HasLocalRecords {
+		if exists {
 			rcode = dns.RcodeSuccess
 		}
 

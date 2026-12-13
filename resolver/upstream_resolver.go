@@ -412,18 +412,19 @@ func packWithID0(msg *dns.Msg) ([]byte, error) {
 	return packed, nil
 }
 
-// unpackReplyWithID0 unpacks what came for query, which packWithID0 packed. The ID 0 is the ID
-// of the query here. A message under another ID keeps it, and so is not taken for the reply to
-// the query (see isReplyTo).
+// unpackReplyWithID0 unpacks what came for query, which packWithID0 packed under the ID 0. Only
+// a message under 0 can be the reply to it; it gets the ID of query here.
 func unpackReplyWithID0(packed []byte, query *dns.Msg) (*dns.Msg, error) {
 	reply := new(dns.Msg)
 	if err := reply.Unpack(packed); err != nil {
 		return nil, fmt.Errorf("can't unpack message: %w", err)
 	}
 
-	if reply.Id == 0 {
-		reply.Id = query.Id
+	if reply.Id != 0 {
+		return nil, fmt.Errorf("a message under the ID %d is not the reply to the query, which was sent under 0", reply.Id)
 	}
+
+	reply.Id = query.Id
 
 	return reply, nil
 }
@@ -707,8 +708,9 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 				return fmt.Errorf("can't resolve request via upstream server %s (%s): %w", r.cfg, upstreamURL, err)
 			}
 
-			// The one place where a reply is compared with its query, whatever transport it came
-			// over. Asking again would not help, so this is no timeout for the retry above.
+			// Where a reply is compared with its query, whatever transport it came over. Over DoH
+			// and DoQ its ID is compared before that, when it is unpacked (unpackReplyWithID0).
+			// Asking again would not help, so neither is a timeout for the retry above.
 			if !isReplyTo(request.Req, response) {
 				return fmt.Errorf("upstream server %s (%s) sent a message that is not the reply to the query",
 					r.cfg, upstreamURL)

@@ -67,7 +67,8 @@ func serveUDP(ctx context.Context, cfg *config.Config) func(q *dns.Msg) *dns.Msg
 	srv, err := NewServer(ctx, cfg)
 	Expect(err).Should(Succeed())
 
-	go srv.Start(ctx, make(chan error, 10))
+	// Start does not wait for the listeners, and Stop must not be called before it has returned
+	srv.Start(ctx, make(chan error, 10))
 	DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
 
 	send := func(q *dns.Msg) (*dns.Msg, error) {
@@ -102,11 +103,18 @@ func serveUDP(ctx context.Context, cfg *config.Config) func(q *dns.Msg) *dns.Msg
 		return r, r.Unpack(out[:n])
 	}
 
-	// the listener is up once it answers
-	Eventually(func() error {
-		_, err := send(util.NewMsgWithQuestion("healthcheck.blocky.", dns.Type(dns.TypeA)))
+	// The listener is up once the server answers: with its own reply to the health check name,
+	// not with what another socket that holds the port for a moment makes of the query.
+	probe := util.NewMsgWithQuestion("healthcheck.blocky.", dns.Type(dns.TypeA))
 
-		return err
+	Eventually(func(g Gomega) {
+		r, err := send(probe)
+		g.Expect(err).Should(Succeed())
+		g.Expect(r.Id).Should(Equal(probe.Id))
+		g.Expect(r.Question).Should(Equal(probe.Question))
+		g.Expect(r.Rcode).Should(Equal(dns.RcodeSuccess))
+		g.Expect(r.Truncated).Should(BeFalse())
+		g.Expect(r.Answer).Should(BeEmpty())
 	}, "5s").Should(Succeed())
 
 	return func(q *dns.Msg) *dns.Msg {
