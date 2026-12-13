@@ -38,7 +38,7 @@ func TestClientNameFallbackExpiry(t *testing.T) {
 				sut, err := NewClientNamesResolver(t.Context(), config.ClientLookup{}, defaultUpstreamsConfig, nil)
 				g.Expect(err).To(Succeed())
 				upstream := &mockResolver{}
-				first := &Response{Res: &dns.Msg{MsgHdr: dns.MsgHdr{Rcode: tc.rcode}}}
+				first := &Response{Res: &dns.Msg{Rcode: tc.rcode}}
 				upstream.On("Resolve", mock.Anything).Return(first, tc.err).Once()
 				recovered := &Response{Res: &dns.Msg{Answer: []dns.RR{&dns.PTR{Ptr: "laptop."}}}}
 				upstream.On("Resolve", mock.Anything).Return(recovered, nil)
