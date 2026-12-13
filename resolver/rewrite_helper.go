@@ -74,17 +74,28 @@ func addRewrittenArpaAncestors(names map[string]struct{}, rewriteMap map[string]
 	for key, target := range rewriteMap {
 		key, target = util.ExtractDomainOnly(key), util.ExtractDomainOnly(target)
 
-		if !strings.HasSuffix(key, ".arpa") || target == "" {
+		if !strings.HasSuffix(key, ".arpa") {
 			continue
 		}
 
-		// cut as rewriteDomain cuts the key, so that these are the names the rewrite answers
 		for name := range mapped {
-			if prefix, ok := strings.CutSuffix(name, "."+target); ok {
+			if prefix, ok := belowTarget(name, target); ok {
 				addArpaAncestors(names, prefix+"."+key)
 			}
 		}
 	}
+}
+
+// belowTarget returns what precedes target in name, a mapped name below the target of a rewrite,
+// cut as rewriteDomain cuts the key so that its key in front of it is the name the rewrite answers
+// with name. An empty target is the root: it answers a name below the key with the name without
+// the key, so every name is below it, except the root mapping of conditional.
+func belowTarget(name, target string) (string, bool) {
+	if target == "" {
+		return name, name != "" && name != "."
+	}
+
+	return strings.CutSuffix(name, "."+target)
 }
 
 // rewriteDomain applies rewrite rules to a domain name

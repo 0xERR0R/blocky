@@ -972,6 +972,22 @@ var _ = Describe("CustomDNSResolver", func() {
 						Should(BeDNSRecord("nas.floor.lab.home.arpa.", A, "10.0.0.5"))
 				})
 		})
+		When("a rewrite with an empty target answers a name in arpa from a mapped name", func() {
+			BeforeEach(func() {
+				cfg.Mapping["nas.floor"] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.8")}}
+				cfg.Rewrite = map[string]string{"lab.home.arpa": ""}
+			})
+
+			It("answers that name, and marks a name above it as one with local records", func() {
+				Expect(sut.Resolve(ctx, newRequest("nas.floor.lab.home.arpa.", A))).
+					Should(BeDNSRecord("nas.floor.lab.home.arpa.", A, "10.0.0.8"))
+				m.AssertNotCalled(GinkgoT(), "Resolve", mock.Anything)
+
+				_, err := sut.Resolve(ctx, newRequest("floor.lab.home.arpa.", dns.Type(dns.TypeSOA)))
+				Expect(err).Should(Succeed())
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
+			})
+		})
 		When("a CNAME target is resolved by the next resolver", func() {
 			BeforeEach(func() {
 				cfg.Mapping["nas.floor.home.arpa"] = []dns.RR{&dns.A{A: net.ParseIP("192.168.178.5")}}
