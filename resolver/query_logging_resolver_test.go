@@ -189,8 +189,10 @@ var _ = Describe("QueryLoggingResolver", func() {
 			var ignored *log.MockLoggerHook
 
 			JustBeforeEach(func() {
-				// Stop background goroutines
+				// Stop background goroutines, and wait for the writer to return: until then it can
+				// still take an entry that a spec queues off logChan before the spec checks it.
 				cancelFn()
+				Eventually(sut.writeLogDone).Should(BeClosed())
 
 				ctx, cancelFn = context.WithCancel(context.Background())
 				DeferCleanup(cancelFn)
