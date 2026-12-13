@@ -426,8 +426,17 @@ func (r *CustomDNSResolver) Resolve(ctx context.Context, request *model.Request)
 
 	ctx, logger := r.log(ctx)
 
-	view := r.clientView(request)
+	return r.resolve(ctx, logger, request, r.clientView(request), make([]string, 0, len(r.cfg.Mapping)))
+}
 
+// resolve answers request as the client whose clientMapping entry is view (nil: none) sees it:
+// from the reverse index, from the mapping after the rewrites, or from the rest of the chain.
+// The target of an alias is resolved here too, so that following the alias ends in the answer
+// that a query for the target gets. resolvedCnames are the alias targets followed so far, none
+// for the client's own query.
+func (r *CustomDNSResolver) resolve(
+	ctx context.Context, logger *logrus.Entry, request *model.Request, view *customDNSView, resolvedCnames []string,
+) (*model.Response, error) {
 	r.markLocalName(request, view)
 
 	reverseResp := r.handleReverseDNS(request, view)
@@ -442,7 +451,7 @@ func (r *CustomDNSResolver) Resolve(ctx context.Context, request *model.Request)
 		request.Req = rewritten
 	}
 
-	handled, response, err := r.processRequest(ctx, logger, request, view, make([]string, 0, len(r.cfg.Mapping)))
+	handled, response, err := r.processRequest(ctx, logger, request, view, resolvedCnames)
 
 	// Revert the request before it leaves this resolver: the rewritten name is
 	// meant for the mapping, not for the rest of the chain.
@@ -456,24 +465,23 @@ func (r *CustomDNSResolver) Resolve(ctx context.Context, request *model.Request)
 		return r.next.Resolve(ctx, request)
 	}
 
-	// The mapping failed or had nothing for this query: ask the rest of the
-	// chain, using the original name (`fallbackUpstream`).
-	if shouldFallbackUpstream(&r.cfg.RewriterConfig, response, err) {
+	// Revert rewrites in the response
+	if err == nil && rewritten != nil && response != NoResponse && response.Res != nil {
+		revertRewritesInResponse(response.Res, originalNames)
+	}
+
+	// The mapping failed or had nothing for this query: ask the rest of the chain, using the
+	// original name (`fallbackUpstream`). The target of an alias only falls back when a rewrite
+	// changed its name and the mapping had no answer: an error, such as a loop, ends the whole
+	// alias, and a name that the mapping holds as it is keeps the mapping's answer.
+	isTarget := len(resolvedCnames) > 0
+	if shouldFallbackUpstream(&r.cfg.RewriterConfig, response, err) && (!isTarget || (err == nil && rewritten != nil)) {
 		logger.WithField("next_resolver", Name(r.next)).Trace("fallback to next resolver")
 
 		return r.next.Resolve(ctx, request)
 	}
 
-	if err != nil {
-		return response, err
-	}
-
-	// Revert rewrites in the response
-	if rewritten != nil && response != NoResponse && response.Res != nil {
-		revertRewritesInResponse(response.Res, originalNames)
-	}
-
-	return response, nil
+	return response, err
 }
 
 func (r *CustomDNSResolver) processIP(ip net.IP, question dns.Question, ttl uint32) (result []dns.RR, err error) {
@@ -581,22 +589,10 @@ func (r *CustomDNSResolver) processCNAME(
 	// specific upstream and blocking groups apply to it too
 	targetRequest.ClientNames = request.ClientNames
 
-	// resolve the target recursively, as the same client sees it
-	handled, targetResp, err := r.processRequest(ctx, logger, targetRequest, view, cnames)
+	// resolve the target as a query of the same client for it is resolved
+	targetResp, err := r.resolve(ctx, logger, targetRequest, view, cnames)
 	if err != nil {
 		return nil, err
-	}
-
-	if !handled {
-		// the target is outside the mapping: resolve it via the rest of the chain,
-		// which must not deny it if it is a reverse name or an ancestor of a mapped name
-		r.markLocalName(targetRequest, view)
-
-		logger.WithField("next_resolver", Name(r.next)).Trace("go to next resolver")
-
-		if targetResp, err = r.next.Resolve(ctx, targetRequest); err != nil {
-			return nil, err
-		}
 	}
 
 	// If target resolution returns NoResponse, just return the CNAME record itself
