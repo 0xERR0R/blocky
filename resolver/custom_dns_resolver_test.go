@@ -929,6 +929,49 @@ var _ = Describe("CustomDNSResolver", func() {
 				Entry("of a rewrite key", "lan.home.arpa.", true),
 			)
 		})
+		When("a rewrite answers a name in arpa from a mapped name below its target", func() {
+			BeforeEach(func() {
+				cfg.Mapping["nas.floor.internal.example"] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.5")}}
+				// the rewrite cuts at the escaped dot too: it answers a.nas\.lab.home.arpa with this
+				cfg.Mapping[`a.nas\.internal.example`] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.7")}}
+				cfg.Rewrite = map[string]string{"lab.home.arpa": "internal.example"}
+			})
+
+			DescribeTable("calls the next resolver, marking a name above that name as one with local records",
+				func(qName string, hasLocalRecords bool) {
+					_, err := sut.Resolve(ctx, newRequest(qName, dns.Type(dns.TypeSOA)))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(Equal(hasLocalRecords))
+				},
+				Entry("between the rewrite key and that name", "floor.lab.home.arpa.", true),
+				Entry("between the rewrite key and that name, in upper case", "FLOOR.LAB.HOME.ARPA.", true),
+				Entry("below the rewrite key, above no mapped name", "other.lab.home.arpa.", false),
+				Entry("above a name that the rewrite answers across an escaped dot", `nas\.lab.home.arpa.`, true),
+			)
+
+			It("answers the name across the escaped dot, as the index has it", func() {
+				Expect(sut.Resolve(ctx, newRequest(`a.nas\.lab.home.arpa.`, A))).
+					Should(BeDNSRecord(`a.nas\.lab.home.arpa.`, A, "10.0.0.7"))
+			})
+
+			It("answers the name above it with NODATA, and then the name itself, in front of the locally-served zone",
+				func() {
+					sudn := NewSpecialUseDomainNamesResolver(config.SUDN{Enable: true})
+					sudn.Next(m)
+					sut.Next(sudn)
+
+					Expect(sut.Resolve(ctx, newRequest("floor.lab.home.arpa.", A))).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeSPECIAL),
+						HaveReturnCode(dns.RcodeSuccess),
+						HaveNoAnswer(),
+						HaveSOARecord(sudnNegativeTTL, sudnNegativeTTL),
+					))
+
+					Expect(sut.Resolve(ctx, newRequest("nas.floor.lab.home.arpa.", A))).
+						Should(BeDNSRecord("nas.floor.lab.home.arpa.", A, "10.0.0.5"))
+				})
+		})
 		When("a CNAME target is resolved by the next resolver", func() {
 			BeforeEach(func() {
 				cfg.Mapping["nas.floor.home.arpa"] = []dns.RR{&dns.A{A: net.ParseIP("192.168.178.5")}}

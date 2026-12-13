@@ -121,14 +121,16 @@ func newCustomDNSView(client, global config.CustomDNSMapping, rewrite map[string
 	}
 }
 
-// arpaAncestorIndex returns the ancestors in `arpa` of the mapped names and of the
-// reverse names of their addresses in the special-use reverse zones, and the rewrite keys in `arpa` with their
-// ancestors. These names exist without records of their own.
+// arpaAncestorIndex returns the ancestors in `arpa` of the mapped names, of the names that a
+// rewrite answers from them and of the reverse names of their addresses in the special-use
+// reverse zones, and the rewrite keys in `arpa` with their ancestors. These names exist without
+// records of their own.
 func arpaAncestorIndex(
 	records config.CustomDNSMapping, reverse map[string][]string, rewrite map[string]string,
 ) map[string]struct{} {
 	ancestors := make(map[string]struct{})
 	addRewriteArpaNames(ancestors, rewrite)
+	addRewrittenArpaAncestors(ancestors, rewrite, maps.Keys(records))
 
 	for name := range records {
 		addArpaAncestors(ancestors, name)

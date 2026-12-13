@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/0xERR0R/blocky/config"
@@ -20,9 +21,9 @@ type ConditionalUpstreamResolver struct {
 	typed
 
 	mapping map[string]Resolver
-	// arpaAncestors holds the ancestors in `arpa` of the mapped domains and the
-	// rewrite keys in `arpa` with their ancestors: names that exist because a
-	// mapped or rewritten zone lies below them
+	// arpaAncestors holds the ancestors in `arpa` of the mapped domains and of the names that
+	// a rewrite answers from them, and the rewrite keys in `arpa` with their ancestors: names
+	// that exist because a mapped or rewritten zone lies below them
 	arpaAncestors map[string]struct{}
 }
 
@@ -57,6 +58,7 @@ func NewConditionalUpstreamResolver(
 	}
 
 	addRewriteArpaNames(arpaAncestors, cfg.Rewrite)
+	addRewrittenArpaAncestors(arpaAncestors, cfg.Rewrite, maps.Keys(m))
 
 	r := ConditionalUpstreamResolver{
 		configurable: withConfig(&cfg),

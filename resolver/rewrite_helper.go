@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"iter"
 	"strings"
 
 	"github.com/0xERR0R/blocky/config"
@@ -62,6 +63,27 @@ func addRewriteArpaNames(names map[string]struct{}, rewriteMap map[string]string
 		}
 
 		addArpaAncestors(names, key)
+	}
+}
+
+// addRewrittenArpaAncestors adds to names the ancestors in `arpa` of the names that a rewrite
+// answers from mapped, the names that the resolver holds: a rewrite answers a name below its key
+// with the mapped name below its target, so the names between that name and the key exist as
+// well (RFC 8020).
+func addRewrittenArpaAncestors(names map[string]struct{}, rewriteMap map[string]string, mapped iter.Seq[string]) {
+	for key, target := range rewriteMap {
+		key, target = util.ExtractDomainOnly(key), util.ExtractDomainOnly(target)
+
+		if !strings.HasSuffix(key, ".arpa") || target == "" {
+			continue
+		}
+
+		// cut as rewriteDomain cuts the key, so that these are the names the rewrite answers
+		for name := range mapped {
+			if prefix, ok := strings.CutSuffix(name, "."+target); ok {
+				addArpaAncestors(names, prefix+"."+key)
+			}
+		}
 	}
 }
 

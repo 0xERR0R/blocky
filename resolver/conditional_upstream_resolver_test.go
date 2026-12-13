@@ -222,7 +222,11 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 		BeforeEach(func() {
 			sutConfig.Mapping.Upstreams["0.0.10.In-Addr.Arpa"] = sutConfig.Mapping.Upstreams["other.box"]
 			sutConfig.Mapping.Upstreams[`nas\.floor.home.arpa`] = sutConfig.Mapping.Upstreams["other.box"]
-			sutConfig.Rewrite = map[string]string{"fritz.lan.home.arpa": "fritz.box"}
+			sutConfig.Mapping.Upstreams["nas.floor.internal.box"] = sutConfig.Mapping.Upstreams["other.box"]
+			sutConfig.Rewrite = map[string]string{
+				"fritz.lan.home.arpa": "fritz.box",
+				"lab.home.arpa":       "internal.box",
+			}
 		})
 
 		DescribeTable("marks a query passed on to the next resolver for an ancestor as one for an existing name",
@@ -240,7 +244,15 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 			Entry("a sibling of a rewrite key", "other.lan.home.arpa.", false),
 			Entry("the parent of a domain with an escaped dot", "home.arpa.", true),
 			Entry("a name split at an escaped dot", "floor.home.arpa.", false),
+			Entry("between a rewrite key and a mapped domain below its target", "floor.lab.home.arpa.", true),
+			Entry("below a rewrite key, above no mapped domain", "other.lab.home.arpa.", false),
 		)
+
+		It("sends a query for a mapped domain below a rewrite target, asked for below the key, to its upstream", func() {
+			Expect(sut.Resolve(ctx, newRequest("nas.floor.lab.home.arpa.", A))).
+				Should(BeDNSRecord("nas.floor.lab.home.arpa.", A, "192.192.192.192"))
+			Expect(m.Calls).Should(BeEmpty())
+		})
 
 		It("still sends a query for the mapped domain to its upstream", func() {
 			Expect(sut.Resolve(ctx, newRequest("1.0.0.10.in-addr.arpa.", A))).
