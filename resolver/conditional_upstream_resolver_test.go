@@ -367,18 +367,122 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 				sutConfig.Rewrite = map[string]string{"source.test": "broken.box"}
 			})
 
-			It("should ask the next resolver with the original name", func() {
+			It("should ask the next resolver with the original name, and return its answer", func() {
 				var seen *string
 
 				m, seen = newRecordingResolver(A, "192.192.192.192")
 				sut.Next(m)
 
 				Expect(sut.Resolve(ctx, newRequest("www.source.test.", A))).
-					Should(HaveResponseType(ResponseTypeRESOLVED))
+					Should(SatisfyAll(
+						BeDNSRecord("www.source.test.", A, "192.192.192.192"),
+						HaveResponseType(ResponseTypeRESOLVED),
+					))
 
 				Expect(*seen).Should(Equal("www.source.test."))
-				// the mapped upstream didn't deny the name: the rest of the chain must not either
-				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
+				// a failure doesn't say whether the name exists
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeFalse())
+			})
+		})
+
+		When("the mapped upstream of a locally-served zone fails and fallbackUpstream is set", func() {
+			var answer atomic.Pointer[func(*dns.Msg) *dns.Msg]
+
+			// answerWith makes the mapped upstream answer every query with what fn returns for it
+			answerWith := func(fn func(*dns.Msg) *dns.Msg) { answer.Store(&fn) }
+
+			// rcode returns what the mapped upstream answers every query with: a reply with rcode and nothing else
+			rcode := func(rcode int) func(*dns.Msg) *dns.Msg {
+				return func(*dns.Msg) *dns.Msg {
+					m := new(dns.Msg)
+					m.Rcode = rcode
+
+					return m
+				}
+			}
+
+			BeforeEach(func() {
+				answerWith(rcode(dns.RcodeServerFailure))
+
+				upstream := NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+					return (*answer.Load())(request)
+				})
+
+				started := upstream.Start()
+
+				sutConfig.FallbackUpstream = true
+				sutConfig.Mapping.Upstreams["lan"] = []config.Upstream{started}
+				sutConfig.Mapping.Upstreams["test"] = []config.Upstream{started}
+				sutConfig.Rewrite = map[string]string{"home.arpa": "lan"}
+			})
+
+			JustBeforeEach(func() {
+				sudn := NewSpecialUseDomainNamesResolver(config.SUDN{Enable: true})
+				sudn.Next(m)
+				sut.Next(sudn)
+			})
+
+			DescribeTable("passes the failure on rather than the zone's negative answer, and the answer once it recovers",
+				func(failure func(*dns.Msg) *dns.Msg, expectFailure func(*Response, error)) {
+					answerWith(failure)
+
+					expectFailure(sut.Resolve(ctx, newRequest("nas.home.arpa.", A)))
+
+					answerWith(func(request *dns.Msg) *dns.Msg {
+						response, _ := util.NewMsgWithAnswer(request.Question[0].Name, 300, A, "192.168.178.5")
+
+						return response
+					})
+
+					Expect(sut.Resolve(ctx, newRequest("nas.home.arpa.", A))).Should(SatisfyAll(
+						BeDNSRecord("nas.home.arpa.", A, "192.168.178.5"),
+						HaveResponseType(ResponseTypeCONDITIONAL),
+					))
+
+					// the zone's negative answer was made, but never left the resolver
+					Expect(m.Calls).Should(BeEmpty())
+				},
+				Entry("SERVFAIL", rcode(dns.RcodeServerFailure), func(resp *Response, err error) {
+					Expect(err).Should(Succeed())
+					Expect(resp).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCONDITIONAL),
+						HaveReturnCode(dns.RcodeServerFailure),
+						HaveNoAnswer(),
+						WithTransform(ToAuthority, BeEmpty()),
+					))
+					Expect(resp.Res.Question[0].Name).Should(Equal("nas.home.arpa."))
+				}),
+				Entry("REFUSED", rcode(dns.RcodeRefused), func(resp *Response, err error) {
+					Expect(err).Should(Succeed())
+					Expect(resp).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCONDITIONAL),
+						HaveReturnCode(dns.RcodeRefused),
+						WithTransform(ToAuthority, BeEmpty()),
+					))
+				}),
+				Entry("no reply", func(*dns.Msg) *dns.Msg { return nil }, func(_ *Response, err error) {
+					Expect(err).Should(HaveOccurred())
+				}),
+			)
+
+			It("passes on the negative answer without SOA of a special-use name outside those zones", func() {
+				answerWith(rcode(dns.RcodeServerFailure))
+
+				Expect(sut.Resolve(ctx, newRequest("nas.test.", A))).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeSPECIAL),
+					HaveReturnCode(dns.RcodeNameError),
+					WithTransform(ToAuthority, BeEmpty()),
+				))
+			})
+
+			It("passes on the zone's negative answer when the mapped upstream says the name doesn't exist", func() {
+				answerWith(rcode(dns.RcodeNameError))
+
+				Expect(sut.Resolve(ctx, newRequest("nas.home.arpa.", A))).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeSPECIAL),
+					HaveReturnCode(dns.RcodeNameError),
+					HaveSOARecord(sudnNegativeTTL, sudnNegativeTTL),
+				))
 			})
 		})
 

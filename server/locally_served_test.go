@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net"
+	"sync/atomic"
 
 	"github.com/0xERR0R/blocky/config"
 	. "github.com/0xERR0R/blocky/helpertest"
@@ -17,6 +18,16 @@ var _ = Describe("Server answering a locally-served zone", func() {
 	// answering returns an upstream that answers every query with an address
 	answering := func() config.Upstream {
 		return resolver.NewMockUDPUpstreamServer().WithAnswerRR("example.org. 300 IN A 192.0.2.1").Start()
+	}
+
+	// withRcode returns what an upstream answers every query with: a reply with rcode and nothing else
+	withRcode := func(rcode int) func(*dns.Msg) *dns.Msg {
+		return func(*dns.Msg) *dns.Msg {
+			m := new(dns.Msg)
+			m.Rcode = rcode
+
+			return m
+		}
 	}
 
 	// soaOwners returns the owners of the SOA records in the authority section of r
@@ -51,4 +62,81 @@ var _ = Describe("Server answering a locally-served zone", func() {
 			Expect(child.Rcode).Should(Equal(dns.RcodeSuccess))
 			Expect(child.Answer).Should(HaveExactElements(BeDNSRecord("nas.floor.lab.home.arpa.", A, "192.168.178.5")))
 		})
+
+	It("passes on the failure of a custom DNS alias with fallbackUpstream, and its answer once the target recovers",
+		func(ctx context.Context) {
+			var recovered atomic.Bool
+
+			upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+				if !recovered.Load() {
+					return withRcode(dns.RcodeServerFailure)(q)
+				}
+
+				r, _ := util.NewMsgWithAnswer(q.Question[0].Name, 300, A, "192.0.2.7")
+
+				return r
+			}).Start()
+
+			cfg := testConfig(upstream)
+			cfg.CustomDNS.Rewrite = map[string]string{"lab.home.arpa": "internal.example"}
+			cfg.CustomDNS.FallbackUpstream = true
+			cfg.CustomDNS.Mapping = config.CustomDNSMapping{
+				"alias.home.arpa": {&dns.CNAME{Target: "target.example.org."}},
+			}
+
+			send := serveUDP(ctx, cfg)
+
+			failed := send(util.NewMsgWithQuestion("alias.home.arpa.", A))
+			Expect(failed.Rcode).Should(Equal(dns.RcodeServerFailure))
+			Expect(failed.Answer).Should(BeEmpty())
+			// nothing a downstream cache would keep after the target has recovered
+			Expect(failed.Ns).Should(BeEmpty())
+
+			recovered.Store(true)
+
+			answered := send(util.NewMsgWithQuestion("alias.home.arpa.", A))
+			Expect(answered.Rcode).Should(Equal(dns.RcodeSuccess))
+			Expect(answered.Answer).Should(HaveExactElements(
+				BeDNSRecord("alias.home.arpa.", CNAME, "target.example.org."),
+				BeDNSRecord("target.example.org.", A, "192.0.2.7"),
+			))
+		})
+
+	DescribeTable("passes on a failure of a conditional upstream with fallbackUpstream, and its answer once it recovers",
+		func(ctx context.Context, failure func(*dns.Msg) *dns.Msg, rcode int) {
+			var recovered atomic.Bool
+
+			upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+				if !recovered.Load() {
+					return failure(q)
+				}
+
+				r, _ := util.NewMsgWithAnswer(q.Question[0].Name, 300, A, "192.168.178.5")
+
+				return r
+			}).Start()
+
+			cfg := testConfig(answering())
+			cfg.Conditional.Rewrite = map[string]string{"home.arpa": "lan"}
+			cfg.Conditional.FallbackUpstream = true
+			cfg.Conditional.Mapping.Upstreams = map[string][]config.Upstream{"lan": {upstream}}
+
+			send := serveUDP(ctx, cfg)
+
+			failed := send(util.NewMsgWithQuestion("nas.home.arpa.", A))
+			Expect(failed.Rcode).Should(Equal(rcode))
+			Expect(failed.Answer).Should(BeEmpty())
+			// nothing a downstream cache would keep after the upstream has recovered
+			Expect(failed.Ns).Should(BeEmpty())
+
+			recovered.Store(true)
+
+			answered := send(util.NewMsgWithQuestion("nas.home.arpa.", A))
+			Expect(answered.Rcode).Should(Equal(dns.RcodeSuccess))
+			Expect(answered.Answer).Should(HaveExactElements(BeDNSRecord("nas.home.arpa.", A, "192.168.178.5")))
+		},
+		Entry("SERVFAIL", withRcode(dns.RcodeServerFailure), dns.RcodeServerFailure),
+		Entry("REFUSED", withRcode(dns.RcodeRefused), dns.RcodeRefused),
+		Entry("no reply", func(*dns.Msg) *dns.Msg { return nil }, dns.RcodeServerFailure),
+	)
 })

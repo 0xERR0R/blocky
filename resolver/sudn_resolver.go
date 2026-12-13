@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"net"
+	"slices"
 	"strings"
 
 	"github.com/0xERR0R/blocky/config"
@@ -239,6 +240,18 @@ func (r *SpecialUseDomainNamesResolver) handler(request *model.Request) (sudnHan
 	zone, handler, _ := searchDomainOrParent(sudnHandlers, strings.ToLower(request.Req.Question[0].Name))
 
 	return handler, zone
+}
+
+// isLocallyServedNegative reports whether response is a negative answer of this resolver that
+// carries an SOA, which only the answers for the locally-served zones do: a downstream cache keeps
+// it for the TTL of that SOA (RFC 2308).
+func isLocallyServedNegative(response *model.Response) bool {
+	if response == nil || response.RType != model.ResponseTypeSPECIAL || response.Res == nil ||
+		len(response.Res.Answer) > 0 {
+		return false
+	}
+
+	return slices.ContainsFunc(response.Res.Ns, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeSOA })
 }
 
 func newSUDNResponse(response *model.Request, rcode int) *model.Response {

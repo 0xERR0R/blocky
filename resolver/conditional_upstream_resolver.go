@@ -131,16 +131,20 @@ func (r *ConditionalUpstreamResolver) Resolve(ctx context.Context, request *mode
 	}
 
 	// The mapped resolver failed or had nothing: ask the rest of the chain,
-	// using the original name (`fallbackUpstream`). Unless the mapped upstream
-	// said the name doesn't exist, the rest of the chain must not deny it.
+	// using the original name (`fallbackUpstream`).
 	if shouldFallbackUpstream(&r.cfg.RewriterConfig, response, err) {
 		logger.WithField("next_resolver", Name(r.next)).Trace("fallback to next resolver")
 
-		if err != nil || response.Res.Rcode != dns.RcodeNameError {
-			request.HasLocalRecords = true
+		if err == nil {
+			// NODATA: the name exists for the mapped upstream, so the rest of the chain must not deny it
+			if response.Res.Rcode == dns.RcodeSuccess {
+				request.HasLocalRecords = true
+			}
+
+			revertRewritesInResponse(response.Res, originalNames)
 		}
 
-		return r.next.Resolve(ctx, request)
+		return fallbackToNext(ctx, r.next, request, response, err)
 	}
 
 	if err != nil {

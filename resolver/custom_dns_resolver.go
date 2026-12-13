@@ -480,7 +480,7 @@ func (r *CustomDNSResolver) resolve(
 	if shouldFallbackUpstream(&r.cfg.RewriterConfig, response, err) && (!isTarget || (err == nil && rewritten != nil)) {
 		logger.WithField("next_resolver", Name(r.next)).Trace("fallback to next resolver")
 
-		return r.next.Resolve(ctx, request)
+		return fallbackToNext(ctx, r.next, request, response, err)
 	}
 
 	return response, err

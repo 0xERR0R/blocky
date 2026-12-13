@@ -123,6 +123,24 @@ func shouldFallbackUpstream(cfg *config.RewriterConfig, response *model.Response
 	return response != nil && response != NoResponse && response.Res != nil && len(response.Res.Answer) == 0
 }
 
+// fallbackToNext asks next for request, which the resolver answered itself with response, or
+// failed with err, without an answer (see shouldFallbackUpstream). The answer of the rest of the
+// chain is returned, unless the resolver failed and the rest of the chain has nothing but the
+// negative answer of a locally-served zone: then the failure is returned, as a downstream cache
+// would keep that answer for the TTL of its SOA, also once the failure is over.
+func fallbackToNext(
+	ctx context.Context, next Resolver, request *model.Request, response *model.Response, err error,
+) (*model.Response, error) {
+	fallback, fallbackErr := next.Resolve(ctx, request)
+
+	failed := err != nil || util.IsFailureRcode(response.Res.Rcode)
+	if failed && fallbackErr == nil && isLocallyServedNegative(fallback) {
+		return response, err
+	}
+
+	return fallback, fallbackErr
+}
+
 // revertRewritesInResponse reverts domain rewrites in the DNS response
 func revertRewritesInResponse(response *dns.Msg, originalNames map[string]string) {
 	if len(originalNames) == 0 {
