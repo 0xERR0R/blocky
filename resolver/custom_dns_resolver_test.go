@@ -466,6 +466,9 @@ var _ = Describe("CustomDNSResolver", func() {
 			})
 		})
 		Describe("A CNAME whose target the next resolver resolves", func() {
+			// asked is the request for the target as the next resolver got it
+			var asked *Request
+
 			rr := func(s string) dns.RR {
 				GinkgoHelper()
 
@@ -488,6 +491,8 @@ var _ = Describe("CustomDNSResolver", func() {
 				m = &mockResolver{}
 				m.On("Resolve", mock.Anything)
 				m.ResolveFn = func(_ context.Context, req *Request) (*Response, error) {
+					asked = req
+
 					return &Response{Res: reply(req.Req), RType: ResponseTypeRESOLVED, Reason: "RESOLVED"}, nil
 				}
 				sut.Next(m)
@@ -519,10 +524,73 @@ var _ = Describe("CustomDNSResolver", func() {
 			cname2 := BeDNSRecord("cname2.example.", CNAME, "cname.example.")
 
 			BeforeEach(func() {
+				asked = nil
+
 				// an alias for an alias: cname2.example -> cname.example -> example.com
 				cfg.Zone.RRs["cname2.example."] = config.CustomDNSEntries{
 					&dns.CNAME{Target: "cname.example", Hdr: dns.RR_Header{Ttl: zoneTTL}},
 				}
+			})
+
+			DescribeTable("is asked for with the client's query: its flags and its OPT record",
+				func(alias string) {
+					answerTarget(address)
+
+					request := newRequestWithClient(alias, A, "192.168.178.55", "laptop")
+					request.Req.RecursionDesired = false
+					request.Req.CheckingDisabled = true
+					request.Req.SetEdns0(1232, true)
+					request.Req.IsEdns0().Option = []dns.EDNS0{subnet(0)}
+
+					_, err := sut.Resolve(ctx, request)
+					Expect(err).Should(Succeed())
+
+					Expect(asked.Req.Question).Should(Equal([]dns.Question{
+						{Name: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET},
+					}))
+					Expect(asked.Req.RecursionDesired).Should(BeFalse())
+					Expect(asked.Req.CheckingDisabled).Should(BeTrue())
+					Expect(asked.Req.IsEdns0().UDPSize()).Should(BeNumerically("==", 1232))
+					Expect(asked.Req.IsEdns0().Do()).Should(BeTrue())
+
+					sent := util.GetEdns0Option[*dns.EDNS0_SUBNET](asked.Req)
+					Expect(sent).ShouldNot(BeNil())
+					Expect(sent.Address.String()).Should(Equal("198.51.100.0"))
+					Expect(sent.SourceNetmask).Should(BeNumerically("==", 24))
+					Expect(sent.Family).Should(BeNumerically("==", 1))
+
+					// it is the same client that asks, and the client's own query is as it was
+					Expect(asked.ClientIP.String()).Should(Equal("192.168.178.55"))
+					Expect(asked.ClientNames).Should(Equal([]string{"laptop"}))
+					Expect(request.Req.Question[0].Name).Should(Equal(alias))
+				},
+				Entry("for the target of the CNAME", "cname.example."),
+				Entry("through another CNAME of the mapping", "cname2.example."),
+			)
+
+			It("is asked for with AD set and DO clear when the client's query has them so", func() {
+				answerTarget(address)
+
+				request := newRequest("cname.example.", A)
+				request.Req.AuthenticatedData = true
+				request.Req.SetEdns0(1232, false)
+
+				_, err := sut.Resolve(ctx, request)
+				Expect(err).Should(Succeed())
+
+				Expect(asked.Req.AuthenticatedData).Should(BeTrue())
+				Expect(asked.Req.IsEdns0().Do()).Should(BeFalse())
+			})
+
+			It("is asked for without AD and without an OPT record when the client's query has neither", func() {
+				answerTarget(address)
+
+				_, err := sut.Resolve(ctx, newRequest("cname.example.", A))
+				Expect(err).Should(Succeed())
+
+				Expect(asked.Req.AuthenticatedData).Should(BeFalse())
+				Expect(asked.Req.RecursionDesired).Should(BeTrue())
+				Expect(asked.Req.IsEdns0()).Should(BeNil())
 			})
 
 			DescribeTable("ends with the reply for the target, the CNAME in front of its answer",

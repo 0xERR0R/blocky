@@ -579,6 +579,17 @@ func createRedisCacheDecorator(
 	return &redisBridgeResult{decorator: decorator, bridge: bridge}, nil
 }
 
+// failureCaching returns the two resolvers that share the cache of resolution failures: the
+// DNSSEC resolver, which keeps validation failures in it, and the one that keeps the failures
+// of the upstreams. Both ask upstreamTree.
+func failureCaching(ctx context.Context, cfg *config.Config, upstreamTree resolver.Resolver,
+) (dnssec, failures resolver.ChainedResolver, err error) {
+	cache := resolver.NewFailureCache(ctx, cfg.Caching, cfg.ECS)
+	dnssec, err = resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, cache, upstreamTree)
+
+	return dnssec, resolver.NewFailureCacheResolver(cache, upstreamTree), err
+}
+
 func createQueryResolver(
 	ctx context.Context,
 	cfg *config.Config,
@@ -601,9 +612,9 @@ func createQueryResolver(
 
 	// cfg.DNSSEC gates the DO bit on prefetch reloads (they bypass the DNSSEC
 	// resolver above the cache).
-	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, decorator)
+	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, cfg.ECS, decorator)
 	// Pass upstreamTree to DNSSEC resolver so it can query for DNSKEY/DS records
-	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, upstreamTree)
+	dnssecResolver, failureCache, dsErr := failureCaching(ctx, cfg, upstreamTree)
 
 	multiErr := multierror.Append(
 		multierror.Prefix(utErr, "upstream tree resolver: "),
@@ -658,6 +669,9 @@ func createQueryResolver(
 		dnssecResolver,
 		cachingResolver,
 		resolver.NewECSResolver(cfg.ECS),
+		// below the cache and the ECS resolver, above every resolver that asks an upstream: a kept
+		// failure stands in for the query that would go out
+		failureCache,
 		condUpstream,
 		resolver.NewSpecialUseDomainNamesResolver(cfg.SUDN),
 		upstreamTree,
@@ -1038,6 +1052,9 @@ func (s *Server) resolveQuery(
 				util.QuestionToString(response.Res.Question))
 		}
 	}
+
+	// the client as the resolver chain took it, which the scope of a subnet option depends on
+	query.client = resolver.ClientAddress(&s.cfg.ECS, query.subnet, request.ClientIP)
 
 	query.normalizeResponse(response.Res)
 

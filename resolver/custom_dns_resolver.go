@@ -513,12 +513,12 @@ func (r *CustomDNSResolver) processCNAME(
 	cnames := resolvedCnames
 	cnames = append(cnames, targetWithoutDot)
 
-	clientIP := request.ClientIP.String()
-	clientID := request.RequestClientID
-	targetRequest := newRequestWithClientID(targetWithoutDot, dns.Type(question.Qtype), clientIP, clientID)
-	// the target belongs to the same client: keep its names so that the client
-	// specific upstream and blocking groups apply to it too
-	targetRequest.ClientNames = request.ClientNames
+	// The query for the target is the client's query with the target's name: it has the flags
+	// and the EDNS options of the client's query, and it belongs to the same client, so that the
+	// client specific upstream and blocking groups apply to it too.
+	target := question
+	target.Name = dns.Fqdn(targetWithoutDot)
+	targetRequest := requestFor(request, target)
 
 	// resolve the target recursively, as the same client sees it
 	handled, targetResp, err := r.processRequest(ctx, logger, targetRequest, view, cnames)

@@ -457,7 +457,7 @@ var _ = Describe("RebindingProtectionResolver", func() {
 			dnssecRes, err := NewDNSSECResolver(ctx, config.DNSSEC{
 				Validate:     true,
 				TrustAnchors: []string{unrelatedDNSSECAnchor},
-			}, m)
+			}, newFailures(ctx), m)
 			Expect(err).Should(Succeed())
 
 			chained := Chain(sut, dnssecRes, m)
@@ -480,7 +480,7 @@ var _ = Describe("RebindingProtectionResolver", func() {
 			cachingCfg, err := config.WithDefaults[config.Caching]()
 			Expect(err).Should(Succeed())
 
-			cachingRes, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, nil)
+			cachingRes, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, nil)
 			Expect(err).Should(Succeed())
 
 			chained := Chain(sut, cachingRes, m)
@@ -524,7 +524,7 @@ var _ = Describe("RebindingProtectionResolver", func() {
 			cachingCfg, err := config.WithDefaults[config.Caching]()
 			Expect(err).Should(Succeed())
 
-			cachingRes, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, nil)
+			cachingRes, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, nil)
 			Expect(err).Should(Succeed())
 
 			chained := Chain(sut, cachingRes, m)
