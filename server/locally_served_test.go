@@ -43,12 +43,24 @@ var _ = Describe("Server answering a locally-served zone", func() {
 		return owners
 	}
 
-	It("answers a name above one that a custom DNS rewrite makes visible with NODATA, and then that name",
-		func(ctx context.Context) {
+	DescribeTable("answers a name above one that a rewrite makes visible with NODATA, and then that name",
+		func(ctx context.Context, resolverName, key, mapped string) {
 			cfg := testConfig(answering())
-			cfg.CustomDNS.Rewrite = map[string]string{"lab.home.arpa": "internal.example"}
-			cfg.CustomDNS.Mapping = config.CustomDNSMapping{
-				"nas.floor.internal.example": {&dns.A{A: net.ParseIP("192.168.178.5")}},
+			rewrite := map[string]string{key: "internal.example"}
+
+			switch resolverName {
+			case "custom DNS":
+				cfg.CustomDNS.Rewrite = rewrite
+				cfg.CustomDNS.Mapping = config.CustomDNSMapping{mapped: {&dns.A{A: net.ParseIP("192.168.178.5")}}}
+			case "conditional":
+				upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+					r, _ := util.NewMsgWithAnswer(q.Question[0].Name, 300, A, "192.168.178.5")
+
+					return r
+				}).Start()
+
+				cfg.Conditional.Rewrite = rewrite
+				cfg.Conditional.Mapping.Upstreams = map[string][]config.Upstream{mapped: {upstream}}
 			}
 
 			send := serveUDP(ctx, cfg)
@@ -61,7 +73,12 @@ var _ = Describe("Server answering a locally-served zone", func() {
 			child := send(util.NewMsgWithQuestion("nas.floor.lab.home.arpa.", A))
 			Expect(child.Rcode).Should(Equal(dns.RcodeSuccess))
 			Expect(child.Answer).Should(HaveExactElements(BeDNSRecord("nas.floor.lab.home.arpa.", A, "192.168.178.5")))
-		})
+		},
+		Entry("custom DNS, rewriting a name in arpa", "custom DNS", "lab.home.arpa", "nas.floor.internal.example"),
+		Entry("custom DNS, rewriting arpa", "custom DNS", "arpa", "nas.floor.lab.home.internal.example"),
+		Entry("conditional, rewriting a name in arpa", "conditional", "lab.home.arpa", "nas.floor.internal.example"),
+		Entry("conditional, rewriting arpa", "conditional", "arpa", "nas.floor.lab.home.internal.example"),
+	)
 
 	It("passes on the failure of a custom DNS alias with fallbackUpstream, and its answer once the target recovers",
 		func(ctx context.Context) {

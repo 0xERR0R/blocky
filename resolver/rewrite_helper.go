@@ -58,7 +58,7 @@ func addRewriteArpaNames(names map[string]struct{}, rewriteMap map[string]string
 	for key := range rewriteMap {
 		key = util.ExtractDomainOnly(key)
 
-		if strings.HasSuffix(key, ".arpa") {
+		if inArpa(key) {
 			names[key] = struct{}{}
 		}
 
@@ -74,7 +74,7 @@ func addRewrittenArpaAncestors(names map[string]struct{}, rewriteMap map[string]
 	for key, target := range rewriteMap {
 		key, target = util.ExtractDomainOnly(key), util.ExtractDomainOnly(target)
 
-		if !strings.HasSuffix(key, ".arpa") {
+		if !inArpa(key) {
 			continue
 		}
 
@@ -84,6 +84,14 @@ func addRewrittenArpaAncestors(names map[string]struct{}, rewriteMap map[string]
 			}
 		}
 	}
+}
+
+// inArpa reports whether name, in lower case without the trailing dot, is `arpa` or a name below it.
+// Its labels are those of dns.SplitDomainName, so an escaped dot is not a label boundary.
+func inArpa(name string) bool {
+	labels := dns.SplitDomainName(name)
+
+	return len(labels) > 0 && labels[len(labels)-1] == "arpa"
 }
 
 // belowTarget returns what precedes target in name, a mapped name below the target of a rewrite,
