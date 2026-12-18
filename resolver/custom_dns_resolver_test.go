@@ -1044,6 +1044,35 @@ var _ = Describe("CustomDNSResolver", func() {
 				Entry("PTR at the reverse name of a mapped address", PTR, "ptr-alias.example.", "5.0.0.10.in-addr.arpa."),
 				Entry("A at a name that a rewrite answers", A, "rewritten-alias.example.", "nas.lab.home.arpa."),
 			)
+
+			It("ends in NODATA for a type that a name a rewrite answers lacks, with the SOA of the CNAME's target",
+				func() {
+					// the SOA names what the client sees, not the name that the rewrite looks up
+					beSOAOf := func(name string) OmegaMatcher {
+						return SatisfyAll(
+							BeAssignableToTypeOf(&dns.SOA{}),
+							WithTransform(func(rr dns.RR) string { return rr.Header().Name }, Equal(name)),
+						)
+					}
+
+					Expect(sut.Resolve(ctx, newRequest("nas.lab.home.arpa.", AAAA))).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCUSTOMDNS),
+						HaveReturnCode(dns.RcodeSuccess),
+						HaveNoAnswer(),
+						WithTransform(ToAuthority, HaveExactElements(beSOAOf("nas.lab.home.arpa."))),
+					))
+
+					Expect(sut.Resolve(ctx, newRequest("rewritten-alias.example.", AAAA))).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCUSTOMDNS),
+						HaveReturnCode(dns.RcodeSuccess),
+						WithTransform(ToAnswer, HaveExactElements(
+							BeDNSRecord("rewritten-alias.example.", CNAME, "nas.lab.home.arpa."),
+						)),
+						WithTransform(ToAuthority, HaveExactElements(beSOAOf("nas.lab.home.arpa."))),
+					))
+
+					m.AssertNotCalled(GinkgoT(), "Resolve", mock.Anything)
+				})
 		})
 		When("an alias points at a name the mapping holds and fallbackUpstream is set", func() {
 			BeforeEach(func() {

@@ -80,6 +80,24 @@ var _ = Describe("Server answering a locally-served zone", func() {
 		Entry("conditional, rewriting arpa", "conditional", "arpa", "nas.floor.lab.home.internal.example"),
 	)
 
+	It("answers an alias to a name that a custom DNS rewrite answers without the type with its CNAME, "+
+		"and the SOA of its target", func(ctx context.Context) {
+		cfg := testConfig(answering())
+		cfg.CustomDNS.Rewrite = map[string]string{"lab.home.arpa": "internal.example"}
+		cfg.CustomDNS.Mapping = config.CustomDNSMapping{
+			"nas.internal.example": {&dns.A{A: net.ParseIP("192.168.178.5")}},
+			"alias.example":        {&dns.CNAME{Target: "nas.lab.home.arpa."}},
+		}
+
+		send := serveUDP(ctx, cfg)
+
+		reply := send(util.NewMsgWithQuestion("alias.example.", AAAA))
+		Expect(reply.Rcode).Should(Equal(dns.RcodeSuccess))
+		Expect(reply.Answer).Should(HaveExactElements(BeDNSRecord("alias.example.", CNAME, "nas.lab.home.arpa.")))
+		Expect(soaOwners(reply)).Should(Equal([]string{"nas.lab.home.arpa."}))
+		Expect(reply.Ns).Should(HaveLen(1))
+	})
+
 	It("passes on the failure of a custom DNS alias with fallbackUpstream, and its answer once the target recovers",
 		func(ctx context.Context) {
 			var recovered atomic.Bool

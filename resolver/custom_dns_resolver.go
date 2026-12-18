@@ -248,13 +248,15 @@ func (r *CustomDNSResolver) handleReverseDNS(request *model.Request, view *custo
 }
 
 // processRequest resolves a query from the configured mapping, as seen by the
-// client whose clientMapping entry is view (nil: none). It reports whether the
-// mapping handled the query at all; when it did not, the caller continues down
-// the chain itself, so that it can restore a rewritten request first.
+// client whose clientMapping entry is view (nil: none). asked is the question as
+// the client asked it, before the rewrites that request may have. It reports
+// whether the mapping handled the query at all; when it did not, the caller
+// continues down the chain itself, so that it can restore a rewritten request first.
 func (r *CustomDNSResolver) processRequest(
 	ctx context.Context,
 	logger *logrus.Entry,
 	request *model.Request,
+	asked dns.Question,
 	view *customDNSView,
 	resolvedCnames []string,
 ) (handled bool, response *model.Response, err error) {
@@ -294,9 +296,10 @@ func (r *CustomDNSResolver) processRequest(
 			}
 
 			// return NOERROR/NODATA with an SOA record in the authority section (RFC 2308),
-			// so caching resolvers know how long to cache the negative result
+			// so caching resolvers know how long to cache the negative result. The SOA is for
+			// the name the client asked for, not for the name that a rewrite made of it.
 			nodata := model.NewResponseWithReason(request, model.ResponseTypeCUSTOMDNS, "CUSTOM DNS")
-			soa := util.CreateSOAForNegativeResponse(question, r.cfg.CustomTTL.SecondsU32())
+			soa := util.CreateSOAForNegativeResponse(asked, r.cfg.CustomTTL.SecondsU32())
 			nodata.Res.Ns = []dns.RR{soa}
 
 			return true, nodata, nil
@@ -453,7 +456,7 @@ func (r *CustomDNSResolver) resolve(
 		request.Req = rewritten
 	}
 
-	handled, response, err := r.processRequest(ctx, logger, request, view, resolvedCnames)
+	handled, response, err := r.processRequest(ctx, logger, request, original.Question[0], view, resolvedCnames)
 
 	// Revert the request before it leaves this resolver: the rewritten name is
 	// meant for the mapping, not for the rest of the chain.
