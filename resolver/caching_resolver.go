@@ -498,4 +498,5 @@ func (r *CachingResolver) FlushCaches(ctx context.Context) {
 
 	logger.Debug("flush caches")
 	r.resultCache.Clear()
+	r.publishMetricsIfEnabled(evt.CachingResultCacheChanged, r.resultCache.TotalCount())
 }
