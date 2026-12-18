@@ -39,6 +39,7 @@ type CustomDNSResolver struct {
 	createAnswerFromQuestion createAnswerFunc
 	mapping                  config.CustomDNSMapping
 	reverseAddresses         map[string][]string
+	arpaAncestors            map[string]struct{}
 	clients                  clientIndex[*customDNSView]
 }
 
@@ -48,6 +49,7 @@ type CustomDNSResolver struct {
 type customDNSView struct {
 	mapping          config.CustomDNSMapping
 	reverseAddresses map[string][]string
+	arpaAncestors    map[string]struct{}
 }
 
 // NewCustomDNSResolver creates new resolver instance
@@ -62,7 +64,7 @@ func NewCustomDNSResolver(cfg config.CustomDNS) *CustomDNSResolver {
 	clients := make(map[string]*customDNSView, len(cfg.ClientMapping))
 
 	for key, mapping := range cfg.ClientMapping {
-		view := newCustomDNSView(mappingRecords(mapping, cfg.CustomTTL.SecondsU32(), 0), dnsRecords)
+		view := newCustomDNSView(mappingRecords(mapping, cfg.CustomTTL.SecondsU32(), 0), dnsRecords, cfg.Rewrite)
 
 		// invalid identifiers are rejected when the config is loaded
 		ids, _ := config.ParseClientIdentifiers(key)
@@ -71,13 +73,16 @@ func NewCustomDNSResolver(cfg config.CustomDNS) *CustomDNSResolver {
 		}
 	}
 
+	reverse := reverseIndex(dnsRecords)
+
 	return &CustomDNSResolver{
 		configurable: withConfig(&cfg),
 		typed:        withType("custom_dns"),
 
 		createAnswerFromQuestion: util.CreateAnswerFromQuestion,
 		mapping:                  dnsRecords,
-		reverseAddresses:         reverseIndex(dnsRecords),
+		reverseAddresses:         reverse,
+		arpaAncestors:            arpaAncestorIndex(dnsRecords, reverse, cfg.Rewrite),
 		clients:                  newClientIndex(clients),
 	}
 }
@@ -102,15 +107,42 @@ func mappingRecords(mapping config.CustomDNSMapping, ttl uint32, extra int) conf
 // newCustomDNSView builds the view of a client whose own mapping is client. The
 // client resolves every name of both mappings to its own records, except a
 // global name that client holds too, so that one is left out of its PTR answers.
-func newCustomDNSView(client, global config.CustomDNSMapping) *customDNSView {
+func newCustomDNSView(client, global config.CustomDNSMapping, rewrite map[string]string) *customDNSView {
 	visible := make(config.CustomDNSMapping, len(global)+len(client))
 	maps.Copy(visible, global)
 	maps.Copy(visible, client)
 
+	reverse := reverseIndex(visible)
+
 	return &customDNSView{
 		mapping:          client,
-		reverseAddresses: reverseIndex(visible),
+		reverseAddresses: reverse,
+		arpaAncestors:    arpaAncestorIndex(visible, reverse, rewrite),
 	}
+}
+
+// arpaAncestorIndex returns the ancestors in `arpa` of the mapped names, of the names that a
+// rewrite answers from them and of the reverse names of their addresses in the special-use
+// reverse zones, and the rewrite keys in `arpa` with their ancestors. These names exist without
+// records of their own.
+func arpaAncestorIndex(
+	records config.CustomDNSMapping, reverse map[string][]string, rewrite map[string]string,
+) map[string]struct{} {
+	ancestors := make(map[string]struct{})
+	addRewriteArpaNames(ancestors, rewrite)
+	addRewrittenArpaAncestors(ancestors, rewrite, maps.Keys(records))
+
+	for name := range records {
+		addArpaAncestors(ancestors, name)
+	}
+
+	for name := range reverse {
+		if isSUDNReverseName(name) {
+			addArpaAncestors(ancestors, strings.TrimSuffix(name, "."))
+		}
+	}
+
+	return ancestors
 }
 
 func reverseIndex(records config.CustomDNSMapping) map[string][]string {
@@ -162,42 +194,69 @@ func (r *CustomDNSResolver) LookupReverse(ip net.IP) []string {
 	return names
 }
 
-func (r *CustomDNSResolver) handleReverseDNS(request *model.Request, view *customDNSView) *model.Response {
-	question := request.Req.Question[0]
-	if question.Qtype == dns.TypePTR {
-		reverseAddresses := r.reverseAddresses
-		if view != nil {
-			reverseAddresses = view.reverseAddresses
-		}
-
-		// reverseAddresses is keyed by dns.ReverseAddr output, which is lower case:
-		// DNS names are case insensitive, so normalize before looking up.
-		urls, found := reverseAddresses[strings.ToLower(question.Name)]
-		if found {
-			answers := make([]dns.RR, 0, len(urls))
-			for _, url := range urls {
-				h := util.CreateHeader(question, r.cfg.CustomTTL.SecondsU32())
-				ptr := new(dns.PTR)
-				ptr.Ptr = dns.Fqdn(url)
-				ptr.Hdr = h
-				answers = append(answers, ptr)
-			}
-
-			return model.NewResponseWithAnswers(request, answers, model.ResponseTypeCUSTOMDNS, "CUSTOM DNS")
-		}
+// markLocalName marks request as one for a name with local records when it asks for
+// the reverse name of a mapped address, or for an ancestor in `arpa` of a mapped name,
+// a reverse name or a rewrite key: the name exists, so the next resolver must not deny it.
+func (r *CustomDNSResolver) markLocalName(request *model.Request, view *customDNSView) {
+	reverseAddresses, arpaAncestors := r.reverseAddresses, r.arpaAncestors
+	if view != nil {
+		reverseAddresses, arpaAncestors = view.reverseAddresses, view.arpaAncestors
 	}
 
-	return nil
+	question := request.Req.Question[0]
+
+	if _, ok := reverseAddresses[strings.ToLower(question.Name)]; ok {
+		request.HasLocalRecords = true
+	}
+
+	if _, ok := arpaAncestors[util.ExtractDomain(question)]; ok {
+		request.HasLocalRecords = true
+	}
+}
+
+// handleReverseDNS answers a PTR query for the reverse name of a mapped address. A query
+// for another type at such a name goes to the next resolver (see markLocalName).
+func (r *CustomDNSResolver) handleReverseDNS(request *model.Request, view *customDNSView) *model.Response {
+	question := request.Req.Question[0]
+
+	reverseAddresses := r.reverseAddresses
+	if view != nil {
+		reverseAddresses = view.reverseAddresses
+	}
+
+	// reverseAddresses is keyed by dns.ReverseAddr output, which is lower case:
+	// DNS names are case insensitive, so normalize before looking up.
+	urls, found := reverseAddresses[strings.ToLower(question.Name)]
+	if !found {
+		return nil
+	}
+
+	if question.Qtype != dns.TypePTR {
+		return nil
+	}
+
+	answers := make([]dns.RR, 0, len(urls))
+	for _, url := range urls {
+		h := util.CreateHeader(question, r.cfg.CustomTTL.SecondsU32())
+		ptr := new(dns.PTR)
+		ptr.Ptr = dns.Fqdn(url)
+		ptr.Hdr = h
+		answers = append(answers, ptr)
+	}
+
+	return model.NewResponseWithAnswers(request, answers, model.ResponseTypeCUSTOMDNS, "CUSTOM DNS")
 }
 
 // processRequest resolves a query from the configured mapping, as seen by the
-// client whose clientMapping entry is view (nil: none). It reports whether the
-// mapping handled the query at all; when it did not, the caller continues down
-// the chain itself, so that it can restore a rewritten request first.
+// client whose clientMapping entry is view (nil: none). asked is the question as
+// the client asked it, before the rewrites that request may have. It reports
+// whether the mapping handled the query at all; when it did not, the caller
+// continues down the chain itself, so that it can restore a rewritten request first.
 func (r *CustomDNSResolver) processRequest(
 	ctx context.Context,
 	logger *logrus.Entry,
 	request *model.Request,
+	asked dns.Question,
 	view *customDNSView,
 	resolvedCnames []string,
 ) (handled bool, response *model.Response, err error) {
@@ -212,6 +271,10 @@ func (r *CustomDNSResolver) processRequest(
 		entries, found := r.entriesFor(view, domain)
 
 		if found {
+			// The name exists: should the query go on to the next resolver, for an
+			// unmapped type or as a fallback, that resolver must not deny it.
+			request.HasLocalRecords = true
+
 			reply, err := r.processEntries(ctx, logger, request, view, resolvedCnames, entries)
 			if err != nil {
 				return true, nil, err
@@ -233,9 +296,10 @@ func (r *CustomDNSResolver) processRequest(
 			}
 
 			// return NOERROR/NODATA with an SOA record in the authority section (RFC 2308),
-			// so caching resolvers know how long to cache the negative result
+			// so caching resolvers know how long to cache the negative result. The SOA is for
+			// the name the client asked for, not for the name that a rewrite made of it.
 			nodata := model.NewResponseWithReason(request, model.ResponseTypeCUSTOMDNS, "CUSTOM DNS")
-			soa := util.CreateSOAForNegativeResponse(question, r.cfg.CustomTTL.SecondsU32())
+			soa := util.CreateSOAForNegativeResponse(asked, r.cfg.CustomTTL.SecondsU32())
 			nodata.Res.Ns = []dns.RR{soa}
 
 			return true, nodata, nil
@@ -367,7 +431,18 @@ func (r *CustomDNSResolver) Resolve(ctx context.Context, request *model.Request)
 
 	ctx, logger := r.log(ctx)
 
-	view := r.clientView(request)
+	return r.resolve(ctx, logger, request, r.clientView(request), make([]string, 0, len(r.cfg.Mapping)))
+}
+
+// resolve answers request as the client whose clientMapping entry is view (nil: none) sees it:
+// from the reverse index, from the mapping after the rewrites, or from the rest of the chain.
+// The target of an alias is resolved here too, so that following the alias ends in the answer
+// that a query for the target gets. resolvedCnames are the alias targets followed so far, none
+// for the client's own query.
+func (r *CustomDNSResolver) resolve(
+	ctx context.Context, logger *logrus.Entry, request *model.Request, view *customDNSView, resolvedCnames []string,
+) (*model.Response, error) {
+	r.markLocalName(request, view)
 
 	reverseResp := r.handleReverseDNS(request, view)
 	if reverseResp != nil {
@@ -381,7 +456,7 @@ func (r *CustomDNSResolver) Resolve(ctx context.Context, request *model.Request)
 		request.Req = rewritten
 	}
 
-	handled, response, err := r.processRequest(ctx, logger, request, view, make([]string, 0, len(r.cfg.Mapping)))
+	handled, response, err := r.processRequest(ctx, logger, request, original.Question[0], view, resolvedCnames)
 
 	// Revert the request before it leaves this resolver: the rewritten name is
 	// meant for the mapping, not for the rest of the chain.
@@ -395,24 +470,23 @@ func (r *CustomDNSResolver) Resolve(ctx context.Context, request *model.Request)
 		return r.next.Resolve(ctx, request)
 	}
 
-	// The mapping failed or had nothing for this query: ask the rest of the
-	// chain, using the original name (`fallbackUpstream`).
-	if shouldFallbackUpstream(&r.cfg.RewriterConfig, response, err) {
-		logger.WithField("next_resolver", Name(r.next)).Trace("fallback to next resolver")
-
-		return r.next.Resolve(ctx, request)
-	}
-
-	if err != nil {
-		return response, err
-	}
-
 	// Revert rewrites in the response
-	if rewritten != nil && response != NoResponse && response.Res != nil {
+	if err == nil && rewritten != nil && response != NoResponse && response.Res != nil {
 		revertRewritesInResponse(response.Res, originalNames)
 	}
 
-	return response, nil
+	// The mapping failed or had nothing for this query: ask the rest of the chain, using the
+	// original name (`fallbackUpstream`). The target of an alias only falls back when a rewrite
+	// changed its name and the mapping had no answer: an error, such as a loop, ends the whole
+	// alias, and a name that the mapping holds as it is keeps the mapping's answer.
+	isTarget := len(resolvedCnames) > 0
+	if shouldFallbackUpstream(&r.cfg.RewriterConfig, response, err) && (!isTarget || (err == nil && rewritten != nil)) {
+		logger.WithField("next_resolver", Name(r.next)).Trace("fallback to next resolver")
+
+		return fallbackToNext(ctx, r.next, request, response, err)
+	}
+
+	return response, err
 }
 
 func (r *CustomDNSResolver) processIP(ip net.IP, question dns.Question, ttl uint32) (result []dns.RR, err error) {
@@ -520,19 +594,10 @@ func (r *CustomDNSResolver) processCNAME(
 	// specific upstream and blocking groups apply to it too
 	targetRequest.ClientNames = request.ClientNames
 
-	// resolve the target recursively, as the same client sees it
-	handled, targetResp, err := r.processRequest(ctx, logger, targetRequest, view, cnames)
+	// resolve the target as a query of the same client for it is resolved
+	targetResp, err := r.resolve(ctx, logger, targetRequest, view, cnames)
 	if err != nil {
 		return nil, err
-	}
-
-	if !handled {
-		// the target is outside the mapping: resolve it via the rest of the chain
-		logger.WithField("next_resolver", Name(r.next)).Trace("go to next resolver")
-
-		if targetResp, err = r.next.Resolve(ctx, targetRequest); err != nil {
-			return nil, err
-		}
 	}
 
 	// If target resolution returns NoResponse, just return the CNAME record itself

@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"iter"
 	"strings"
 
 	"github.com/0xERR0R/blocky/config"
@@ -51,6 +52,60 @@ func rewriteRequest(
 	return rewritten, originalNames
 }
 
+// addRewriteArpaNames adds the rewrite keys in `arpa` and their ancestors to names:
+// a key exists as the ancestor of the names it rewrites.
+func addRewriteArpaNames(names map[string]struct{}, rewriteMap map[string]string) {
+	for key := range rewriteMap {
+		key = util.ExtractDomainOnly(key)
+
+		if inArpa(key) {
+			names[key] = struct{}{}
+		}
+
+		addArpaAncestors(names, key)
+	}
+}
+
+// addRewrittenArpaAncestors adds to names the ancestors in `arpa` of the names that a rewrite
+// answers from mapped, the names that the resolver holds: a rewrite answers a name below its key
+// with the mapped name below its target, so the names between that name and the key exist as
+// well (RFC 8020).
+func addRewrittenArpaAncestors(names map[string]struct{}, rewriteMap map[string]string, mapped iter.Seq[string]) {
+	for key, target := range rewriteMap {
+		key, target = util.ExtractDomainOnly(key), util.ExtractDomainOnly(target)
+
+		if !inArpa(key) {
+			continue
+		}
+
+		for name := range mapped {
+			if prefix, ok := belowTarget(name, target); ok {
+				addArpaAncestors(names, prefix+"."+key)
+			}
+		}
+	}
+}
+
+// inArpa reports whether name, in lower case without the trailing dot, is `arpa` or a name below it.
+// Its labels are those of dns.SplitDomainName, so an escaped dot is not a label boundary.
+func inArpa(name string) bool {
+	labels := dns.SplitDomainName(name)
+
+	return len(labels) > 0 && labels[len(labels)-1] == "arpa"
+}
+
+// belowTarget returns what precedes target in name, a mapped name below the target of a rewrite,
+// cut as rewriteDomain cuts the key so that its key in front of it is the name the rewrite answers
+// with name. An empty target is the root: it answers a name below the key with the name without
+// the key, so every name is below it, except the root mapping of conditional.
+func belowTarget(name, target string) (string, bool) {
+	if target == "" {
+		return name, name != "" && name != "."
+	}
+
+	return strings.CutSuffix(name, "."+target)
+}
+
 // rewriteDomain applies rewrite rules to a domain name
 func rewriteDomain(domain string, rewriteMap map[string]string) (string, string) {
 	if len(rewriteMap) == 0 {
@@ -85,6 +140,24 @@ func shouldFallbackUpstream(cfg *config.RewriterConfig, response *model.Response
 	}
 
 	return response != nil && response != NoResponse && response.Res != nil && len(response.Res.Answer) == 0
+}
+
+// fallbackToNext asks next for request, which the resolver answered itself with response, or
+// failed with err, without an answer (see shouldFallbackUpstream). The answer of the rest of the
+// chain is returned, unless the resolver failed and the rest of the chain has nothing but the
+// negative answer of a locally-served zone: then the failure is returned, as a downstream cache
+// would keep that answer for the TTL of its SOA, also once the failure is over.
+func fallbackToNext(
+	ctx context.Context, next Resolver, request *model.Request, response *model.Response, err error,
+) (*model.Response, error) {
+	fallback, fallbackErr := next.Resolve(ctx, request)
+
+	failed := err != nil || util.IsFailureRcode(response.Res.Rcode)
+	if failed && fallbackErr == nil && isLocallyServedNegative(fallback) {
+		return response, err
+	}
+
+	return fallback, fallbackErr
 }
 
 // revertRewritesInResponse reverts domain rewrites in the DNS response
