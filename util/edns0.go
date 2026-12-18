@@ -31,31 +31,52 @@ func RemoveEdns0Record(msg *dns.Msg) bool {
 	return false
 }
 
-// The EDNS0 option codes of the IANA registry that miekg/dns has no name for
+// The EDNS0 option codes of the IANA registry that have an RFC and no name in miekg/dns
 const (
-	edns0Chain         = 13
-	edns0ReportChannel = 18
-	edns0ZoneVersion   = 19
+	edns0Chain          = 13
+	Edns0KeyTag         = 14
+	edns0MQTypeQuery    = 20
+	edns0MQTypeResponse = 21
 )
 
-// isEdns0HopOption reports whether the EDNS0 option with the given code is between the host
-// that sends a message and the one that gets it only, by its RFC: LLQ (RFC 8764), NSID (RFC
-// 5001), EXPIRE (RFC 7314), COOKIE (RFC 7873), edns-tcp-keepalive (RFC 7828), Padding (RFC
-// 7830), CHAIN (RFC 7901), Report-Channel (RFC 9567) and ZONEVERSION (RFC 9660).
-func isEdns0HopOption(code uint16) bool {
+// HasEdns0OptionRFC reports whether the EDNS0 option with the given code has an RFC, which
+// then says what a resolver does with it: the codes 1 to 3, 5 to 15 and 18 to 21 of the IANA
+// registry "DNS EDNS0 Option Codes (OPT)".
+func HasEdns0OptionRFC(code uint16) bool {
 	switch code {
-	case dns.EDNS0LLQ, dns.EDNS0NSID, dns.EDNS0EXPIRE, dns.EDNS0COOKIE, dns.EDNS0TCPKEEPALIVE, dns.EDNS0PADDING,
-		edns0Chain, edns0ReportChannel, edns0ZoneVersion:
+	case dns.EDNS0LLQ, dns.EDNS0UL, dns.EDNS0NSID, dns.EDNS0DAU, dns.EDNS0DHU, dns.EDNS0N3U, dns.EDNS0SUBNET,
+		dns.EDNS0EXPIRE, dns.EDNS0COOKIE, dns.EDNS0TCPKEEPALIVE, dns.EDNS0PADDING, edns0Chain, Edns0KeyTag,
+		dns.EDNS0EDE, dns.EDNS0REPORTING, dns.EDNS0ZONEVERSION, edns0MQTypeQuery, edns0MQTypeResponse:
 		return true
 	}
 
 	return false
 }
 
-// RemoveEdns0HopOptions removes from the OPT record of the given message the options that are
-// between its sender and its receiver only (see isEdns0HopOption). The OPT record itself is
-// kept, with its other options: one that is not on that list passes.
-func RemoveEdns0HopOptions(msg *dns.Msg) {
+// ForwardsEdns0QueryOption reports whether the RFC of the EDNS0 option with the given code has
+// a resolver send a client's option on with a query of type qtype: DAU, DHU and N3U (RFC 6975
+// §4.2) and, with a DNSKEY query, the key tag (RFC 8145 §4.2).
+func ForwardsEdns0QueryOption(code, qtype uint16) bool {
+	switch code {
+	case dns.EDNS0DAU, dns.EDNS0DHU, dns.EDNS0N3U:
+		return true
+	case Edns0KeyTag:
+		return qtype == dns.TypeDNSKEY
+	}
+
+	return false
+}
+
+// ForwardsEdns0ReplyOption reports whether the RFC of the EDNS0 option with the given code lets
+// a resolver pass the information of a server's reply on to its client: extended DNS errors
+// (RFC 8914 §3).
+func ForwardsEdns0ReplyOption(code uint16) bool {
+	return code == dns.EDNS0EDE
+}
+
+// KeepEdns0Options removes from the OPT record of the given message every option whose code
+// keep does not report. The OPT record itself is kept.
+func KeepEdns0Options(msg *dns.Msg, keep func(code uint16) bool) {
 	if msg == nil {
 		return
 	}
@@ -65,7 +86,7 @@ func RemoveEdns0HopOptions(msg *dns.Msg) {
 		return
 	}
 
-	opt.Option = slices.DeleteFunc(opt.Option, func(o dns.EDNS0) bool { return isEdns0HopOption(o.Option()) })
+	opt.Option = slices.DeleteFunc(opt.Option, func(o dns.EDNS0) bool { return !keep(o.Option()) })
 }
 
 // GetEdns0Option returns the option with the given code from the OPT record in the
