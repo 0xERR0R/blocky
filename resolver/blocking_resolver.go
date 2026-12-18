@@ -307,7 +307,6 @@ func (r *BlockingResolver) internalDisableBlocking(ctx context.Context, duration
 	s := r.status
 	s.lock.Lock()
 	defer s.lock.Unlock()
-	s.enableTimer.Stop()
 
 	allBlockingGroups := r.retrieveAllBlockingGroups()
 
@@ -327,6 +326,9 @@ func (r *BlockingResolver) internalDisableBlocking(ctx context.Context, duration
 		s.disabledGroups = slices.Clone(disableGroups)
 	}
 
+	// Stop the timer of an earlier disable only now: a request with an unknown
+	// group must leave that disable, and the timer that ends it, as they are.
+	s.enableTimer.Stop()
 	s.enabled = false
 	evt.Bus().Publish(evt.BlockingEnabledEvent, false)
 
