@@ -1405,6 +1405,9 @@ You can read the database with the `sqlite3` CLI, DB Browser for SQLite, a Grafa
 
 The `dnstap` target streams structured DNS events to an external collector (e.g. `dnstap-read`, SIEM pipelines). Each resolved client query is sent as a dnstap `CLIENT_RESPONSE` frame containing wire-format query and response messages.
 
+Blocky encodes client names as JSON in the frame's optional `extra` field, for example `{"clientNames":["laptop.example","workstation.example"]}`.
+If a name lookup fails, `clientNames` can contain the client's IP address instead. Blocky omits `extra` when the list is empty.
+
 Set `queryLog.target` to:
 
 - `unix:/var/run/dnstap.sock` — Unix domain socket
@@ -1414,7 +1417,7 @@ Set `queryLog.target` to:
 `queryLog.fields` and `queryLog.logRetentionDays` do not apply (streaming export, not stored rows/files). `queryLog.flushInterval` controls socket write batching.
 
 !!! note
-    dnstap exports full DNS messages. `log.privacy` obfuscation does not apply to dnstap payloads.
+    dnstap exports full DNS messages and client identifiers. `log.privacy` does not obfuscate them, and excluding `clientName` from `queryLog.fields` does not suppress `clientNames`.
 
 !!! note
     sustained non-zero values mean export loss.
