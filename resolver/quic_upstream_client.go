@@ -93,16 +93,12 @@ func (r *quicUpstreamClient) exchange(
 	}
 
 	if afterHandshake {
-		select {
-		case <-conn.HandshakeComplete():
-		case <-conn.Context().Done():
-			// Fails in openStream, which reconnects.
-		case <-ctx.Done():
-			return nil, fmt.Errorf("QUIC handshake with %s: %w", upstreamURL, context.Cause(ctx))
+		if err := awaitHandshake(ctx, conn, upstreamURL); err != nil {
+			return nil, err
 		}
 	}
 
-	stream, conn, err := r.openStream(ctx, conn, upstreamURL)
+	stream, conn, err := r.openStream(ctx, conn, upstreamURL, afterHandshake)
 	if err != nil {
 		return nil, err
 	}
@@ -181,11 +177,25 @@ func isQUICConnClosedError(err error) bool {
 		errors.As(err, &appErr) || errors.As(err, &trErr)
 }
 
+// awaitHandshake waits until conn can't send 0-RTT data anymore: its handshake
+// completed, or it closed, which the caller's attempt to open a stream finds.
+func awaitHandshake(ctx context.Context, conn *quic.Conn, upstreamURL string) error {
+	select {
+	case <-conn.HandshakeComplete():
+	case <-conn.Context().Done():
+	case <-ctx.Done():
+		return fmt.Errorf("QUIC handshake with %s: %w", upstreamURL, context.Cause(ctx))
+	}
+
+	return nil
+}
+
 // openStream opens a QUIC stream, handling 0-RTT rejection and stale connections.
 // It returns the connection the stream belongs to, which differs from conn
-// after a reconnect.
+// after a reconnect. With afterHandshake, a new connection isn't used before
+// its handshake completed, so nothing goes out as 0-RTT data.
 func (r *quicUpstreamClient) openStream(
-	ctx context.Context, conn *quic.Conn, upstreamURL string,
+	ctx context.Context, conn *quic.Conn, upstreamURL string, afterHandshake bool,
 ) (*quic.Stream, *quic.Conn, error) {
 	stream, err := conn.OpenStreamSync(ctx)
 	if err == nil {
@@ -209,6 +219,12 @@ func (r *quicUpstreamClient) openStream(
 		conn, err = r.getConnection(ctx, upstreamURL)
 		if err != nil {
 			return nil, nil, fmt.Errorf("QUIC reconnection to %s failed: %w", upstreamURL, err)
+		}
+
+		if afterHandshake {
+			if err := awaitHandshake(ctx, conn, upstreamURL); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 
