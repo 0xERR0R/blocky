@@ -400,13 +400,15 @@ func categorize(rtype string) responseCategory {
 	// protect the client, so both belong in "blocked".
 	case model.ResponseTypeBLOCKED.String(), model.ResponseTypeREBIND.String():
 		return categoryBlocked
-	case model.ResponseTypeFILTERED.String(), model.ResponseTypeNOTFQDN.String():
+	case model.ResponseTypeFILTERED.String(), model.ResponseTypeNOTFQDN.String(),
+		model.ResponseTypeREJECTED.String():
 		// Query-type filtering (e.g. AAAA via filtering.queryTypes) and NOTFQDN
 		// rejections are not blocks, so they get their own bucket and no longer
 		// inflate "blocked" or the Top Blocked table (#2151). NOTFQDN sits here
 		// even though model.ResponseType.ToExtendedErrorCode reports it to DNS
 		// clients as "Blocked": the EDE code answers "did the server refuse this?",
-		// while this bucket answers "was something harmful blocked?".
+		// while this bucket answers "was something harmful blocked?". A query that
+		// blocky does not serve (REJECTED) is refused for what it is as well.
 		return categoryFiltered
 	case model.ResponseTypeCUSTOMDNS.String(), model.ResponseTypeHOSTSFILE.String(),
 		model.ResponseTypeSPECIAL.String(), model.ResponseTypeSYNTHESIZED.String():

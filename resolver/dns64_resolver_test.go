@@ -642,6 +642,40 @@ var _ = Describe("DNS64Resolver", func() {
 			Entry("FORMERR, with an AAAA record in the answer", dns.RcodeFormatError, upstreamAAAA),
 			Entry("NOTIMP, with an AAAA record in the answer", dns.RcodeNotImplemented, upstreamAAAA),
 			Entry("REFUSED, with an AAAA record in the answer", dns.RcodeRefused, upstreamAAAA),
+			Entry("BADVERS, an RCODE above 15, as before", dns.RcodeBadVers),
+			Entry("BADCOOKIE, an RCODE above 15, as before", dns.RcodeBadCookie),
+		)
+
+		DescribeTable("returns the failure of the A query for the original AAAA question when its RCODE is above 15",
+			func(rcode int) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetReply(request)
+
+				aRequest := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA))
+				aResponse := new(dns.Msg)
+				aResponse.SetRcode(aRequest, rcode)
+
+				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+					return req.Req.Question[0].Qtype == dns.TypeAAAA
+				})).Return(&model.Response{Res: aaaaResponse}, nil)
+
+				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+					return req.Req.Question[0].Qtype == dns.TypeA
+				})).Return(&model.Response{Res: aResponse}, nil)
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				// no empty answer, which a client would keep as "no AAAA record" (RFC 6147 §5.1.6)
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.Rcode).Should(Equal(rcode))
+				Expect(resp.Res.Question).Should(Equal(request.Question))
+				Expect(resp.Res.Id).Should(Equal(request.Id))
+				Expect(resp.Res.Answer).Should(BeEmpty())
+			},
+			Entry("BADVERS", dns.RcodeBadVers),
+			Entry("BADCOOKIE", dns.RcodeBadCookie),
 		)
 
 		It("returns the AAAA response with its RCODE when there is no A record either", func() {
