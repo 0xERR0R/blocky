@@ -57,34 +57,102 @@ func (r *quicUpstreamClient) callExternal(
 ) (*dns.Msg, time.Duration, error) {
 	start := time.Now()
 
-	conn, err := r.getConnection(ctx, upstreamURL)
-	if err != nil {
-		return nil, 0, fmt.Errorf("QUIC connection to %s failed: %w", upstreamURL, err)
+	resp, err := r.exchange(ctx, msg, upstreamURL)
+
+	var lost *quicConnLostError
+	if errors.As(err, &lost) && ctx.Err() == nil {
+		// The connection died under the query, for example because the server
+		// lost its state and answered with a stateless reset. The query got no
+		// answer, so send it once more on a new connection. DNS queries are
+		// idempotent, as already assumed for 0-RTT above.
+		log.Log().Debugf("QUIC connection to %s lost, retrying on a new connection: %v", upstreamURL, err)
+
+		resp, err = r.exchange(ctx, msg, upstreamURL)
 	}
 
-	stream, err := r.openStream(ctx, conn, upstreamURL)
 	if err != nil {
 		return nil, 0, err
-	}
-
-	// Ensure the stream read side is cancelled on any failure path
-	defer stream.CancelRead(0)
-
-	resp, err := r.exchangeDoQ(ctx, msg, stream)
-	if err != nil {
-		return nil, 0, fmt.Errorf("DoQ exchange with %s failed: %w", upstreamURL, err)
 	}
 
 	return resp, time.Since(start), nil
 }
 
+// exchange sends one query on the current connection, dialling one if needed.
+// A connection that closed under the query is reported as *quicConnLostError.
+// A connection on which the server stayed silent for the whole query, without
+// even acknowledging it, is replaced.
+func (r *quicUpstreamClient) exchange(ctx context.Context, msg *dns.Msg, upstreamURL string) (*dns.Msg, error) {
+	conn, err := r.getConnection(ctx, upstreamURL)
+	if err != nil {
+		return nil, fmt.Errorf("QUIC connection to %s failed: %w", upstreamURL, err)
+	}
+
+	stream, conn, err := r.openStream(ctx, conn, upstreamURL)
+	if err != nil {
+		return nil, err
+	}
+
+	// Ensure the stream read side is cancelled on any failure path
+	defer stream.CancelRead(0)
+
+	// Packets received so far. If none arrive while the query waits, the
+	// server has not even acknowledged it.
+	received := conn.ConnectionStats().PacketsReceived
+
+	resp, err := r.exchangeDoQ(ctx, msg, stream)
+	if err == nil {
+		return resp, nil
+	}
+
+	switch {
+	case conn.Context().Err() != nil || isQUICConnClosedError(err):
+		// The connection itself is gone, not just this query.
+		r.resetConnection(conn)
+
+		err = &quicConnLostError{err: err}
+	case isTimeout(err) && conn.ConnectionStats().PacketsReceived == received:
+		// Not a single packet from the server for the whole query, not even an
+		// ACK: it has lost the connection without telling us, as a server does
+		// that restarted and sends no stateless resets. quic-go would keep the
+		// connection until its idle timeout, and every query until then would
+		// time out too. Replace it now, so the next attempt uses a new one.
+		log.Log().Debugf("no packets from %s during the query, replacing the QUIC connection", upstreamURL)
+		r.resetConnection(conn)
+	}
+
+	return nil, fmt.Errorf("DoQ exchange with %s failed: %w", upstreamURL, err)
+}
+
+// quicConnLostError marks a query that failed because its connection closed.
+type quicConnLostError struct{ err error }
+
+func (e *quicConnLostError) Error() string { return e.err.Error() }
+func (e *quicConnLostError) Unwrap() error { return e.err }
+
+// isQUICConnClosedError reports whether err says the whole connection closed:
+// a stateless reset, an idle timeout, or a close by the server.
+func isQUICConnClosedError(err error) bool {
+	var (
+		reset  *quic.StatelessResetError
+		idle   *quic.IdleTimeoutError
+		appErr *quic.ApplicationError
+		trErr  *quic.TransportError
+	)
+
+	return errors.As(err, &reset) || errors.As(err, &idle) ||
+		(errors.As(err, &appErr) && appErr.Remote) ||
+		(errors.As(err, &trErr) && trErr.Remote)
+}
+
 // openStream opens a QUIC stream, handling 0-RTT rejection and stale connections.
+// It returns the connection the stream belongs to, which differs from conn
+// after a reconnect.
 func (r *quicUpstreamClient) openStream(
 	ctx context.Context, conn *quic.Conn, upstreamURL string,
-) (*quic.Stream, error) {
+) (*quic.Stream, *quic.Conn, error) {
 	stream, err := conn.OpenStreamSync(ctx)
 	if err == nil {
-		return stream, nil
+		return stream, conn, nil
 	}
 
 	if errors.Is(err, quic.Err0RTTRejected) {
@@ -93,7 +161,7 @@ func (r *quicUpstreamClient) openStream(
 		// Do NOT reset the connection — it is still alive.
 		conn, err = conn.NextConnection(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("QUIC handshake after 0-RTT rejection failed: %w", err)
+			return nil, nil, fmt.Errorf("QUIC handshake after 0-RTT rejection failed: %w", err)
 		}
 	} else {
 		// Connection may be stale, reset and retry once.
@@ -103,16 +171,16 @@ func (r *quicUpstreamClient) openStream(
 
 		conn, err = r.getConnection(ctx, upstreamURL)
 		if err != nil {
-			return nil, fmt.Errorf("QUIC reconnection to %s failed: %w", upstreamURL, err)
+			return nil, nil, fmt.Errorf("QUIC reconnection to %s failed: %w", upstreamURL, err)
 		}
 	}
 
 	stream, err = conn.OpenStreamSync(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("QUIC stream open to %s failed: %w", upstreamURL, err)
+		return nil, nil, fmt.Errorf("QUIC stream open to %s failed: %w", upstreamURL, err)
 	}
 
-	return stream, nil
+	return stream, conn, nil
 }
 
 // exchangeDoQ performs a single DNS-over-QUIC exchange on a QUIC stream.
