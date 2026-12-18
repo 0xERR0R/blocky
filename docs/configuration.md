@@ -371,10 +371,15 @@ and the weighting of `parallel_best` and `random` makes the upstream less likely
 failure is a reply with SERVFAIL, REFUSED or any other RCODE than NOERROR, NXDOMAIN and YXDOMAIN. If none of the
 upstreams that were asked has an answer, the client gets such a reply, with its RCODE and its extended DNS errors:
 that of the upstream that comes first in the configuration of the group, of those that sent one, whichever of them
-answered first. An upstream that answers the test query at startup with SERVFAIL counts as not functional (see
-`upstreams.init.strategy`), whatever protocol it is asked over. With another failure it does not: the test asks for
-`example.com`, a name that the upstream may not be there for, and a reply such as REFUSED says that about the query
-and not about the server.
+answered first. An RCODE above 15, such as BADVERS or BADCOOKIE, is about the exchange between Blocky and the
+upstream ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)): the client gets SERVFAIL for
+it. An upstream that answers the test query at startup with SERVFAIL or with such an RCODE counts as not functional
+(see `upstreams.init.strategy`), whatever protocol it is asked over. With another failure it does not: the test
+asks for `example.com`, a name that the upstream may not be there for, and a reply such as REFUSED says that about
+the query and not about the server.
+
+Blocky reads the reply of an upstream and writes it anew for the client. A reply that it cannot write, such as one
+with an HTTPS or SVCB record whose `alpn` holds an empty identifier, is answered with SERVFAIL and is not cached.
 
 !!! warning
 
@@ -2148,6 +2153,19 @@ DNS64 adds overhead to DNS resolution:
 !!! warning "Enable Caching for DNS64"
     DNS64 without caching will **double** upstream query load (one AAAA + one A per query). Blocky will log a warning if DNS64 is enabled without caching.
 
+## Queries that Blocky refuses
+
+A query that Blocky does not serve is refused, on every listener, with the RCODE that says why:
+
+- FORMERR for a query with more than one OPT record
+  ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1))
+- BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
+  ([RFC 6891 §6.1.3](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3))
+
+Such a query is not resolved, and no upstream is asked for it. It takes a token of the
+[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given
+above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+
 ## Healthcheck
 
 Blocky responds to a dedicated `healthcheck.blocky` DNS query that is
@@ -2155,7 +2173,9 @@ designed for container liveness probes. The handler is registered on
 the DNS listeners created by Blocky (UDP, TCP, DoT) and responds to any
 query type with `NOERROR` and an empty answer section. It does **not**
 go through the resolver chain, so it stays cheap and is unaffected by
-upstream health.
+upstream health. A query for it that Blocky
+[refuses](#queries-that-blocky-refuses) goes through the resolver chain
+and is refused like any other.
 
 !!! example
 

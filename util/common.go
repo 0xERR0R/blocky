@@ -265,8 +265,13 @@ func IsFailureRcode(rcode int) bool {
 	return rcode != dns.RcodeSuccess && rcode != dns.RcodeNameError && rcode != dns.RcodeYXDomain
 }
 
-// RcodeName returns the name of rcode, such as SERVFAIL, or its number if it has none
+// RcodeName returns the name of rcode, such as SERVFAIL, or its number if it has none. As the
+// RCODE of a message, 16 is BADVERS (RFC 6891 §9): BADSIG has that number as a TSIG error.
 func RcodeName(rcode int) string {
+	if rcode == dns.RcodeBadVers {
+		return "BADVERS"
+	}
+
 	if name, ok := dns.RcodeToString[rcode]; ok {
 		return name
 	}
