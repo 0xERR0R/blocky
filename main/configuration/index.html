@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -51,7 +51,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -5260,6 +5260,8 @@ in Excel or OpenOffice Calc) or MySQL/MariaDB database.</p>
 </ul>
 <h4 id="dnstap-query-log">dnstap query log</h4>
 <p>The <code>dnstap</code> target streams structured <abbr title="Domain Name System">DNS</abbr> events to an external collector (e.g. <code>dnstap-read</code>, SIEM pipelines). Each resolved client query is sent as a dnstap <code>CLIENT_RESPONSE</code> frame containing wire-format query and response messages.</p>
+<p>Blocky encodes client names as JSON in the frame's optional <code>extra</code> field, for example <code>{"clientNames":["laptop.example","workstation.example"]}</code>.
+If a name lookup fails, <code>clientNames</code> can contain the client's IP address instead. Blocky omits <code>extra</code> when the list is empty.</p>
 <p>Set <code>queryLog.target</code> to:</p>
 <ul>
 <li><code>unix:/var/run/dnstap.sock</code> — Unix domain socket</li>
@@ -5269,7 +5271,7 @@ in Excel or OpenOffice Calc) or MySQL/MariaDB database.</p>
 <p><code>queryLog.fields</code> and <code>queryLog.logRetentionDays</code> do not apply (streaming export, not stored rows/files). <code>queryLog.flushInterval</code> controls socket write batching.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
-<p>dnstap exports full <abbr title="Domain Name System">DNS</abbr> messages. <code>log.privacy</code> obfuscation does not apply to dnstap payloads.</p>
+<p>dnstap exports full <abbr title="Domain Name System">DNS</abbr> messages and client identifiers. <code>log.privacy</code> does not obfuscate them, and excluding <code>clientName</code> from <code>queryLog.fields</code> does not suppress <code>clientNames</code>.</p>
 </div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
