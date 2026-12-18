@@ -119,17 +119,16 @@ func (r *DNS64Resolver) Resolve(ctx context.Context, request *model.Request) (*m
 		return response, err
 	}
 
+	// RFC 6147 §5.1.4: an AAAA record in the exclusion set is never returned,
+	// whatever the RCODE: the fallbacks below may return this response.
+	response = r.withoutExcludedAAAA(response, logger)
+
 	// Only for NOERROR: the answer section of any other RCODE counts as empty.
-	if response.Res.Rcode == dns.RcodeSuccess {
-		// RFC 6147 §5.1.4: an AAAA record in the exclusion set is never returned.
-		// Keep the others; if none is left, the answer counts as empty.
-		response = r.withoutExcludedAAAA(response, logger)
+	// If no AAAA record is left, the answer counts as empty too.
+	if response.Res.Rcode == dns.RcodeSuccess && len(util.ExtractRecords[*dns.AAAA](response.Res)) > 0 {
+		logger.Debug("existing valid AAAA found, skipping synthesis")
 
-		if len(util.ExtractRecords[*dns.AAAA](response.Res)) > 0 {
-			logger.Debug("existing valid AAAA found, skipping synthesis")
-
-			return response, nil
-		}
+		return response, nil
 	}
 
 	// No valid AAAA records, query for A records and synthesize
