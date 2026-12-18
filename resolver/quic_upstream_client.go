@@ -57,17 +57,19 @@ func (r *quicUpstreamClient) callExternal(
 ) (*dns.Msg, time.Duration, error) {
 	start := time.Now()
 
-	resp, err := r.exchange(ctx, msg, upstreamURL)
+	resp, err := r.exchange(ctx, msg, upstreamURL, false)
 
 	var lost *quicConnLostError
 	if errors.As(err, &lost) && ctx.Err() == nil {
 		// The connection died under the query, for example because the server
 		// lost its state and answered with a stateless reset. The query got no
 		// answer, so send it once more on a new connection. DNS queries are
-		// idempotent, as already assumed for 0-RTT above.
+		// idempotent, as already assumed for 0-RTT above. The retry waits for
+		// the handshake instead of using 0-RTT: the new connection may be with
+		// an instance that rejects the session ticket.
 		log.Log().Debugf("QUIC connection to %s lost, retrying on a new connection: %v", upstreamURL, err)
 
-		resp, err = r.exchange(ctx, msg, upstreamURL)
+		resp, err = r.exchange(ctx, msg, upstreamURL, true)
 	}
 
 	if err != nil {
@@ -78,13 +80,26 @@ func (r *quicUpstreamClient) callExternal(
 }
 
 // exchange sends one query on the current connection, dialling one if needed.
-// A connection that closed under the query is reported as *quicConnLostError.
-// A connection on which the server stayed silent for the whole query, without
-// even acknowledging it, is replaced.
-func (r *quicUpstreamClient) exchange(ctx context.Context, msg *dns.Msg, upstreamURL string) (*dns.Msg, error) {
+// With afterHandshake, the query isn't sent as 0-RTT data. A connection that
+// closed under the query is reported as *quicConnLostError. A connection on
+// which the server stayed silent for several round trips, without even
+// acknowledging the query, is replaced.
+func (r *quicUpstreamClient) exchange(
+	ctx context.Context, msg *dns.Msg, upstreamURL string, afterHandshake bool,
+) (*dns.Msg, error) {
 	conn, err := r.getConnection(ctx, upstreamURL)
 	if err != nil {
 		return nil, fmt.Errorf("QUIC connection to %s failed: %w", upstreamURL, err)
+	}
+
+	if afterHandshake {
+		select {
+		case <-conn.HandshakeComplete():
+		case <-conn.Context().Done():
+			// Fails in openStream, which reconnects.
+		case <-ctx.Done():
+			return nil, fmt.Errorf("QUIC handshake with %s: %w", upstreamURL, context.Cause(ctx))
+		}
 	}
 
 	stream, conn, err := r.openStream(ctx, conn, upstreamURL)
@@ -98,6 +113,7 @@ func (r *quicUpstreamClient) exchange(ctx context.Context, msg *dns.Msg, upstrea
 	// Packets received so far. If none arrive while the query waits, the
 	// server has not even acknowledged it.
 	received := conn.ConnectionStats().PacketsReceived
+	start := time.Now()
 
 	resp, err := r.exchangeDoQ(ctx, msg, stream)
 	if err == nil {
@@ -110,9 +126,9 @@ func (r *quicUpstreamClient) exchange(ctx context.Context, msg *dns.Msg, upstrea
 		r.resetConnection(conn)
 
 		err = &quicConnLostError{err: err}
-	case isTimeout(err) && conn.ConnectionStats().PacketsReceived == received:
-		// Not a single packet from the server for the whole query, not even an
-		// ACK: it has lost the connection without telling us, as a server does
+	case isTimeout(err) && quicSilentSince(conn, received, start):
+		// Not a single packet from the server for several round trips, not even
+		// an ACK: it has lost the connection without telling us, as a server does
 		// that restarted and sends no stateless resets. quic-go would keep the
 		// connection until its idle timeout, and every query until then would
 		// time out too. Replace it now, so the next attempt uses a new one.
@@ -129,8 +145,30 @@ type quicConnLostError struct{ err error }
 func (e *quicConnLostError) Error() string { return e.err.Error() }
 func (e *quicConnLostError) Unwrap() error { return e.err }
 
+const (
+	// quicSilentRTTs is how many round trips a query must wait without a single
+	// packet from the server before its connection counts as lost.
+	quicSilentRTTs = 3
+	// quicSilentMinWait is the least it must wait, for connections without an
+	// RTT estimate yet.
+	quicSilentMinWait = 100 * time.Millisecond
+)
+
+// quicSilentSince reports whether the server sent no packet on conn since
+// start, when the count was received, and whether that was long enough for an
+// ACK to arrive. A query whose dial used up most of the timeout may have had
+// less than a round trip left, which says nothing about the connection.
+func quicSilentSince(conn *quic.Conn, received uint64, start time.Time) bool {
+	stats := conn.ConnectionStats()
+
+	return stats.PacketsReceived == received &&
+		time.Since(start) >= max(quicSilentRTTs*stats.SmoothedRTT, quicSilentMinWait)
+}
+
 // isQUICConnClosedError reports whether err says the whole connection closed:
-// a stateless reset, an idle timeout, or a close by the server.
+// a stateless reset, an idle timeout, or a close by either side. A local close
+// counts too: resetConnection closes a dead connection under the queries still
+// on it, and quic-go fails their streams before it cancels the context.
 func isQUICConnClosedError(err error) bool {
 	var (
 		reset  *quic.StatelessResetError
@@ -140,8 +178,7 @@ func isQUICConnClosedError(err error) bool {
 	)
 
 	return errors.As(err, &reset) || errors.As(err, &idle) ||
-		(errors.As(err, &appErr) && appErr.Remote) ||
-		(errors.As(err, &trErr) && trErr.Remote)
+		errors.As(err, &appErr) || errors.As(err, &trErr)
 }
 
 // openStream opens a QUIC stream, handling 0-RTT rejection and stale connections.

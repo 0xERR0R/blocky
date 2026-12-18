@@ -58,7 +58,7 @@ func startLostConnServer(t *testing.T, resetKey *quic.StatelessResetKey) *net.UD
 		}
 	}()
 
-	return udpConn.LocalAddr().(*net.UDPAddr) //nolint:forcetypeassert
+	return udpConn.LocalAddr().(*net.UDPAddr)
 }
 
 func answerLostConnStream(stream *quic.Stream) {
@@ -88,7 +88,7 @@ func answerLostConnStream(stream *quic.Stream) {
 	}
 
 	out := make([]byte, 2+len(p))
-	binary.BigEndian.PutUint16(out, uint16(len(p))) //nolint:gosec
+	binary.BigEndian.PutUint16(out, uint16(len(p)))
 	copy(out[2:], p)
 	_, _ = stream.Write(out)
 }
@@ -184,7 +184,6 @@ func (r *lostConnRelay) switchTo(t *testing.T, backend *net.UDPAddr) {
 }
 
 func newLostConnClient() *quicUpstreamClient {
-	//nolint:gosec // test server with a self-signed certificate
 	return newQuicUpstreamClient(&tls.Config{InsecureSkipVerify: true}, config.QUICConfig{
 		MaxIdleTimeout:  config.Duration(30 * time.Second),
 		KeepAlivePeriod: config.Duration(15 * time.Second),
@@ -265,4 +264,46 @@ func TestQUICRetriesAfterStatelessReset(t *testing.T) {
 	if d := time.Since(start); d >= time.Second {
 		t.Fatalf("the retried query took %s", d)
 	}
+}
+
+// Replacing a silent connection closes it under the other queries still on it.
+// Those that have time left must be sent again on a new connection rather than
+// fail.
+func TestQUICRetriesQueriesOnReplacedConnection(t *testing.T) {
+	const timeout = time.Second
+
+	relay := startLostConnRelay(t, startLostConnServer(t, nil))
+	addr := relay.front.LocalAddr().String()
+	c := newLostConnClient()
+	t.Cleanup(func() { _ = c.Close() })
+
+	if err := lostConnQuery(c, addr, timeout); err != nil {
+		t.Fatalf("first query: %v", err)
+	}
+
+	relay.switchTo(t, startLostConnServer(t, nil))
+
+	// The first query times out on the lost connection and replaces it. The
+	// later ones are still waiting on it at that point.
+	first := make(chan error, 1)
+
+	go func() { first <- lostConnQuery(c, addr, timeout) }()
+
+	time.Sleep(timeout / 2)
+
+	var wg sync.WaitGroup
+
+	for range 5 {
+		wg.Go(func() {
+			if err := lostConnQuery(c, addr, timeout); err != nil {
+				t.Errorf("a query on the replaced connection must be retried: %v", err)
+			}
+		})
+	}
+
+	if err := <-first; err == nil {
+		t.Error("the query on the lost connection can't be answered, but it was")
+	}
+
+	wg.Wait()
 }
