@@ -54,6 +54,10 @@ var _ = Describe("ECS", func() {
 			It("should be enabled", func() {
 				Expect(c.IsEnabled()).Should(BeTrue())
 			})
+
+			It("should have netmask", func() {
+				Expect(c.HasNetmask()).Should(BeTrue())
+			})
 		})
 
 		When("IPv6Mask is set", func() {
@@ -63,6 +67,38 @@ var _ = Describe("ECS", func() {
 
 			It("should be enabled", func() {
 				Expect(c.IsEnabled()).Should(BeTrue())
+			})
+
+			It("should have netmask", func() {
+				Expect(c.HasNetmask()).Should(BeTrue())
+			})
+		})
+
+		When("AddIPv4Subnet is set", func() {
+			BeforeEach(func() {
+				c.AddIPv4Subnet = MustParseECSSubnet("1.2.3.0/24")
+			})
+
+			It("should be enabled", func() {
+				Expect(c.IsEnabled()).Should(BeTrue())
+			})
+
+			It("should have added subnet", func() {
+				Expect(c.HasAddedSubnet()).Should(BeTrue())
+			})
+		})
+
+		When("AddIPv6Subnet is set", func() {
+			BeforeEach(func() {
+				c.AddIPv6Subnet = MustParseECSSubnet("3fff::123/128")
+			})
+
+			It("should be enabled", func() {
+				Expect(c.IsEnabled()).Should(BeTrue())
+			})
+
+			It("should have added subnet", func() {
+				Expect(c.HasAddedSubnet()).Should(BeTrue())
 			})
 		})
 	})
@@ -75,12 +111,14 @@ var _ = Describe("ECS", func() {
 		It("should log configuration", func() {
 			c.LogConfig(logger)
 
-			Expect(hook.Calls).Should(HaveLen(4))
+			Expect(hook.Calls).Should(HaveLen(6))
 			Expect(hook.Messages).Should(ContainElements(
 				ContainSubstring("Use as client"),
 				ContainSubstring("Forward"),
 				ContainSubstring("IPv4 netmask"),
 				ContainSubstring("IPv6 netmask"),
+				ContainSubstring("Add IPv4 subnet"),
+				ContainSubstring("Add IPv6 subnet"),
 			))
 		})
 	})
