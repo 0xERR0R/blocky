@@ -3686,6 +3686,14 @@ file in that folder (subfolders included) and merges them into one configuration
 <span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">tls</span>
 </code></pre></div>
 </div>
+<p>A client that pads its query over <abbr title="DNS-over-TLS">DoT</abbr> or <abbr title="DNS-over-HTTPS">DoH</abbr> (the EDNS Padding option,
+<a href="https://www.rfc-editor.org/rfc/rfc7830">RFC 7830</a>) gets a padded reply: Blocky pads it to a multiple of 468 octets
+(<a href="https://www.rfc-editor.org/rfc/rfc8467#section-4.1">RFC 8467 §4.1</a>). Over <abbr title="DNS-over-TLS">DoT</abbr> the padded reply stays within the
+payload size that the query advertises (<a href="https://www.rfc-editor.org/rfc/rfc7830#section-4">RFC 7830 §4</a>): where the
+next multiple of 468 is beyond that size the reply is padded up to it, and a reply that has no room for the option is
+not padded. Over <abbr title="DNS-over-HTTPS">DoH</abbr> that size is ignored (<a href="https://www.rfc-editor.org/rfc/rfc8484#section-6">RFC 8484 §6</a>). Replies
+over plain <abbr title="Domain Name System">DNS</abbr> are not padded, and neither are replies over <abbr title="DNS-over-HTTPS">DoH</abbr> when the request reached Blocky over plain <abbr title="Hypertext Transfer Protocol">HTTP</abbr>, for
+example behind a proxy that ends TLS (<a href="https://www.rfc-editor.org/rfc/rfc7830#section-6">RFC 7830 §6</a>).</p>
 <h2 id="logging-configuration">Logging configuration</h2>
 <p>All logging options are optional.</p>
 <table>
@@ -3868,6 +3876,13 @@ This applies to all of them. The default strategy is blocking.</p>
 </tbody>
 </table>
 <p>For <code>init.strategy</code>, the "init" is testing the given resolvers for each group. The potentially fatal error, depending on the strategy, is if a group has no functional resolvers.</p>
+<p>Blocky pads every query that it sends to an upstream over <abbr title="DNS-over-TLS">DoT</abbr>, <abbr title="DNS-over-HTTPS">DoH</abbr> or DoQ to a multiple of 128 octets (the EDNS Padding
+option, <a href="https://www.rfc-editor.org/rfc/rfc8467#section-4.1">RFC 8467 §4.1</a>), also the queries that it makes itself,
+such as those for the address of an upstream and those of <abbr title="Domain Name System Security Extensions">DNSSEC</abbr> validation. Over <abbr title="DNS-over-TLS">DoT</abbr> a padded query stays within the
+payload size that it advertises (<a href="https://www.rfc-editor.org/rfc/rfc7830#section-4">RFC 7830 §4</a>); over <abbr title="DNS-over-HTTPS">DoH</abbr> and DoQ
+that size is ignored (<a href="https://www.rfc-editor.org/rfc/rfc8484#section-6">RFC 8484 §6</a>,
+<a href="https://www.rfc-editor.org/rfc/rfc9250#section-4.6">RFC 9250 §4.6</a>). Queries over plain <abbr title="Domain Name System">DNS</abbr> are not padded
+(<a href="https://www.rfc-editor.org/rfc/rfc7830#section-6">RFC 7830 §6</a>).</p>
 <h3 id="upstream-groups">Upstream Groups</h3>
 <p>To resolve a <abbr title="Domain Name System">DNS</abbr> query, blocky needs external public or private <abbr title="Domain Name System">DNS</abbr> resolvers. Blocky supports <abbr title="Domain Name System">DNS</abbr> resolvers with
 following network protocols (net part of the resolver URL):</p>
