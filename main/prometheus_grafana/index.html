@@ -882,7 +882,8 @@ error.</p>
 <code>blocky_query_total</code> rather than to <code>blocky_response_total</code> — the latter counts only successful
 responses. Requests that produced no response at all are recorded as <code>response_type="err"</code>, which
 is not one of the regular response types.</p>
-<p><code>FILTERED</code> and <code>NOTFQDN</code> never appear: the <code>filtering</code> and <code>fqdnOnly</code> resolvers answer those
+<p><code>FILTERED</code>, <code>NOTFQDN</code> and <code>REJECTED</code> never appear: the <code>filtering</code> and <code>fqdnOnly</code> resolvers, and
+the one that refuses a query that Blocky does not serve, answer those
 queries above the metrics resolver in the chain, so they are missing from <code>blocky_query_total</code>,
 <code>blocky_response_total</code> and <code>blocky_request_duration_seconds</code> as well. The query log sits below
 them in the chain too, so those queries are only visible in the <a href="../configuration/#statistics">statistics</a>.</p>
