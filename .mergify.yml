@@ -1,0 +1,24 @@
+merge_queue:
+  # Update and test one PR at a time under strict branch protection.
+  max_parallel_checks: 1
+
+queue_rules:
+  - name: release
+    merge_method: squash
+    update_method: merge
+    batch_size: 1
+    queue_conditions: &release_ready
+      - base = main
+      - -draft
+      - 'milestone ~= ^v[0-9]+\.[0-9]+\.[0-9]+$'
+      - or:
+          - author = 0xERR0R
+          - '#approved-reviews-by >= 1'
+      - '#changes-requested-reviews-by = 0'
+      - '-label = 🛑 blocked'
+      # Mergify also requires the checks configured on main.
+      - check-success = make (test)
+      - check-success = make (generate-check)
+
+merge_protections_settings:
+  auto_merge_conditions: *release_ready

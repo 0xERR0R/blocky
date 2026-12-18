@@ -1,18 +1,18 @@
-name: Dependabot Auto-Merge
+name: Dependabot Auto-Approve
 
 on:
   pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
-  contents: write
+  contents: read
   pull-requests: write
 
 jobs:
-  auto-merge:
-    name: Auto-merge Dependabot PRs
+  auto-approve:
+    name: Auto-approve Dependabot PRs
     runs-on: ubuntu-latest
-    # Only run for Dependabot PRs
+    # Mergify handles merging once a release milestone is assigned.
     if: github.actor == 'dependabot[bot]'
 
     steps:
@@ -24,12 +24,6 @@ jobs:
 
       - name: Auto-approve PR
         run: gh pr review --approve "$PR_URL"
-        env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Enable auto-merge
-        run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
