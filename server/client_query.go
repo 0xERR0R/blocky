@@ -78,9 +78,13 @@ func newClientQuery(request *model.Request) clientQuery {
 }
 
 // asked reports whether res has the question of the query: its name, in any letter case, its
-// type and its class.
+// type and its class. A query without a question has a reply without one.
 func (q clientQuery) asked(res *dns.Msg) bool {
-	if !q.hasQuestion || len(res.Question) != 1 {
+	if !q.hasQuestion {
+		return len(res.Question) == 0
+	}
+
+	if len(res.Question) != 1 {
 		return false
 	}
 
@@ -119,7 +123,7 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 	// The question keeps the letter case of the query (RFC 4343 §4.1 has no case folding on
 	// output): a client that compares the question, or randomizes the case of the name it asks
 	// for, discards a reply under another spelling.
-	if q.asked(res) {
+	if q.hasQuestion && q.asked(res) {
 		res.Question[0] = q.question
 	}
 

@@ -21,6 +21,9 @@ import (
 	"github.com/miekg/dns"
 )
 
+// rateLimitExceeded is the text of the status 429.
+const rateLimitExceeded = "rate limit exceeded"
+
 type httpReqCtxKey struct{}
 
 // BlockingStatus represents the current blocking status
@@ -49,6 +52,9 @@ type Querier interface {
 	Query(
 		ctx context.Context, serverHost string, clientIP net.IP, question string, qType dns.Type,
 	) (*model.Response, error)
+	// Refuse counts a request that holds no query for the rate limit of its client, as a query
+	// would be counted. The error is model.ErrRateLimited when the client is over its limit.
+	Refuse(ctx context.Context, serverHost string, clientIP net.IP) error
 }
 
 type CacheControl interface {
@@ -63,10 +69,17 @@ type StatsProvider interface {
 	Stats() stats.Result
 }
 
-func RegisterOpenAPIEndpoints(router chi.Router, impl StrictServerInterface) {
+func RegisterOpenAPIEndpoints(router chi.Router, impl *OpenAPIInterfaceImpl) {
 	middleware := []StrictMiddlewareFunc{ctxWithHTTPRequestMiddleware}
 
-	HandlerFromMuxWithBaseURL(NewStrictHandler(impl, middleware), router, "/api")
+	options := StrictHTTPServerOptions{
+		RequestErrorHandlerFunc: impl.refuseRequest,
+		ResponseErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		},
+	}
+
+	HandlerFromMuxWithBaseURL(NewStrictHandlerWithOptions(impl, middleware, options), router, "/api")
 }
 
 func ctxWithHTTPRequestMiddleware(handler StrictHandlerFunc, operationID string) StrictHandlerFunc {
@@ -168,12 +181,24 @@ func (i *OpenAPIInterfaceImpl) ListRefresh(ctx context.Context,
 	return ListRefresh200Response{}, nil
 }
 
-func (i *OpenAPIInterfaceImpl) Query(ctx context.Context, request QueryRequestObject) (QueryResponseObject, error) {
-	qType := dns.Type(dns.StringToType[request.Body.Type])
-	if qType == dns.Type(dns.TypeNone) {
-		return Query400TextResponse(fmt.Sprintf("unknown query type '%s'", request.Body.Type)), nil
+// refuseRequest answers a request whose body cannot be read with the status 400. Of the API only
+// a query has a body: it takes a token of the rate limit like one that can be read.
+func (i *OpenAPIInterfaceImpl) refuseRequest(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(i.querier.Refuse(r.Context(), r.Host, i.clientIP(r)), model.ErrRateLimited) {
+		writeErr := Query429TextResponse(rateLimitExceeded).VisitQueryResponse(w)
+		util.LogOnError(r.Context(), "can't write the response: ", writeErr)
+
+		return
 	}
 
+	http.Error(w, err.Error(), http.StatusBadRequest)
+}
+
+func (i *OpenAPIInterfaceImpl) clientIP(httpReq *http.Request) net.IP {
+	return util.HTTPClientIP(httpReq, i.trustedProxies...)
+}
+
+func (i *OpenAPIInterfaceImpl) Query(ctx context.Context, request QueryRequestObject) (QueryResponseObject, error) {
 	var (
 		serverHost string
 		clientIP   net.IP
@@ -182,12 +207,22 @@ func (i *OpenAPIInterfaceImpl) Query(ctx context.Context, request QueryRequestOb
 	httpReq, ok := ctx.Value(httpReqCtxKey{}).(*http.Request)
 	if ok {
 		serverHost = httpReq.Host
-		clientIP = util.HTTPClientIP(httpReq, i.trustedProxies...)
+		clientIP = i.clientIP(httpReq)
+	}
+
+	qType := dns.Type(dns.StringToType[request.Body.Type])
+	if qType == dns.Type(dns.TypeNone) {
+		// no query to ask, and a token of the rate limit all the same
+		if errors.Is(i.querier.Refuse(ctx, serverHost, clientIP), model.ErrRateLimited) {
+			return Query429TextResponse(rateLimitExceeded), nil
+		}
+
+		return Query400TextResponse(fmt.Sprintf("unknown query type '%s'", request.Body.Type)), nil
 	}
 
 	resp, err := i.querier.Query(ctx, serverHost, clientIP, dns.Fqdn(request.Body.Query), qType)
 	if errors.Is(err, model.ErrRateLimited) {
-		return Query429TextResponse("rate limit exceeded"), nil
+		return Query429TextResponse(rateLimitExceeded), nil
 	}
 
 	if err != nil {

@@ -380,6 +380,69 @@ func (_c *MockQuerier_Query_Call) RunAndReturn(run func(ctx context.Context, ser
 	return _c
 }
 
+// Refuse provides a mock function for the type MockQuerier
+func (_mock *MockQuerier) Refuse(ctx context.Context, serverHost string, clientIP net.IP) error {
+	ret := _mock.Called(ctx, serverHost, clientIP)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Refuse")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, net.IP) error); ok {
+		r0 = returnFunc(ctx, serverHost, clientIP)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockQuerier_Refuse_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Refuse'
+type MockQuerier_Refuse_Call struct {
+	*mock.Call
+}
+
+// Refuse is a helper method to define mock.On call
+//   - ctx context.Context
+//   - serverHost string
+//   - clientIP net.IP
+func (_e *MockQuerier_Expecter) Refuse(ctx interface{}, serverHost interface{}, clientIP interface{}) *MockQuerier_Refuse_Call {
+	return &MockQuerier_Refuse_Call{Call: _e.mock.On("Refuse", ctx, serverHost, clientIP)}
+}
+
+func (_c *MockQuerier_Refuse_Call) Run(run func(ctx context.Context, serverHost string, clientIP net.IP)) *MockQuerier_Refuse_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 net.IP
+		if args[2] != nil {
+			arg2 = args[2].(net.IP)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockQuerier_Refuse_Call) Return(err error) *MockQuerier_Refuse_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockQuerier_Refuse_Call) RunAndReturn(run func(ctx context.Context, serverHost string, clientIP net.IP) error) *MockQuerier_Refuse_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // NewMockCacheControl creates a new instance of MockCacheControl. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
 // The first argument is typically a *testing.T value.
 func NewMockCacheControl(t interface {
