@@ -6,6 +6,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -77,11 +78,12 @@ func ctxWithHTTPRequestMiddleware(handler StrictHandlerFunc, operationID string)
 }
 
 type OpenAPIInterfaceImpl struct {
-	control      BlockingControl
-	querier      Querier
-	refresher    ListRefresher
-	cacheControl CacheControl
-	stats        StatsProvider
+	control        BlockingControl
+	querier        Querier
+	refresher      ListRefresher
+	cacheControl   CacheControl
+	stats          StatsProvider
+	trustedProxies []*net.IPNet
 }
 
 func NewOpenAPIInterfaceImpl(control BlockingControl,
@@ -89,13 +91,15 @@ func NewOpenAPIInterfaceImpl(control BlockingControl,
 	refresher ListRefresher,
 	cacheControl CacheControl,
 	statsProvider StatsProvider,
+	trustedProxies ...*net.IPNet,
 ) *OpenAPIInterfaceImpl {
 	return &OpenAPIInterfaceImpl{
-		control:      control,
-		querier:      querier,
-		refresher:    refresher,
-		cacheControl: cacheControl,
-		stats:        statsProvider,
+		control:        control,
+		querier:        querier,
+		refresher:      refresher,
+		cacheControl:   cacheControl,
+		stats:          statsProvider,
+		trustedProxies: trustedProxies,
 	}
 }
 
@@ -178,10 +182,14 @@ func (i *OpenAPIInterfaceImpl) Query(ctx context.Context, request QueryRequestOb
 	httpReq, ok := ctx.Value(httpReqCtxKey{}).(*http.Request)
 	if ok {
 		serverHost = httpReq.Host
-		clientIP = util.HTTPClientIP(httpReq)
+		clientIP = util.HTTPClientIP(httpReq, i.trustedProxies...)
 	}
 
 	resp, err := i.querier.Query(ctx, serverHost, clientIP, dns.Fqdn(request.Body.Query), qType)
+	if errors.Is(err, model.ErrRateLimited) {
+		return Query429TextResponse("rate limit exceeded"), nil
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("query failed for '%s' (type %s): %w", request.Body.Query, request.Body.Type, err)
 	}

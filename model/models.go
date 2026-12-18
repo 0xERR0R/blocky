@@ -2,6 +2,7 @@ package model
 
 //go:generate go tool go-enum -f=$GOFILE --marshal --names
 import (
+	"errors"
 	"net"
 	"time"
 
@@ -45,9 +46,9 @@ func (t ResponseType) ToExtendedErrorCode() uint16 {
 	// protection is operator policy, so it reports as Blocked.
 	case ResponseTypeREBIND:
 		return dns.ExtendedErrorCodeBlocked
-	// EdeResolver sits above the DNSSEC resolver and rewrites the EDE option from
-	// the response type, so this must reproduce the code the DNSSEC resolver sets
-	// on its SERVFAIL; mapping it to anything else would overwrite Bogus (6).
+	// The DNSSEC resolver sets the EDE option of its SERVFAIL itself, with the code
+	// that says why validation failed, and EdeResolver, which sits above it, leaves
+	// that option in place. This is the code for a BOGUS response without one.
 	case ResponseTypeBOGUS:
 		return dns.ExtendedErrorCodeDNSBogus
 	case ResponseTypeFILTERED:
@@ -79,6 +80,10 @@ type Response struct {
 // )
 type RequestProtocol uint8
 
+// ErrRateLimited is the error of a query that the rate limiter dropped. Its client gets no
+// reply, or the HTTP status 429 where the transport owes it a response.
+var ErrRateLimited = errors.New("client rate-limited")
+
 // Request represents client's DNS request
 type Request struct {
 	ClientIP        net.IP
@@ -87,4 +92,8 @@ type Request struct {
 	ClientNames     []string
 	Req             *dns.Msg
 	RequestTS       time.Time
+	// AskedAgain says that the request is sent to the upstream once more because the response
+	// that came for it failed DNSSEC validation: a cache does not answer it with the response
+	// that it holds, and holds the new one in its place
+	AskedAgain bool
 }

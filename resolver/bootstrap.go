@@ -250,15 +250,25 @@ func (b *Bootstrap) dialContext(ctx context.Context, network, addr string) (net.
 func (b *Bootstrap) resolve(ctx context.Context, hostname string, qTypes []dns.Type) (ips []net.IP, err error) {
 	ips = make([]net.IP, 0, len(qTypes))
 
+	var failureReplies error
+
 	for _, qType := range qTypes {
 		qIPs, qErr := b.resolveType(ctx, hostname, qType)
-		if qErr != nil {
+
+		switch {
+		case errors.Is(qErr, errFailureReply):
+			failureReplies = multierror.Append(failureReplies, qErr)
+		case qErr != nil:
 			err = multierror.Append(err, qErr)
-
-			continue
+		default:
+			ips = append(ips, qIPs...)
 		}
+	}
 
-		ips = append(ips, qIPs...)
+	// A failure reply for one address family leaves the host the addresses of the other. Without
+	// an address the lookup failed: that is not a host without addresses.
+	if len(ips) == 0 && failureReplies != nil {
+		err = multierror.Append(err, failureReplies)
 	}
 
 	if err == nil && len(ips) == 0 {
@@ -284,6 +294,10 @@ func (b *Bootstrap) resolveType(ctx context.Context, hostname string, qType dns.
 	}
 
 	rsp, err := b.resolver.Resolve(ctx, &req)
+	if err == nil && isFailure(rsp) {
+		err = failureError(rsp.Res.Rcode)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("DNS query failed for %s (type %s): %w", hostname, qType, err)
 	}

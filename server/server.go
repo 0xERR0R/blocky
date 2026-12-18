@@ -653,9 +653,10 @@ func createQueryResolver(
 		// chain below it
 		resolver.NewRebindingProtectionResolver(cfg.RebindingProtection),
 		blocking,
-		dnssecResolver, // DNSSEC validation BEFORE caching - validates all responses before they are cached
+		// Validate the upstream AAAA and A inputs, including on cache hits, before synthesis.
+		resolver.NewDNS64Resolver(cfg.DNS64),
+		dnssecResolver,
 		cachingResolver,
-		resolver.NewDNS64Resolver(cfg.DNS64), // DNS64 synthesis AFTER caching
 		resolver.NewECSResolver(cfg.ECS),
 		condUpstream,
 		resolver.NewSpecialUseDomainNamesResolver(cfg.SUDN),
@@ -936,9 +937,11 @@ func newRequestFromDNS(ctx context.Context, rw dns.ResponseWriter, msg *dns.Msg)
 	return newRequest(ctx, clientIP, clientID, protocol, msg)
 }
 
-func newRequestFromHTTP(ctx context.Context, req *http.Request, msg *dns.Msg) (context.Context, *model.Request) {
+func newRequestFromHTTP(
+	ctx context.Context, req *http.Request, msg *dns.Msg, trusted ...*net.IPNet,
+) (context.Context, *model.Request) {
 	protocol := model.RequestProtocolTCP
-	clientIP := util.HTTPClientIP(req)
+	clientIP := util.HTTPClientIP(req, trusted...)
 
 	clientID := strings.ToValidUTF8(chi.URLParam(req, "clientID"), "")
 	if clientID == "" {
@@ -959,24 +962,40 @@ type msgWriter interface {
 	WriteMsg(msg *dns.Msg) error
 }
 
-func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWriter) {
-	response, err := s.resolve(ctx, request)
+// handleReq writes the reply to request to w. It reports whether the rate limiter dropped the
+// query: there is no reply then, which a transport that owes its client a response says itself.
+func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWriter) (dropped bool) {
+	// The resolver chain mutates request.Req in place, so capture what the client itself asked for
+	// up front: every reply is formed for that, not for the mutated request.
+	query := newClientQuery(request)
+
+	response, err := s.resolveQuery(ctx, request, query)
 	switch {
-	case errors.Is(err, resolver.ErrRateLimited):
-		return
+	case errors.Is(err, model.ErrRateLimited):
+		return true
 	case err != nil:
 		log.FromCtx(ctx).Error("error on processing request:", err)
-		m := new(dns.Msg)
-		m.SetRcode(request.Req, dns.RcodeServerFailure)
-		err := w.WriteMsg(m)
+
+		err := w.WriteMsg(query.failureReply())
 		util.LogOnError(ctx, "can't write message: ", err)
 	default:
 		err := w.WriteMsg(response.Res)
 		util.LogOnError(ctx, "can't write message: ", err)
 	}
+
+	return false
 }
 
-func (s *Server) resolve(ctx context.Context, request *model.Request) (response *model.Response, rerr error) {
+// resolve returns the response to request, formed for the query as the client sent it.
+func (s *Server) resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
+	return s.resolveQuery(ctx, request, newClientQuery(request))
+}
+
+// resolveQuery returns the response to request, formed for query: request as it was before the
+// resolver chain got it.
+func (s *Server) resolveQuery(
+	ctx context.Context, request *model.Request, query clientQuery,
+) (response *model.Response, rerr error) {
 	defer func() {
 		if val := recover(); val != nil {
 			rerr = fmt.Errorf("panic occurred: %v", val)
@@ -991,36 +1010,32 @@ func (s *Server) resolve(ctx context.Context, request *model.Request) (response 
 
 	defer cancel()
 
-	// The resolver chain mutates request.Req in place, so capture what the client itself asked for
-	// up front: the response is normalized against that, not the mutated request.
-	query := newClientQuery(request)
-
-	// Blocky doesn't implement DNS Cookies (RFC 7873), so a Server Cookie a client returns is one
-	// an upstream issued and blocky can neither validate nor reissue it. Forwarding it is worse
-	// than dropping it: it is likely to reach a different upstream than the one that issued it
-	// (`parallel_best` picks at random), which can't validate it either and may answer BADCOOKIE.
-	// The OPT record itself is kept, since it still carries the DO bit and the buffer size the
-	// client advertised.
-	util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_COOKIE](request.Req)
+	// An option that is between two hosts only (a DNS Cookie, a TCP keepalive timeout, padding,
+	// NSID) is not sent on to an upstream, which is another host. The OPT record and its other
+	// options are kept. Every query that a resolver makes for the client is made from this one.
+	util.RemoveEdns0HopOptions(request.Req)
 
 	switch {
-	case len(request.Req.Question) == 0:
+	case len(request.Req.Question) != 1:
 		m := new(dns.Msg)
 		m.SetRcode(request.Req, dns.RcodeFormatError)
 
-		log.FromCtx(ctx).Error("query has no questions")
+		log.FromCtx(ctx).Debug("expected exactly one DNS question")
 
 		response = &model.Response{Res: m, RType: model.ResponseTypeCUSTOMDNS, Reason: "CUSTOM DNS"}
 	default:
 		var err error
 
+		// An error means that there is no reply: an upstream's failure reply is a response
 		response, err = s.queryResolver.Resolve(ctx, request)
 		if err != nil {
-			if upstreamErr, ok := errors.AsType[*resolver.UpstreamServerError](err); ok {
-				response = &model.Response{Res: upstreamErr.Msg, RType: model.ResponseTypeRESOLVED, Reason: upstreamErr.Error()}
-			} else {
-				return nil, fmt.Errorf("query resolution failed: %w", err)
-			}
+			return nil, fmt.Errorf("query resolution failed: %w", err)
+		}
+
+		// a reply to another question is not passed on under the client's
+		if !query.asked(response.Res) {
+			return nil, fmt.Errorf("query resolution ended with a reply to another question: %s",
+				util.QuestionToString(response.Res.Question))
 		}
 	}
 

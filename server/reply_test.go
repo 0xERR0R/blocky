@@ -1,0 +1,139 @@
+package server
+
+import (
+	"context"
+	"net"
+	"time"
+
+	"github.com/0xERR0R/blocky/config"
+	"github.com/0xERR0R/blocky/model"
+	"github.com/0xERR0R/blocky/resolver"
+	"github.com/0xERR0R/blocky/util"
+	"github.com/miekg/dns"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/stretchr/testify/mock"
+)
+
+var _ = Describe("The reply to a client", func() {
+	// silent returns an upstream that sends nothing a client can read: no reply
+	silent := func() config.Upstream {
+		return resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(*dns.Msg) *dns.Msg { return nil }).Start()
+	}
+
+	// answering returns an upstream that answers every query with an address
+	answering := func() config.Upstream {
+		return resolver.NewMockUDPUpstreamServer().WithAnswerRR("www.example.net. 300 IN A 192.0.2.1").Start()
+	}
+
+	Describe("is formed for the query as the client sent it", func() {
+		It("has the ID, the opcode, the RD and CD bits and the question of the query", func() {
+			request := &model.Request{Req: util.NewMsgWithQuestion("WwW.ExAmPlE.NeT.", dns.Type(dns.TypeA))}
+			request.Req.Id = 4711
+			request.Req.CheckingDisabled = true
+
+			// a message that an upstream or a resolver of the chain left in another state
+			res := new(dns.Msg)
+			res.Id = 1
+			res.Opcode = dns.OpcodeNotify
+			res.Zero = true
+			res.Question = []dns.Question{{Name: "www.example.net.", Qtype: dns.TypeA, Qclass: dns.ClassINET}}
+
+			newClientQuery(request).normalizeResponse(res)
+
+			Expect(res.Id).Should(Equal(uint16(4711)))
+			Expect(res.Response).Should(BeTrue())
+			Expect(res.Opcode).Should(Equal(dns.OpcodeQuery))
+			Expect(res.Zero).Should(BeFalse())
+			Expect(res.RecursionDesired).Should(BeTrue())
+			Expect(res.CheckingDisabled).Should(BeTrue())
+			Expect(res.Question).Should(Equal(request.Req.Question))
+		})
+
+		It("has no question when the query has none", func(ctx context.Context) {
+			r := serveUDP(ctx, testConfig(answering()))(new(dns.Msg))
+
+			Expect(r.Rcode).Should(Equal(dns.RcodeFormatError))
+			Expect(r.Question).Should(BeEmpty())
+		})
+
+		It("has the name as the client spelled it when a conditional upstream answered", func(ctx context.Context) {
+			cfg := testConfig(silent())
+			cfg.Conditional.Mapping.Upstreams = map[string][]config.Upstream{"example.net": {answering()}}
+
+			q := util.NewMsgWithQuestion("WwW.ExAmPlE.NeT.", dns.Type(dns.TypeA))
+			r := serveUDP(ctx, cfg)(q)
+
+			Expect(r.Rcode).Should(Equal(dns.RcodeSuccess))
+			Expect(r.Answer).Should(HaveLen(1))
+			Expect(r.Question).Should(Equal(q.Question))
+		})
+	})
+
+	// What the resolver chain returns is the reply only if it has the question of the query. The
+	// client's spelling is restored in such a reply, and no other message leaves under the
+	// client's question.
+	DescribeTable("is the server's own SERVFAIL when the resolver chain ends with a reply to another question",
+		func(ctx context.Context, other func(reply *dns.Msg)) {
+			chain := resolver.NewMockChainedResolver(GinkgoT())
+			chain.EXPECT().Resolve(mock.Anything, mock.Anything).RunAndReturn(
+				func(_ context.Context, req *model.Request) (*model.Response, error) {
+					reply, err := util.NewMsgWithAnswer("www.example.net.", 300, dns.Type(dns.TypeA), "192.0.2.1")
+					if err != nil {
+						return nil, err
+					}
+
+					reply.SetReply(req.Req)
+					other(reply)
+
+					return &model.Response{Res: reply, RType: model.ResponseTypeRESOLVED, Reason: "RESOLVED"}, nil
+				})
+
+			s := &Server{
+				queryResolver: chain,
+				cfg:           &config.Config{Upstreams: config.Upstreams{Timeout: config.Duration(time.Second)}},
+			}
+
+			q := util.NewMsgWithQuestion("WwW.ExAmPlE.NeT.", dns.Type(dns.TypeA))
+			w := new(recordingWriter)
+
+			ctx, request := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolUDP, q)
+			s.handleReq(ctx, request, w)
+
+			Expect(w.reply.Rcode).Should(Equal(dns.RcodeServerFailure))
+			Expect(w.reply.Answer).Should(BeEmpty())
+			Expect(w.reply.Question).Should(Equal(q.Question))
+		},
+		Entry("for another name", func(reply *dns.Msg) { reply.Question[0].Name = "other.example.net." }),
+		Entry("for another type", func(reply *dns.Msg) { reply.Question[0].Qtype = dns.TypeAAAA }),
+		Entry("for another class", func(reply *dns.Msg) { reply.Question[0].Qclass = dns.ClassCHAOS }),
+		Entry("without a question", func(reply *dns.Msg) { reply.Question = nil }),
+		Entry("with a second question", func(reply *dns.Msg) { reply.Question = append(reply.Question, reply.Question[0]) }),
+	)
+
+	DescribeTable("is the server's own SERVFAIL, formed as every other reply, when the query can't be resolved",
+		func(ctx context.Context, edns, conditional bool) {
+			cfg := testConfig(silent())
+			if conditional {
+				cfg = testConfig(answering())
+				cfg.Conditional.Mapping.Upstreams = map[string][]config.Upstream{"example.net": {silent()}}
+			}
+
+			q := util.NewMsgWithQuestion("WwW.ExAmPlE.NeT.", dns.Type(dns.TypeA))
+			if edns {
+				q.SetEdns0(1232, false)
+			}
+
+			r := serveUDP(ctx, cfg)(q)
+
+			Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
+			Expect(r.Id).Should(Equal(q.Id))
+			Expect(r.Question).Should(Equal(q.Question))
+			Expect(r.RecursionAvailable).Should(BeTrue())
+			Expect(r.IsEdns0() != nil).Should(Equal(edns))
+		},
+		Entry("with RA and an OPT record for a query that has one", true, false),
+		Entry("with RA and without an OPT record for a query that has none", false, false),
+		Entry("under the name as the client spelled it after a conditional upstream gave no reply", true, true),
+	)
+})

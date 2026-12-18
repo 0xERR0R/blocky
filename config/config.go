@@ -294,6 +294,9 @@ type Config struct {
 	Log log.Config `yaml:"log"`
 	// Listen addresses for DNS, HTTP, HTTPS, and TLS.
 	Ports Ports `yaml:"ports"`
+	// IPs or CIDRs of HTTP proxies trusted to report the original client address.
+	TrustedProxies       []string `yaml:"trustedProxies"`
+	parsedTrustedProxies []*net.IPNet
 	// Minimum TLS version the DoT and DoH servers use to serve encrypted DNS requests.
 	MinTLSServeVer TLSVersion `default:"1.2" yaml:"minTlsServeVersion"`
 	// Path to the TLS certificate file for DoH and DoT; if empty, a self-signed certificate is generated.
@@ -1006,13 +1009,28 @@ func (cfg *Config) migrate(logger *logrus.Entry) bool {
 	return usesDepredOpts
 }
 
+// ParsedTrustedProxies returns the proxy networks validated at configuration load.
+func (cfg *Config) ParsedTrustedProxies() []*net.IPNet { return cfg.parsedTrustedProxies }
+
 func (cfg *Config) validate(logger *logrus.Entry) error {
+	cfg.parsedTrustedProxies = nil
+	for _, entry := range cfg.TrustedProxies {
+		network, err := parseCIDRorIP(entry)
+		if err != nil {
+			return fmt.Errorf("trustedProxies: %w", err)
+		}
+		cfg.parsedTrustedProxies = append(cfg.parsedTrustedProxies, network)
+	}
 	cfg.MinTLSServeVer.validate(logger)
 	cfg.Upstreams.validate(logger)
 
 	// Blocking validation
 	if err := cfg.Blocking.validate(); err != nil {
 		logger.Warn(err)
+	}
+
+	if err := cfg.CustomDNS.validate(); err != nil {
+		return err
 	}
 
 	// DNS64 validation

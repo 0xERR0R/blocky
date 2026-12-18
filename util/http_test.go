@@ -66,6 +66,17 @@ var _ = Describe("HTTP Util", func() {
 	})
 
 	Describe("HTTPClientIP", func() {
+		throughProxies := func(r *http.Request) net.IP {
+			cidrs := []string{"192.168.1.1/32", "70.41.3.18/32", "150.172.238.178/32", "198.51.100.17/32", "2001:db8::1/128"}
+			trusted := make([]*net.IPNet, 0, len(cidrs))
+			for _, cidr := range cidrs {
+				_, network, err := net.ParseCIDR(cidr)
+				Expect(err).NotTo(HaveOccurred())
+				trusted = append(trusted, network)
+			}
+
+			return HTTPClientIP(r, trusted...)
+		}
 		It("extracts the IP from RemoteAddr", func() {
 			r, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
 			Expect(err).Should(Succeed())
@@ -86,14 +97,14 @@ var _ = Describe("HTTP Util", func() {
 			Expect(HTTPClientIP(r)).Should(Equal(ip))
 		})
 
-		It("extracts the IP from the X-Forwarded-For header", func() {
+		It("ignores X-Forwarded-For by default", func() {
 			r, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
 			Expect(err).Should(Succeed())
 
 			ip := net.IPv4bcast
 			r.RemoteAddr = ip.String()
 
-			r.Header.Set("X-Forwarded-For", ip.String())
+			r.Header.Set("X-Forwarded-For", "192.0.2.12")
 
 			Expect(HTTPClientIP(r)).Should(Equal(ip))
 		})
@@ -109,7 +120,16 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("X-Forwarded-For", clientIP.String()+", "+proxy1IP.String()+", "+proxy2IP.String())
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(clientIP))
+		})
+
+		It("stops at the first untrusted hop across repeated header fields", func() {
+			r, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
+			Expect(err).Should(Succeed())
+			r.RemoteAddr = "192.168.1.1:443"
+			r.Header.Add("X-Forwarded-For", "192.0.2.1, 192.0.2.2")
+			r.Header.Add("X-Forwarded-For", "198.51.100.17")
+			Expect(throughProxies(r)).To(Equal(net.ParseIP("192.0.2.2")))
 		})
 
 		It("extracts the first IP from X-Forwarded-For with extra spaces", func() {
@@ -120,7 +140,7 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("X-Forwarded-For", "  "+clientIP.String()+"  , 70.41.3.18 ,  150.172.238.178")
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(clientIP))
 		})
 
 		It("handles IPv6 addresses in X-Forwarded-For", func() {
@@ -133,7 +153,7 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("X-Forwarded-For", clientIP.String()+", "+proxy1IP.String())
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(clientIP))
 		})
 
 		It("falls back to RemoteAddr when X-Forwarded-For is invalid", func() {
@@ -178,7 +198,7 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("Forwarded", "for="+clientIP.String())
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(clientIP))
 		})
 
 		It("extracts IP from Forwarded header with IPv4 and port", func() {
@@ -189,7 +209,7 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("Forwarded", "for=\""+clientIP.String()+":8080\"")
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(clientIP))
 		})
 
 		It("extracts IP from Forwarded header with IPv6 in brackets", func() {
@@ -200,7 +220,7 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("Forwarded", "for=\"["+clientIP.String()+"]\"")
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(clientIP))
 		})
 
 		It("extracts IP from Forwarded header with IPv6 and port", func() {
@@ -211,7 +231,7 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("Forwarded", "for=\"["+clientIP.String()+"]:47011\"")
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(clientIP))
 		})
 
 		It("extracts IP from Forwarded header with multiple parameters", func() {
@@ -222,7 +242,7 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("Forwarded", "for="+clientIP.String()+";proto=http;by=203.0.113.43")
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(clientIP))
 		})
 
 		It("extracts first IP from multiple Forwarded entries", func() {
@@ -234,10 +254,10 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("Forwarded", "for="+clientIP.String()+", for="+proxy1IP.String())
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(clientIP))
 		})
 
-		It("skips unknown value in Forwarded header", func() {
+		It("rejects unknown value in Forwarded header", func() {
 			r, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
 			Expect(err).Should(Succeed())
 
@@ -245,10 +265,10 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("Forwarded", "for=unknown, for="+clientIP.String())
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(net.ParseIP("192.168.1.1")))
 		})
 
-		It("skips obfuscated identifier in Forwarded header", func() {
+		It("rejects obfuscated identifier in Forwarded header", func() {
 			r, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
 			Expect(err).Should(Succeed())
 
@@ -256,10 +276,10 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("Forwarded", "for=_hidden, for="+clientIP.String())
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(net.ParseIP("192.168.1.1")))
 		})
 
-		It("prioritizes Forwarded header over X-Forwarded-For", func() {
+		It("uses the peer for conflicting headers", func() {
 			r, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
 			Expect(err).Should(Succeed())
 
@@ -270,8 +290,7 @@ var _ = Describe("HTTP Util", func() {
 			r.Header.Set("Forwarded", "for="+forwardedIP.String())
 			r.Header.Set("X-Forwarded-For", xffIP.String())
 
-			// Should use Forwarded, not X-Forwarded-For
-			Expect(HTTPClientIP(r)).Should(Equal(forwardedIP))
+			Expect(throughProxies(r)).Should(Equal(net.ParseIP("192.168.1.1")))
 		})
 
 		It("skips non-for parameters in Forwarded header", func() {
@@ -282,10 +301,10 @@ var _ = Describe("HTTP Util", func() {
 			r.RemoteAddr = net.JoinHostPort("192.168.1.1", "12345")
 			r.Header.Set("Forwarded", "proto=http;by=203.0.113.43;for="+clientIP.String())
 
-			Expect(HTTPClientIP(r)).Should(Equal(clientIP))
+			Expect(throughProxies(r)).Should(Equal(clientIP))
 		})
 
-		It("falls back to X-Forwarded-For when Forwarded is invalid", func() {
+		It("uses the peer when one header is invalid", func() {
 			r, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
 			Expect(err).Should(Succeed())
 
@@ -295,7 +314,7 @@ var _ = Describe("HTTP Util", func() {
 			r.Header.Set("Forwarded", "for=unknown")
 			r.Header.Set("X-Forwarded-For", xffIP.String())
 
-			Expect(HTTPClientIP(r)).Should(Equal(xffIP))
+			Expect(throughProxies(r)).Should(Equal(net.ParseIP("192.168.1.1")))
 		})
 	})
 })

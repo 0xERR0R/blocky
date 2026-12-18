@@ -2,8 +2,10 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
+	"slices"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
@@ -528,7 +530,7 @@ var _ = Describe("DNS64Resolver", func() {
 	})
 
 	Describe("RCODE handling", func() {
-		It("should return NXDOMAIN without synthesis", func() {
+		It("preserves the alias and the terminal denial in an A-side NXDOMAIN", func() {
 			request := util.NewMsgWithQuestion("notexist.com.", dns.Type(dns.TypeAAAA))
 
 			aaaaResponse := new(dns.Msg)
@@ -538,6 +540,8 @@ var _ = Describe("DNS64Resolver", func() {
 			aResponse := new(dns.Msg)
 			aResponse.SetReply(aRequest)
 			aResponse.Rcode = dns.RcodeNameError // NXDOMAIN
+			aResponse.Answer = []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: "notexist.com.", Rrtype: dns.TypeCNAME, Class: dns.ClassINET}, Target: "missing.example."}}
+			aResponse.Ns = []dns.RR{&dns.SOA{Hdr: dns.RR_Header{Name: "example.", Rrtype: dns.TypeSOA, Class: dns.ClassINET}}}
 
 			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
 				return req.Req.Question[0].Qtype == dns.TypeAAAA
@@ -551,10 +555,15 @@ var _ = Describe("DNS64Resolver", func() {
 
 			Expect(err).Should(Succeed())
 			Expect(resp.Res.Rcode).Should(Equal(dns.RcodeNameError))
+			Expect(resp.Res.Question).Should(Equal(request.Question))
+			Expect(resp.Res.Id).Should(Equal(request.Id))
+			Expect(resp.Res.Answer).Should(Equal(aResponse.Answer))
+			Expect(resp.Res.Ns).Should(Equal(aResponse.Ns))
+			Expect(aResponse.Question).Should(Equal(aRequest.Question))
 			Expect(resp.Reason).Should(Equal("NXDOMAIN"))
 		})
 
-		It("should treat SERVFAIL as empty response (alternative behavior)", func() {
+		It("returns an A validation failure for the original AAAA question", func() {
 			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
 
 			aaaaResponse := new(dns.Msg)
@@ -564,6 +573,9 @@ var _ = Describe("DNS64Resolver", func() {
 			aResponse := new(dns.Msg)
 			aResponse.SetReply(aRequest)
 			aResponse.Rcode = dns.RcodeServerFailure // SERVFAIL
+			aResponse.SetEdns0(1232, false)
+			ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeDNSBogus}
+			aResponse.IsEdns0().Option = []dns.EDNS0{ede}
 
 			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
 				return req.Req.Question[0].Qtype == dns.TypeAAAA
@@ -576,12 +588,270 @@ var _ = Describe("DNS64Resolver", func() {
 			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
 
 			Expect(err).Should(Succeed())
-			// Should return original empty AAAA response
+			Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+			Expect(resp.Res.Question).Should(Equal(request.Question))
+			Expect(resp.Res.Id).Should(Equal(request.Id))
+			Expect(resp.Res.IsEdns0().Option).Should(ContainElement(ede))
+			Expect(aResponse.Question).Should(Equal(aRequest.Question))
 			Expect(resp.Res.Answer).Should(BeEmpty())
+		})
+
+		// an AAAA record outside the exclusion set
+		upstreamAAAA := &dns.AAAA{
+			Hdr:  dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 300},
+			AAAA: net.ParseIP("2001:db8::1"),
+		}
+
+		DescribeTable("synthesizes from A when the AAAA response has an error RCODE",
+			func(rcode int, aaaaAnswer ...dns.RR) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetRcode(request, rcode)
+				aaaaResponse.Answer = aaaaAnswer
+
+				aRequest := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA))
+				aResponse := new(dns.Msg)
+				aResponse.SetReply(aRequest)
+				aResponse.Answer = []dns.RR{
+					&dns.A{
+						Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+						A:   net.ParseIP("192.0.2.1"),
+					},
+				}
+
+				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+					return req.Req.Question[0].Qtype == dns.TypeAAAA
+				})).Return(&model.Response{Res: aaaaResponse}, nil)
+
+				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+					return req.Req.Question[0].Qtype == dns.TypeA
+				})).Return(&model.Response{Res: aResponse}, nil)
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				Expect(err).Should(Succeed())
+				Expect(resp.RType).Should(Equal(model.ResponseTypeSYNTHESIZED))
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Res.Answer).Should(HaveLen(1))
+				Expect(resp.Res.Answer[0].(*dns.AAAA).AAAA.String()).Should(Equal("64:ff9b::c000:201"))
+			},
+			Entry("FORMERR", dns.RcodeFormatError),
+			Entry("NOTIMP", dns.RcodeNotImplemented),
+			Entry("REFUSED", dns.RcodeRefused),
+			Entry("FORMERR, with an AAAA record in the answer", dns.RcodeFormatError, upstreamAAAA),
+			Entry("NOTIMP, with an AAAA record in the answer", dns.RcodeNotImplemented, upstreamAAAA),
+			Entry("REFUSED, with an AAAA record in the answer", dns.RcodeRefused, upstreamAAAA),
+		)
+
+		It("returns the AAAA response with its RCODE when there is no A record either", func() {
+			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+			aaaaResponse := new(dns.Msg)
+			aaaaResponse.SetRcode(request, dns.RcodeRefused)
+
+			aRequest := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA))
+			aResponse := new(dns.Msg)
+			aResponse.SetReply(aRequest)
+
+			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+				return req.Req.Question[0].Qtype == dns.TypeAAAA
+			})).Return(&model.Response{Res: aaaaResponse}, nil)
+
+			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+				return req.Req.Question[0].Qtype == dns.TypeA
+			})).Return(&model.Response{Res: aResponse}, nil)
+
+			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+			Expect(err).Should(Succeed())
+			Expect(resp.Res).Should(Equal(aaaaResponse))
+			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 2)
+		})
+
+		It("returns an AAAA-side NXDOMAIN without querying for A", func() {
+			request := util.NewMsgWithQuestion("notexist.com.", dns.Type(dns.TypeAAAA))
+
+			aaaaResponse := new(dns.Msg)
+			aaaaResponse.SetRcode(request, dns.RcodeNameError)
+
+			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+				return req.Req.Question[0].Qtype == dns.TypeAAAA
+			})).Return(&model.Response{Res: aaaaResponse}, nil)
+
+			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+			Expect(err).Should(Succeed())
+			Expect(resp.Res).Should(Equal(aaaaResponse))
+			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 1)
+		})
+
+		It("returns an AAAA validation failure without querying for A", func() {
+			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+			ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeDNSBogus, ExtraText: "no proof"}
+			failure := createServFailResponseDNSSEC(&model.Request{Req: request}, ede.InfoCode, ede.ExtraText)
+
+			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+				return req.Req.Question[0].Qtype == dns.TypeAAAA
+			})).Return(failure, nil)
+
+			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+			Expect(err).Should(Succeed())
+			Expect(resp.RType).Should(Equal(model.ResponseTypeBOGUS))
+			Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+			Expect(resp.Res.IsEdns0().Option).Should(ContainElement(ede))
+			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 1)
+		})
+
+		It("returns an upstream SERVFAIL response without querying for A", func() {
+			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+			// DoH and DoQ upstreams deliver a SERVFAIL as a response, not as an error
+			aaaaResponse := new(dns.Msg)
+			aaaaResponse.SetRcode(request, dns.RcodeServerFailure)
+
+			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+				return req.Req.Question[0].Qtype == dns.TypeAAAA
+			})).Return(&model.Response{Res: aaaaResponse, RType: model.ResponseTypeRESOLVED}, nil)
+
+			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+			Expect(err).Should(Succeed())
+			Expect(resp.RType).Should(Equal(model.ResponseTypeRESOLVED))
+			Expect(resp.Res).Should(Equal(aaaaResponse))
+			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 1)
+		})
+
+		// servfailTo returns an upstream's SERVFAIL reply to query, with an extended DNS error
+		servfailTo := func(query *dns.Msg, ede *dns.EDNS0_EDE) *dns.Msg {
+			reply := new(dns.Msg)
+			reply.SetRcode(query, dns.RcodeServerFailure)
+			reply.SetEdns0(1232, false)
+			reply.IsEdns0().Option = []dns.EDNS0{ede}
+
+			return reply
+		}
+
+		DescribeTable("returns an upstream SERVFAIL of the A query for the original AAAA question",
+			func(aaaaRcode int, changes ...func(aResponse *dns.Msg)) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetRcode(request, aaaaRcode)
+
+				ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}
+
+				var (
+					aResponse *dns.Msg
+					aQuestion []dns.Question
+				)
+
+				m.On("Resolve", mock.Anything).Return(nil, nil)
+				m.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
+					if req.Req.Question[0].Qtype == dns.TypeAAAA {
+						return &model.Response{Res: aaaaResponse}, nil
+					}
+
+					aResponse = servfailTo(req.Req, ede)
+					for _, change := range changes {
+						change(aResponse)
+					}
+
+					aQuestion = slices.Clone(aResponse.Question)
+
+					return &model.Response{Res: aResponse}, nil
+				}
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(resp.Res.Question).Should(Equal(request.Question))
+				Expect(resp.Res.Id).Should(Equal(request.Id))
+				Expect(resp.Res.IsEdns0().Option).Should(ContainElement(ede))
+				Expect(aResponse.Question).Should(Equal(aQuestion))
+			},
+			Entry("after an empty NOERROR", dns.RcodeSuccess),
+			Entry("after REFUSED", dns.RcodeRefused),
+			Entry("with its question in another case", dns.RcodeRefused,
+				func(aResponse *dns.Msg) { aResponse.Question[0].Name = "EXAMPLE.COM." }),
+			Entry("without a question section", dns.RcodeRefused,
+				func(aResponse *dns.Msg) { aResponse.Question = nil }),
+		)
+
+		It("returns the AAAA response when the A query fails without a reply", func() {
+			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+			aaaaResponse := new(dns.Msg)
+			aaaaResponse.SetRcode(request, dns.RcodeRefused)
+
+			m.On("Resolve", mock.Anything).Return(nil, nil)
+			m.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
+				if req.Req.Question[0].Qtype == dns.TypeAAAA {
+					return &model.Response{Res: aaaaResponse}, nil
+				}
+
+				// as when the bootstrap lookup for the upstream finds no address
+				return nil, errors.New("no such host dns.example.net")
+			}
+
+			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+			Expect(err).Should(Succeed())
+			Expect(resp.Res.Rcode).Should(Equal(dns.RcodeRefused))
+			Expect(resp.Res.Question).Should(Equal(request.Question))
+			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 2)
 		})
 	})
 
 	Describe("TTL handling", func() {
+		// RFC 6147 §5.1.7: min(A TTL, TTL of the SOA in the negative AAAA response),
+		// or min(A TTL, 600) when that response has no SOA
+		DescribeTable("limits the TTL by the SOA of the negative AAAA response",
+			func(soaTTL *uint32, aTTL, expected uint32) {
+				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
+
+				aaaaResponse := new(dns.Msg)
+				aaaaResponse.SetReply(request)
+				if soaTTL != nil {
+					aaaaResponse.Ns = []dns.RR{&dns.SOA{
+						Hdr:    dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: *soaTTL},
+						Ns:     "ns.example.com.",
+						Mbox:   "admin.example.com.",
+						Minttl: 3600,
+					}}
+				}
+
+				aResponse := new(dns.Msg)
+				aResponse.SetReply(util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA)))
+				aResponse.Answer = []dns.RR{&dns.A{
+					Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: aTTL},
+					A:   net.ParseIP("192.0.2.1"),
+				}}
+
+				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+					return req.Req.Question[0].Qtype == dns.TypeAAAA
+				})).Return(&model.Response{Res: aaaaResponse}, nil)
+
+				m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
+					return req.Req.Question[0].Qtype == dns.TypeA
+				})).Return(&model.Response{Res: aResponse}, nil)
+
+				resp, err := sut.Resolve(ctx, &model.Request{Req: request})
+
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.Answer).Should(HaveLen(1))
+				Expect(resp.Res.Answer[0].(*dns.AAAA).Hdr.Ttl).Should(Equal(expected))
+			},
+			Entry("SOA TTL below the A TTL", new(uint32(60)), uint32(300), uint32(60)),
+			Entry("SOA TTL above the A TTL", new(uint32(900)), uint32(300), uint32(300)),
+			Entry("SOA TTL above 600", new(uint32(900)), uint32(3600), uint32(900)),
+			Entry("no SOA, A TTL above 600", nil, uint32(3600), uint32(600)),
+			Entry("no SOA, A TTL below 600", nil, uint32(300), uint32(300)),
+		)
+
 		When("multiple A records with different TTLs", func() {
 			It("should use minimum TTL for all AAAA records", func() {
 				request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
@@ -706,17 +976,17 @@ var _ = Describe("DNS64Resolver", func() {
 	})
 
 	Describe("DNSSEC flag handling", func() {
-		It("should copy DO bit from AAAA query to A query", func() {
+		It("uses the original client view and DNSSEC flags for the A query", func() {
 			request := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeAAAA))
 			request.SetEdns0(4096, true) // Set DO=1
 
 			aaaaResponse := new(dns.Msg)
 			aaaaResponse.SetReply(request)
 
-			var capturedAReq *dns.Msg
+			var capturedAReq *model.Request
 			m.On("Resolve", mock.MatchedBy(func(req *model.Request) bool {
 				if req.Req.Question[0].Qtype == dns.TypeA {
-					capturedAReq = req.Req
+					capturedAReq = req
 
 					return true
 				}
@@ -724,11 +994,14 @@ var _ = Describe("DNS64Resolver", func() {
 				return req.Req.Question[0].Qtype == dns.TypeAAAA
 			})).Return(&model.Response{Res: aaaaResponse}, nil).Twice()
 
-			_, err := sut.Resolve(ctx, &model.Request{Req: request})
+			original := &model.Request{Req: request, ClientNames: []string{"office"}, AskedAgain: true}
+			_, err := sut.Resolve(ctx, original)
 			Expect(err).Should(Succeed())
 
 			Expect(capturedAReq).ShouldNot(BeNil())
-			opt := capturedAReq.IsEdns0()
+			Expect(capturedAReq.ClientNames).Should(Equal(original.ClientNames))
+			Expect(capturedAReq.AskedAgain).Should(BeTrue())
+			opt := capturedAReq.Req.IsEdns0()
 			Expect(opt).ShouldNot(BeNil())
 			Expect(opt.Do()).Should(BeTrue()) // DO bit copied
 		})
@@ -761,7 +1034,7 @@ var _ = Describe("DNS64Resolver", func() {
 			resp, err := sut.Resolve(ctx, &model.Request{Req: request})
 
 			Expect(err).Should(Succeed())
-			Expect(resp.Res.AuthenticatedData).Should(BeFalse()) // AD bit cleared (non-validating mode)
+			Expect(resp.Res.AuthenticatedData).Should(BeFalse()) // AD bit cleared (the synthesized RRset is unsigned)
 		})
 
 		It("should copy AA and RA bits from A response", func() {
@@ -1006,9 +1279,10 @@ var _ = Describe("DNS64Resolver", func() {
 				Expect(err).Should(Succeed())
 				Expect(resp.RType).Should(Equal(model.ResponseTypeSYNTHESIZED))
 
-				// Verify synthesized AAAA has proper TTL (should match A record TTL)
+				// Verify synthesized AAAA has proper TTL: the A record's 1800, limited to
+				// 600 because the AAAA response has no SOA (RFC 6147 §5.1.7)
 				aaaa := resp.Res.Answer[0].(*dns.AAAA)
-				Expect(aaaa.Hdr.Ttl).Should(Equal(uint32(1800)))
+				Expect(aaaa.Hdr.Ttl).Should(Equal(uint32(600)))
 
 				// Verify response is cacheable (has positive TTL)
 				Expect(aaaa.Hdr.Ttl).Should(BeNumerically(">", 0))

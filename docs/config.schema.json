@@ -167,6 +167,26 @@
           "type": "object",
           "description": "Simple domain-to-IP mappings; multiple IPs per domain separated by commas."
         },
+        "clientMapping": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            },
+            "type": "object"
+          },
+          "type": "object",
+          "description": "Per-client domain-to-IP mappings, keyed by client name (wildcards allowed), IP or CIDR\n(several separated by commas). Only the client's most specific entry applies; for each\nname of the subdomain walk it is checked before mapping."
+        },
         "zone": {
           "type": "string",
           "description": "DNS zone file content for more complex record definitions (A, AAAA, CNAME, TXT, SRV, HTTPS, SVCB).",
@@ -601,7 +621,7 @@
               "type": "integer"
             }
           ],
-          "description": "Minimum TTL for cached entries; if the response TTL is smaller, this value is used instead.",
+          "description": "Minimum TTL for cached entries; if the response TTL is smaller, this value is used instead.\nNot used for a response whose answer or authority section has DNSSEC signatures (RRSIG records):\nsuch a response is cached for no longer than the smallest TTL of the records of these two sections.",
           "examples": [
             "30s",
             "1h"
@@ -631,7 +651,7 @@
               "type": "integer"
             }
           ],
-          "description": "TTL for negative responses (NXDOMAIN / empty). Use -1 to disable caching of negative results.",
+          "description": "TTL for negative responses (NXDOMAIN / empty). Use -1 to disable caching of negative results.\nThe limit that minTime describes for a response with DNSSEC signatures applies to a negative result too.",
           "default": "30m",
           "examples": [
             "30s",
@@ -1109,6 +1129,13 @@
       "additionalProperties": false,
       "type": "object",
       "description": "Listen addresses for DNS, HTTP, HTTPS, and TLS."
+    },
+    "trustedProxies": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "description": "IPs or CIDRs of HTTP proxies trusted to report the original client address."
     },
     "minTlsServeVersion": {
       "anyOf": [
@@ -1629,12 +1656,12 @@
         },
         "maxChainDepth": {
           "type": "integer",
-          "description": "Maximum domain label depth for chain of trust validation (DoS protection).",
+          "description": "Maximum number of zones in a chain of trust below its trust anchor (DoS protection).",
           "default": 10
         },
         "cacheExpirationHours": {
           "type": "integer",
-          "description": "How long to cache DNSSEC validation results, in hours.",
+          "description": "How long to cache DNSSEC validation results at most, in hours.",
           "default": 1
         },
         "maxNSEC3Iterations": {
@@ -1644,7 +1671,7 @@
         },
         "maxUpstreamQueries": {
           "type": "integer",
-          "description": "DoS protection: max upstream queries per validation",
+          "description": "DoS protection: max upstream queries that the validation for one client query makes",
           "default": 30
         },
         "clockSkewToleranceSec": {

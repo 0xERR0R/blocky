@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net"
+	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/log"
@@ -16,6 +19,42 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/stretchr/testify/mock"
 )
+
+func TestClientNameFallbackExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rcode int
+		err   error
+		ttl   time.Duration
+	}{
+		{"timeout", 0, context.DeadlineExceeded, time.Minute},
+		{"SERVFAIL", dns.RcodeServerFailure, nil, time.Minute},
+		{"NXDOMAIN", dns.RcodeNameError, nil, time.Hour},
+		{"empty answer", dns.RcodeSuccess, nil, time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := NewWithT(t)
+				sut, err := NewClientNamesResolver(t.Context(), config.ClientLookup{}, defaultUpstreamsConfig, nil)
+				g.Expect(err).To(Succeed())
+				upstream := &mockResolver{}
+				first := &Response{Res: &dns.Msg{Rcode: tc.rcode}}
+				upstream.On("Resolve", mock.Anything).Return(first, tc.err).Once()
+				recovered := &Response{Res: &dns.Msg{Answer: []dns.RR{&dns.PTR{Ptr: "laptop."}}}}
+				upstream.On("Resolve", mock.Anything).Return(recovered, nil)
+				sut.externalResolver = upstream
+
+				const ip = "192.168.178.25"
+				req := newRequestWithClient("example.org.", dns.Type(dns.TypeA), ip)
+				g.Expect(sut.getClientNames(t.Context(), req)).To(Equal([]string{ip}))
+				time.Sleep(tc.ttl - time.Second)
+				g.Expect(sut.getClientNames(t.Context(), req)).To(Equal([]string{ip}))
+				time.Sleep(2 * time.Second)
+				g.Expect(sut.getClientNames(t.Context(), req)).To(Equal([]string{"laptop"}))
+			})
+		})
+	}
+}
 
 var _ = Describe("ClientResolver", Label("clientNamesResolver"), func() {
 	var (
@@ -356,6 +395,28 @@ var _ = Describe("ClientResolver", Label("clientNamesResolver"), func() {
 					Expect(request.ClientNames).Should(ConsistOf("192.168.178.25"))
 				})
 			})
+			DescribeTable("should use fallback for client name, and log that the lookup failed, when the upstream answers it with a failure reply",
+				func(rcode int, logged string) {
+					failed := new(dns.Msg)
+					failed.Rcode = rcode
+
+					clientMockResolver := &mockResolver{}
+					clientMockResolver.On("Resolve", mock.Anything).Return(&Response{Res: failed}, nil)
+					sut.externalResolver = clientMockResolver
+
+					logger, hook := log.NewMockEntry()
+					ctx, _ = log.NewCtx(ctx, logger)
+
+					request := newRequestWithClient("google.de.", dns.Type(dns.TypeA), "192.168.178.25")
+					Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+
+					Expect(request.ClientNames).Should(ConsistOf("192.168.178.25"))
+					Expect(hook.Messages).Should(ContainElement(logged))
+				},
+				Entry("SERVFAIL", dns.RcodeServerFailure, "can't resolve client name: the upstream answered SERVFAIL"),
+				Entry("REFUSED", dns.RcodeRefused, "can't resolve client name: the upstream answered REFUSED"),
+				Entry("NOTIMP", dns.RcodeNotImplemented, "can't resolve client name: the upstream answered NOTIMP"),
+			)
 
 			When("Client has no IP", func() {
 				BeforeEach(func() {

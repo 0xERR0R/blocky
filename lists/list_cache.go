@@ -5,9 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
-	"sync/atomic"
 
 	"github.com/sirupsen/logrus"
 
@@ -16,13 +16,10 @@ import (
 	"github.com/0xERR0R/blocky/evt"
 	"github.com/0xERR0R/blocky/lists/parsers"
 	"github.com/0xERR0R/blocky/log"
-	"github.com/ThinkChaos/parcour"
-	"github.com/ThinkChaos/parcour/jobgroup"
 )
 
 const (
-	groupProducersBufferCap = 1000
-	regexWarningThreshold   = 500
+	regexWarningThreshold = 500
 
 	logFieldGroup      = "group"
 	logFieldTotalCount = "total_count"
@@ -156,97 +153,101 @@ func (b *ListCache) refresh(ctx context.Context) error {
 		return ctx.Err()
 	}
 
-	unlimitedGrp, _ := jobgroup.WithContext(ctx)
-	defer unlimitedGrp.Close()
-
-	producersGrp := jobgroup.WithMaxConcurrency(unlimitedGrp, b.cfg.Concurrency)
-	defer producersGrp.Close()
-
-	// Only one group retains a replacement cache and its parse buffers at a
-	// time. Producers and consumers remain outside this limit to avoid stalls.
-	groupsGrp := jobgroup.WithMaxConcurrency(unlimitedGrp, 1)
-	defer groupsGrp.Close()
-
-	for group, sources := range b.groupSources {
-		groupsGrp.Go(func(ctx context.Context) error {
-			err := b.createCacheForGroup(producersGrp, unlimitedGrp, group, sources)
-			if err != nil {
-				count := b.groupedCache.ElementCount(group)
-
-				logger := logger().WithFields(logrus.Fields{
-					logFieldGroup:      group,
-					logFieldTotalCount: count,
-				})
-
-				if count == 0 {
-					logger.Warn("Populating of group cache failed, cache will be empty until refresh succeeds")
-				} else {
-					logger.Warn("Populating of group cache failed, using existing cache, if any")
-				}
-
-				return fmt.Errorf("failed to create cache for group %s: %w", group, err)
-			}
-
+	err := forEachListGroup(ctx, b.groupSources, func(group string, sources []config.BytesSource) error {
+		err := b.createCacheForGroup(ctx, group, sources)
+		if err != nil {
 			count := b.groupedCache.ElementCount(group)
 
-			evt.Bus().Publish(evt.BlockingCacheGroupChanged, b.listType, group, count)
-
-			logger().WithFields(logrus.Fields{
+			logger := logger().WithFields(logrus.Fields{
 				logFieldGroup:      group,
 				logFieldTotalCount: count,
-			}).Info("group import finished")
+			})
 
-			return nil
-		})
-	}
+			if count == 0 {
+				logger.Warn("Populating of group cache failed, cache will be empty until refresh succeeds")
+			} else {
+				logger.Warn("Populating of group cache failed, using existing cache, if any")
+			}
 
-	if err := groupsGrp.Wait(); err != nil {
+			return fmt.Errorf("failed to create cache for group %s: %w", group, err)
+		}
+
+		count := b.groupedCache.ElementCount(group)
+
+		evt.Bus().Publish(evt.BlockingCacheGroupChanged, b.listType, group, count)
+
+		logger().WithFields(logrus.Fields{
+			logFieldGroup:      group,
+			logFieldTotalCount: count,
+		}).Info("group import finished")
+
+		return nil
+	})
+	if err != nil {
 		return fmt.Errorf("failed to refresh %s list cache: %w", b.listType, err)
 	}
 
 	return nil
 }
 
+// Build one replacement cache at a time, but isolate each group's failures
+// so that other groups can still publish before errors or panics propagate.
+func forEachListGroup(ctx context.Context, groups map[string][]config.BytesSource,
+	load func(string, []config.BytesSource) error,
+) error {
+	var panics loadPanics
+	var errs []error
+	for group, sources := range groups {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+
+			break
+		}
+		func() {
+			defer panics.capture()
+			if err := load(group, sources); err != nil {
+				errs = append(errs, err)
+			}
+		}()
+	}
+	panics.propagate()
+
+	return errors.Join(errs...)
+}
+
 func (b *ListCache) createCacheForGroup(
-	producersGrp, consumersGrp jobgroup.JobGroup, group string, sources []config.BytesSource,
+	ctx context.Context, group string, sources []config.BytesSource,
 ) error {
 	groupFactory := b.groupedCache.Refresh(group)
 
-	producers := parcour.NewProducersWithBuffer[string](producersGrp, consumersGrp, groupProducersBufferCap)
-	defer producers.Close()
+	var hasEntries bool
+	read := func(i int, source config.BytesSource, hostsChan chan<- string) error {
+		locInfo := fmt.Sprintf("item #%d of group %s", i, group)
 
-	for i, source := range sources {
-		producers.GoProduce(func(ctx context.Context, hostsChan chan<- string) error {
-			locInfo := fmt.Sprintf("item #%d of group %s", i, group)
-
-			opener, err := NewSourceOpener(locInfo, source, b.downloader)
-			if err != nil {
-				return fmt.Errorf("failed to create source opener for %s: %w", locInfo, err)
-			}
-
-			return b.parseFile(ctx, opener, hostsChan)
-		})
-	}
-
-	var hasEntries atomic.Bool
-
-	producers.GoConsume(func(ctx context.Context, ch <-chan string) error {
-		for host := range ch {
-			if groupFactory.AddEntry(host) {
-				hasEntries.Store(true)
-			} else {
-				logger().WithField("host", host).Warn("no list cache was able to use host")
-			}
+		opener, err := NewSourceOpener(locInfo, source, b.downloader)
+		if err != nil {
+			return fmt.Errorf("failed to create source opener for %s: %w", locInfo, err)
 		}
 
-		return nil
+		return b.parseFile(ctx, opener, hostsChan)
+	}
+	err := LoadSources(ctx, sources, b.cfg.Concurrency, read, func(host string) {
+		if groupFactory.AddEntry(host) {
+			hasEntries = true
+		} else {
+			logger().WithField("host", host).Warn("no list cache was able to use host")
+		}
 	})
 
-	err := producers.Wait()
-	if err != nil && !hasEntries.Load() {
-		// Only fail the group if no entries were parsed at all
-		// If we have entries from some sources, proceed even if other sources had errors
-		// Transient errors will be retried on the next refresh cycle
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, errSourceRead) {
+		// Even a nonempty replacement can be just a prefix of one of its sources.
+		return err
+	}
+	if err != nil && !hasEntries {
+		// For other source errors, retain the best-effort import policy.
 		return fmt.Errorf("failed to parse any entries for group %s: %w", group, err)
 	}
 
@@ -272,33 +273,20 @@ func (b *ListCache) seedFromDisk(ctx context.Context) {
 		return
 	}
 
-	unlimitedGrp, _ := jobgroup.WithContext(ctx)
-	defer unlimitedGrp.Close()
+	_ = forEachListGroup(ctx, localSources, func(group string, sources []config.BytesSource) error {
+		if err := b.createCacheForGroup(ctx, group, sources); err != nil {
+			logger().WithError(err).WithField(logFieldGroup, group).Debug("disk seed: skipping group with no usable local data")
 
-	producersGrp := jobgroup.WithMaxConcurrency(unlimitedGrp, b.cfg.Concurrency)
-	defer producersGrp.Close()
+			return nil // best-effort: never fail startup on a seed error
+		}
 
-	groupsGrp := jobgroup.WithMaxConcurrency(unlimitedGrp, 1)
-	defer groupsGrp.Close()
+		logger().WithFields(logrus.Fields{
+			logFieldGroup:      group,
+			logFieldTotalCount: b.groupedCache.ElementCount(group),
+		}).Debug("seeded group cache from disk")
 
-	for group, sources := range localSources {
-		groupsGrp.Go(func(ctx context.Context) error {
-			if err := b.createCacheForGroup(producersGrp, unlimitedGrp, group, sources); err != nil {
-				logger().WithError(err).WithField(logFieldGroup, group).Debug("disk seed: skipping group with no usable local data")
-
-				return nil // best-effort: never fail startup on a seed error
-			}
-
-			logger().WithFields(logrus.Fields{
-				logFieldGroup:      group,
-				logFieldTotalCount: b.groupedCache.ElementCount(group),
-			}).Debug("seeded group cache from disk")
-
-			return nil
-		})
-	}
-
-	_ = groupsGrp.Wait()
+		return nil
+	})
 }
 
 // localSeedSources maps each group's configured sources to the ones loadable without
@@ -338,6 +326,23 @@ func (b *ListCache) localSeedSources(dir string) map[string][]config.BytesSource
 	return out
 }
 
+var errSourceRead = errors.New("list source read failed")
+
+// sourceReader distinguishes incomplete input from errors parsing its contents.
+type sourceReader struct {
+	r   io.Reader
+	err error
+}
+
+func (s *sourceReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		s.err = err
+	}
+
+	return n, err
+}
+
 // downloads file (or reads local file) and writes each line in the file to the result channel
 func (b *ListCache) parseFile(ctx context.Context, opener SourceOpener, resultCh chan<- string) error {
 	count := 0
@@ -359,7 +364,8 @@ func (b *ListCache) parseFile(ctx context.Context, opener SourceOpener, resultCh
 	}
 	defer r.Close()
 
-	p := parsers.AllowErrors(parsers.Hosts(r), b.cfg.MaxErrorsPerSource)
+	source := &sourceReader{r: r}
+	p := parsers.AllowErrors(parsers.Hosts(source), b.cfg.MaxErrorsPerSource)
 	p.OnErr(func(err error) {
 		logger().Warnf("parse error: %s, trying to continue", err)
 	})
@@ -368,21 +374,20 @@ func (b *ListCache) parseFile(ctx context.Context, opener SourceOpener, resultCh
 		return hosts.ForEach(func(host string) error {
 			count++
 
-			// For IPs, we want to ensure the string is the Go representation so that when
-			// we compare responses, a same IP matches, even if it was written differently
-			// in the list. The cheap MightBeIP pre-check avoids calling net.ParseIP on
-			// the vast majority of entries, which are domain names.
-			if parsers.MightBeIP(host) {
-				if ip := net.ParseIP(host); ip != nil {
-					host = ip.String()
-				}
+			select {
+			case resultCh <- canonicalizeIP(host):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-
-			resultCh <- host
-
-			return nil
 		})
 	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if source.err != nil {
+		return fmt.Errorf("%w for %s: %w", errSourceRead, opener, source.err)
+	}
 	if err != nil {
 		// Don't log cancelation: it was caused by another goroutine failing
 		if !errors.Is(err, context.Canceled) {
@@ -402,4 +407,15 @@ func (b *ListCache) parseFile(ctx context.Context, opener SourceOpener, resultCh
 	logger().Info("import succeeded")
 
 	return nil
+}
+
+// canonicalizeIP makes equivalent IP spellings match without parsing ordinary domain names.
+func canonicalizeIP(host string) string {
+	if parsers.MightBeIP(host) {
+		if ip := net.ParseIP(host); ip != nil {
+			return ip.String()
+		}
+	}
+
+	return host
 }

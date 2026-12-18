@@ -31,6 +31,43 @@ func RemoveEdns0Record(msg *dns.Msg) bool {
 	return false
 }
 
+// The EDNS0 option codes of the IANA registry that miekg/dns has no name for
+const (
+	edns0Chain         = 13
+	edns0ReportChannel = 18
+	edns0ZoneVersion   = 19
+)
+
+// isEdns0HopOption reports whether the EDNS0 option with the given code is between the host
+// that sends a message and the one that gets it only, by its RFC: LLQ (RFC 8764), NSID (RFC
+// 5001), EXPIRE (RFC 7314), COOKIE (RFC 7873), edns-tcp-keepalive (RFC 7828), Padding (RFC
+// 7830), CHAIN (RFC 7901), Report-Channel (RFC 9567) and ZONEVERSION (RFC 9660).
+func isEdns0HopOption(code uint16) bool {
+	switch code {
+	case dns.EDNS0LLQ, dns.EDNS0NSID, dns.EDNS0EXPIRE, dns.EDNS0COOKIE, dns.EDNS0TCPKEEPALIVE, dns.EDNS0PADDING,
+		edns0Chain, edns0ReportChannel, edns0ZoneVersion:
+		return true
+	}
+
+	return false
+}
+
+// RemoveEdns0HopOptions removes from the OPT record of the given message the options that are
+// between its sender and its receiver only (see isEdns0HopOption). The OPT record itself is
+// kept, with its other options: one that is not on that list passes.
+func RemoveEdns0HopOptions(msg *dns.Msg) {
+	if msg == nil {
+		return
+	}
+
+	opt := msg.IsEdns0()
+	if opt == nil {
+		return
+	}
+
+	opt.Option = slices.DeleteFunc(opt.Option, func(o dns.EDNS0) bool { return isEdns0HopOption(o.Option()) })
+}
+
 // GetEdns0Option returns the option with the given code from the OPT record in the
 // Extra section of the given message.
 // If the option is not found, nil will be returned.

@@ -423,6 +423,64 @@ var _ = Describe("QueryLoggingResolver", func() {
 				})
 			})
 		})
+		When("log privacy is enabled", func() {
+			BeforeEach(func() {
+				sutConfig = config.QueryLog{
+					Target:           config.Secret(tmpDir.Path),
+					Type:             config.QueryLogTypeCsv,
+					CreationAttempts: 1,
+					CreationCooldown: config.Duration(time.Millisecond),
+				}
+				mockAnswer, _ = util.NewMsgWithAnswer("example.com.", 300, A, "0.0.0.0")
+
+				util.LogPrivacy.Store(true)
+				DeferCleanup(func() { util.LogPrivacy.Store(false) })
+			})
+
+			readLog := func(g Gomega) []string {
+				csvLines, err := readCsv(tmpDir.JoinPath(time.Now().Format("2006-01-02") + "_ALL.log"))
+
+				g.Expect(err).Should(Succeed())
+				g.Expect(csvLines).Should(HaveLen(1))
+
+				return csvLines[0]
+			}
+
+			It("should not write the blocked domain in the response reason", func() {
+				m.ResolveFn = func(context.Context, *Request) (*Response, error) {
+					return &Response{
+						RType: ResponseTypeBLOCKED, Res: mockAnswer,
+						Reason: "BLOCKED (ads: example.com)", ReasonLabel: "BLOCKED (ads)",
+					}, nil
+				}
+
+				Expect(sut.Resolve(ctx, newRequestWithClient("example.com.", A, "192.168.178.25", "client1"))).
+					Should(HaveResponseType(ResponseTypeBLOCKED))
+
+				Eventually(func(g Gomega) {
+					line := readLog(g)
+
+					g.Expect(line[4]).Should(Equal("BLOCKED (ads)"))
+					g.Expect(line[5]).Should(Equal("*******.***."))
+					g.Expect(line[6]).Should(Equal("* (*.*.*.*)"))
+					g.Expect(line[8]).Should(Equal("BLOCKED"))
+					g.Expect(line).ShouldNot(ContainElement(ContainSubstring("example")))
+				}, "1s").Should(Succeed())
+			})
+
+			It("should write a response reason that has no label as it is", func() {
+				m.ResolveFn = func(context.Context, *Request) (*Response, error) {
+					return &Response{RType: ResponseTypeCACHED, Res: mockAnswer, Reason: "CACHED"}, nil
+				}
+
+				Expect(sut.Resolve(ctx, newRequestWithClient("example.com.", A, "192.168.178.25", "client1"))).
+					Should(HaveResponseType(ResponseTypeCACHED))
+
+				Eventually(func(g Gomega) {
+					g.Expect(readLog(g)[4]).Should(Equal("CACHED"))
+				}, "1s").Should(Succeed())
+			})
+		})
 		When("Configuration with specific fields to log", func() {
 			BeforeEach(func() {
 				sutConfig = config.QueryLog{
@@ -794,18 +852,36 @@ var _ = Describe("QueryLoggingResolver", func() {
 			Expect(m.matches(newRequestWithClient("example.com.", A, "192.0.2.11"))).Should(BeFalse())
 		})
 
-		It("matches a CIDR entry only against the client IP", func() {
+		It("matches the same clients as clientGroupsBlock", func() {
 			logger, _ := log.NewMockEntry()
-			m := newIgnoredClients([]string{"192.0.2.0/24"}, logger)
+			entries := []string{"192.0.2.10", "192.0.2.64/28", "nas", "*-ap", "host.example.com"}
+			m := newIgnoredClients(entries, logger)
 
-			Expect(m.matches(newRequestWithClient("example.com.", A, "198.51.100.1", "192.0.2.0/24"))).Should(BeFalse())
+			groups := make(map[string][]string, len(entries))
+			for _, e := range entries {
+				groups[e] = []string{"g"}
+			}
+			blocking := newClientIndex(groups)
+
+			for _, req := range []*Request{
+				newRequestWithClient("example.com.", A, "192.0.2.10"),
+				newRequestWithClient("example.com.", A, "192.0.2.70"),
+				newRequestWithClient("example.com.", A, "192.0.2.80", "NAS"),
+				newRequestWithClient("example.com.", A, "192.0.2.80", "office-ap"),
+				newRequestWithClient("example.com.", A, "192.0.2.80", "host.example.com"),
+				newRequestWithClient("example.com.", A, "192.0.2.80", "laptop"),
+				newRequestWithClient("example.com.", A, "198.51.100.1"),
+			} {
+				_, inGroup := blocking.mostSpecific(req.ClientNames, req.ClientIP)
+				Expect(m.matches(req)).Should(Equal(inGroup), "client %v %v", req.ClientIP, req.ClientNames)
+			}
 		})
 
 		It("warns and skips invalid entries but keeps valid ones", func() {
 			logger, hook := log.NewMockEntry()
 			m := newIgnoredClients([]string{"[", "  ", "printer"}, logger)
 
-			Expect(m.globs).Should(BeEmpty())
+			Expect(m.idx.names).Should(BeEmpty())
 			Expect(m.matches(newRequestWithClient("example.com.", A, "192.0.2.1", "printer"))).Should(BeTrue())
 			Expect(hook.Messages).Should(HaveEach(ContainSubstring("invalid")))
 			Expect(hook.Messages).Should(HaveLen(2))

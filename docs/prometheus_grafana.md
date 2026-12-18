@@ -13,7 +13,7 @@ Following metrics will be exported:
 | blocky_build_info                                | Version number and build info                            |
 | blocky_denylist_cache_entries                    | Gauge of entries in the denylist cache, partitioned by group |
 | blocky_allowlist_cache_entries                   | Gauge of entries in the allowlist cache, partitioned by group |
-| blocky_error_total                               | Counter of total queries that ended in error for any reason |
+| blocky_error_total                               | Counter of total queries that ended in an error, without a response. A reply with which an upstream reports a failure, such as SERVFAIL or REFUSED, is a response, counted by `blocky_response_total` |
 | blocky_query_total                               | Counter of total queries, partitioned by client and DNS request type (A, AAAA, PTR, etc) |
 | blocky_request_duration_seconds                  | Histogram of request duration, partitioned by response type (Blocked, cached, etc)  |
 | blocky_response_total                            | Counter of responses, partitioned by response type (Blocked, cached, etc), DNS response code, and reason |
@@ -43,6 +43,15 @@ Following metrics will be exported:
     group names only (e.g. `BLOCKED (ads)`), **not** the matched rule. The full reason including the
     matched rule (e.g. `BLOCKED (ads: *.docler.com)`) is still available in the [query log](configuration.md#query-logging).
     This avoids unbounded metric cardinality when large deny lists are used.
+
+!!! note "`reason` label for DNSSEC validation failures"
+
+    Responses that fail DNSSEC validation (`response_type="BOGUS"`) have the kind of failure as the `reason`
+    label of `blocky_response_total`: `DNSSEC validation failed: ` followed by the name of the Extended DNS
+    Error of the response, e.g. `DNSSEC validation failed: No Reachable Authority` or
+    `DNSSEC validation failed: DNSSEC Bogus` (see [Validation Results](configuration.md#validation-results)).
+    The one value that the label had before, `DNSSEC validation failed: bogus signatures`, is no longer used.
+    The full reason, such as the lookup that failed, is in the [query log](configuration.md#query-logging).
 
 !!! note "`client` label cardinality"
 

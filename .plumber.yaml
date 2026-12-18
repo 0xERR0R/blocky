@@ -1,0 +1,22 @@
+# Plumber overlay: inherits every control from the CLI's built-in baseline,
+# only the differences for this repository are written here.
+# Run 'plumber config resolve' to see the full effective config.
+extends: plumber:default
+version: '2.0'
+
+github:
+  controls:
+    githubActionMustComeFromAuthorizedSources:
+      # Keep the curated default list and trust the four actions these
+      # workflows already use on top of it.
+      includePlumberDefaults: true
+      trustedGithubActions:
+        - uraimo/run-on-arch-action
+        - yesolutions/mirror-action
+        - amannn/action-semantic-pull-request
+        - JamesIves/github-sponsors-readme-action
+    tagMustBeProtected:
+      # The release tags are v*, covered by the two active tag rulesets
+      # of this repository, so that is the pattern the check reads.
+      namePatterns:
+        - 'v*'

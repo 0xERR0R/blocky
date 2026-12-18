@@ -75,7 +75,8 @@ ports:
 
     !!! note "Writable mounts and file permissions"
 
-        The container runs as the unprivileged user **UID 100**. Any directory Blocky
+        The container runs as the unprivileged user `blocky` (**UID 100**, primary **GID 0**). A
+        named group `blocky` (**GID 100**) is also defined, so `user: "blocky:blocky"` works. Any directory Blocky
         writes to - the query log target, or `loading.downloads.cachePath` - must be
         writable by that user, otherwise Blocky logs a `permission denied` error and
         continues without writing.
@@ -277,3 +278,5 @@ See linked project for installation instructions.
 - [Blocky Visor](https://github.com/JCHHeilmann/blocky-visor) is a static SPA dashboard with live metrics and DNS query testing. Comes with an optional Go sidecar that adds historical analytics based on parsing Blocky's log files, log viewing, and config editing.
 
 - [Blocky Blocking Editor](https://github.com/scambra/blocky-blocking-editor/) is a graphical editor for blocking settings, with support for deny/allow lists, schedules, per-client rules, generating the blocky config. Includes a Docker example deployment, with automatic restart of blocky.
+
+- [Blocky DNS](https://pkg.greelan.net/#os-blocky-greelan) is an [OPNsense](https://opnsense.org/) community plugin that installs Blocky and puts its whole configuration and log in the OPNsense web UI.

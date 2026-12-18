@@ -57,38 +57,28 @@ To configure the DNS server in the FritzBox, please open in the FritzBox web int
 
 When Blocky's HTTP / DoH listener is fronted by a reverse proxy
 (nginx, Traefik, Caddy, HAProxy, ...), the TCP peer Blocky sees is
-the proxy, not the real client. To preserve per-client behavior
-(client groups, query logging, custom DNS rules), Blocky inspects
-forwarding headers in this fixed precedence order:
+the proxy, not the real client. By default Blocky uses the connection address
+and ignores forwarding headers. **When upgrading**, configure the actual proxy
+addresses to keep per-client rate limits, filtering and query logs:
 
-1. **`Forwarded`** (RFC 7239) — the standardized header. The first
-   `for=` parameter wins. Both `for=192.0.2.43` and
-   `for="[2001:db8::1]:8080"` are accepted.
-2. **`X-Forwarded-For`** — the de facto standard. The leftmost IP in
-   the comma-separated list wins (per convention, it is the original
-   client).
-3. **`RemoteAddr`** — direct TCP peer; used when no forwarding header
-   is present.
+```yaml
+trustedProxies:
+  - 192.0.2.10
+  - 2001:db8:1::10/128
+```
 
-The first header found wins; later headers are ignored. So if your
-proxy sets both `Forwarded` and `X-Forwarded-For`, Blocky uses
-`Forwarded`.
-
-!!! warning
-
-    Blocky uses `Forwarded` / `X-Forwarded-For` whenever those
-    headers are present; this is not a separate feature you can
-    enable or disable. If Blocky is reachable directly by clients,
-    they can send these headers themselves and spoof their identity.
-    Ensure Blocky is only reachable through a trusted reverse proxy,
-    or that the proxy strips any incoming `Forwarded` /
-    `X-Forwarded-For` headers and overwrites them with trusted values.
+Only list addresses controlled by your proxies, not client networks. Configure
+the edge proxy to remove incoming `Forwarded` and `X-Forwarded-For` and set one
+from the connection address. Blocky walks the chain from right to left, stopping
+at the first untrusted address. A malformed chain or disagreement between the
+two headers makes Blocky use the connection address instead.
 
 !!! example "nginx"
 
     ```nginx
     location /dns-query {
         proxy_pass http://blocky-backend:4000/dns-query;
+        proxy_set_header Forwarded "";
         proxy_set_header X-Forwarded-For $remote_addr;
     }
     ```
