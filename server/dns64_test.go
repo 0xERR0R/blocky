@@ -9,6 +9,7 @@ import (
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/resolver"
+	"github.com/0xERR0R/blocky/util"
 	"github.com/creasty/defaults"
 	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
@@ -205,4 +206,55 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 		Entry("before the upstream answers", bootstrapThenUpstream),
 		Entry("after the upstream answered", upstreamThenBootstrap),
 	)
+})
+
+// An A lookup that fails is no empty answer: its failure is the reply (RFC 6147 §5.1.6).
+var _ = Describe("DNS64 chain with an upstream that fails the A query", func() {
+	DescribeTable("answers the AAAA query with that failure",
+		func(ctx context.Context, rcode int) {
+			upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+				m := new(dns.Msg)
+				if q.Question[0].Qtype == dns.TypeA {
+					m.Rcode = rcode
+				}
+
+				return m
+			}).Start()
+
+			cfg := testConfig(upstream)
+			cfg.DNS64.Enable = true
+
+			q := util.NewMsgWithQuestion("www.example.org.", dns.Type(dns.TypeAAAA))
+			r := serveUDP(ctx, cfg)(q)
+
+			Expect(r.Rcode).Should(Equal(rcode))
+			Expect(r.Question).Should(Equal(q.Question))
+			Expect(r.Answer).Should(BeEmpty())
+		},
+		Entry("REFUSED", dns.RcodeRefused),
+		Entry("FORMERR", dns.RcodeFormatError),
+		Entry("NOTIMP", dns.RcodeNotImplemented),
+	)
+
+	// No reply is a server failure (RFC 6147 §5.1.3), and no empty answer either.
+	It("answers the AAAA query with SERVFAIL when the A query gets no reply", func(ctx context.Context) {
+		upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+			if q.Question[0].Qtype == dns.TypeA {
+				return nil
+			}
+
+			return new(dns.Msg)
+		}).Start()
+
+		cfg := testConfig(upstream)
+		cfg.DNS64.Enable = true
+		cfg.Upstreams.Timeout = config.Duration(100 * time.Millisecond)
+
+		q := util.NewMsgWithQuestion("www.example.org.", dns.Type(dns.TypeAAAA))
+		r := serveUDP(ctx, cfg)(q)
+
+		Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
+		Expect(r.Question).Should(Equal(q.Question))
+		Expect(r.Answer).Should(BeEmpty())
+	})
 })
