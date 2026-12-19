@@ -1252,8 +1252,8 @@ in time is kept too, and gets Blocky's SERVFAIL at once while it is. Up to 1000 
 The same query is one of a client of the same upstream group, for the same name, type and class, with the same RD, CD
 and DO flags, and with the same client subnet if one goes to the upstream with it (see
 [EDNS Client Subnet options](#edns-client-subnet-options)). The AD flag, the payload size and the letter case of the
-name make no other query. A query in a form that the clients of a resolver do not send (another opcode or EDNS
-version, an EDNS option that Blocky does not know) is kept apart from the ordinary query for its name.
+name make no other query. A query in a form that the clients of a resolver do not send (another opcode, an EDNS
+option that Blocky does not know) is kept apart from the ordinary query for its name.
 
 A failure of the upstreams stands in for the query that would go to them: a query that the cache has an answer for
 gets that answer. A reply that is given again from a kept failure is no reply of an upstream: it has the response
