@@ -1663,11 +1663,15 @@ cache never more than its limit. Prefetching renews an answer with the subnet th
 counts the queries that each subnet's answer is given to on their own (`caching.prefetchThreshold`).
 
 A reply of an upstream whose ECS option names another subnet than its query had is not taken
-([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): that upstream has given no reply to the query.
+([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)), and neither is one with more than one ECS
+option to a query that has the option: that upstream has given no reply to the query. Of a reply to a query without
+the option no ECS option is read.
 
 The reply to a query without an ECS option has none, and the reply to a query with an ECS option has that option
-([RFC 7871 §7.2.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.2)). Its scope is never wider than the network
-within which blocky gives the same answer to another client
+([RFC 7871 §7.2.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.2)). A query that Blocky
+[refuses](#queries-that-blocky-refuses) for its OPT record gets Blocky's own OPT record, without the option, and the
+[health check](#healthcheck) name is answered by a handler of its own, without an OPT record. The scope of the option
+is never wider than the network within which blocky gives the same answer to another client
 ([RFC 7871 §7.2.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.1)):
 
 - the whole prefix, when the option names, with a full prefix, the address of the client that blocky answered: the
@@ -2225,6 +2229,10 @@ A query that Blocky does not serve is refused, on every listener, with the RCODE
   ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1))
 - BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
   ([RFC 6891 §6.1.3](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3))
+- FORMERR for a query with more than one [ECS option](#edns-client-subnet-options): the order of options has no
+  meaning, so none of them is the subnet that the query is for
+  ([RFC 6891 §6.1.2](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.2),
+  [§7](https://www.rfc-editor.org/rfc/rfc6891#section-7))
 
 Such a query is not resolved, and no upstream is asked for it. It takes a token of the
 [rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given

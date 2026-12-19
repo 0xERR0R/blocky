@@ -79,6 +79,13 @@ func newClientQuery(request *model.Request) clientQuery {
 		question = request.Req.Question[0]
 	}
 
+	// A query that is refused for its OPT record is answered with the server's own: no subnet
+	// option is read from a record of another version, or from one that names no one subnet.
+	subnet := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+	if _, refused := resolver.RefusalRcode(request.Req); refused {
+		subnet = nil
+	}
+
 	return clientQuery{
 		id:               request.Req.Id,
 		opcode:           request.Req.Opcode,
@@ -87,7 +94,7 @@ func newClientQuery(request *model.Request) clientQuery {
 		checkingDisabled: request.Req.CheckingDisabled,
 		maxResponseSize:  getMaxResponseSize(request),
 		hadEdns0:         opt != nil,
-		subnet:           util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req),
+		subnet:           subnet,
 		wantsDNSSEC:      do,
 		wantsAD:          do || request.Req.AuthenticatedData,
 		recursionDesired: request.Req.RecursionDesired,

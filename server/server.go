@@ -1093,7 +1093,7 @@ func (s *Server) resolveQuery(
 // OnHealthCheck Handler for docker health check. Just returns OK code without delegating to resolver chain
 func (s *Server) OnHealthCheck(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) {
 	// a query that blocky refuses for its OPT record is answered as for any name
-	if util.HasMultipleOptRecords(request) || util.HasUnsupportedEdns0Version(request) {
+	if _, refused := resolver.RefusalRcode(request); refused {
 		s.OnRequest(ctx, w, request)
 
 		return

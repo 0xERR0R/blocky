@@ -731,7 +731,7 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 					r.cfg, upstreamURL)
 			}
 
-			resp = response
+			resp = takenFor(sent, response)
 			r.logResponse(logger, request, response, ip, rtt)
 
 			return nil
