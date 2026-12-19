@@ -510,7 +510,8 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 		tcpResp, tcpRTT, tcpErr := r.tcpClient.ExchangeContext(ctx, msg, upstreamURL)
 		if tcpErr != nil {
 			return nil, 0, fmt.Errorf(
-				"UDP response question section doesn't match the request and TCP fallback failed: %w", tcpErr)
+				"UDP response question section doesn't match the request and TCP fallback failed: %w", tcpErr,
+			)
 		}
 
 		resp, rtt = tcpResp, tcpRTT
@@ -701,15 +702,10 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 		retry.LastErrorOnly(true),
 		retry.RetryIf(isTimeout),
 		retry.OnRetry(func(n uint, err error) {
-			logger.WithFields(logrus.Fields{
-				logFieldUpstream: r.cfg.String(),
-				"upstream_ip":    ip.String(),
-				"question":       util.QuestionToString(request.Req.Question),
-				"attempt":        fmt.Sprintf("%d/%d", n+1, retryAttempts),
-			}).Debugf("%s, retrying...", err)
-
+			r.logRetry(logger, request, ip, n, err)
 			ips.Next()
-		})).Do(
+		}),
+	).Do(
 		func() error {
 			ip = ips.Current()
 			upstreamURL := r.upstreamClient.fmtURL(ip, r.cfg.Port, r.cfg.Path)
@@ -734,7 +730,8 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 			r.logResponse(logger, request, response, ip, rtt)
 
 			return nil
-		})
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("all %d attempts to resolve via upstream %s failed: %w", retryAttempts, r.cfg.String(), err)
 	}
@@ -765,6 +762,17 @@ func (r *UpstreamResolver) exchange(
 	}
 
 	return response, rtt, err
+}
+
+func (r *UpstreamResolver) logRetry(
+	logger *logrus.Entry, request *model.Request, ip net.IP, n uint, err error,
+) {
+	logger.WithFields(logrus.Fields{
+		logFieldUpstream: r.cfg.String(),
+		"upstream_ip":    ip.String(),
+		"question":       util.QuestionToString(request.Req.Question),
+		"attempt":        fmt.Sprintf("%d/%d", n+1, retryAttempts),
+	}).Debugf("%s, retrying...", err)
 }
 
 func (r *UpstreamResolver) logResponse(
