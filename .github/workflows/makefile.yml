@@ -31,6 +31,9 @@ jobs:
   make:
     name: make
     runs-on: ubuntu-latest
+    env:
+      # Native Linux runner: reuse the E2E job's Go build cache for Blocky too.
+      E2E_PREBUILD: ${{ matrix.make == 'e2e-test' && '1' || '' }}
     strategy:
       matrix:
         make: [build, test, race, docker-build, e2e-test, goreleaser, lint, generate-check]
@@ -61,7 +64,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ${{ steps.go.outputs.GOCACHE }}
-          key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.make }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.make }}-${{ hashFiles('go.mod', 'go.sum') }}${{ env.E2E_PREBUILD && '-static' || '' }}
           restore-keys: |
             gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.make }}-
 
