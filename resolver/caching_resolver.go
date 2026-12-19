@@ -92,7 +92,9 @@ func newCachingResolver(ctx context.Context,
 	}
 
 	configureCaches(ctx, c, &cfg)
-	err := configureExclusions(c, &cfg)
+
+	compiledExclusions, err := cfg.CompileExclude()
+	c.compiledExclusions = compiledExclusions
 
 	if decorator != nil {
 		decorated, err := decorator(c.resultCache)
@@ -144,23 +146,6 @@ func configureCaches(ctx context.Context, c *CachingResolver, cfg *config.Cachin
 	} else {
 		c.resultCache = expirationcache.NewCache[[]byte](ctx, options)
 	}
-}
-
-func configureExclusions(c *CachingResolver, cfg *config.Caching) error {
-	compiled := []*regexp.Regexp{}
-	for _, expStr := range cfg.Exclude {
-		if !strings.HasPrefix(expStr, "/") || !strings.HasSuffix(expStr, "/") {
-			return fmt.Errorf("cache exclusion configuration '%s' fail because of missing slashes", expStr)
-		}
-		re, err := regexp.Compile(strings.TrimSpace(expStr[1 : len(expStr)-1]))
-		if err != nil {
-			return fmt.Errorf("cache exclusion configuration '%s' fail because '%s'", expStr, err.Error())
-		}
-		compiled = append(compiled, re)
-	}
-	c.compiledExclusions = compiled
-
-	return nil
 }
 
 func (r *CachingResolver) reloadCacheEntry(ctx context.Context, cacheKey string) (*[]byte, time.Duration) {
@@ -408,8 +393,9 @@ func (r *CachingResolver) putInCache(
 	ctx context.Context, cacheKey string, request *model.Request, response *model.Response, ttl time.Duration,
 ) {
 	// The response to a request with CD may hold data that failed validation (RFC 4035 §3.2.2),
-	// whether or not the upstream copied the flag into it.
-	if !isCacheableResponseType(response.RType) || request.Req.CheckingDisabled ||
+	// whether or not the upstream copied the flag into it. A failure reply is not kept, and one
+	// with an RCODE above 15 could not even be packed without its OPT record.
+	if !isCacheableResponseType(response.RType) || request.Req.CheckingDisabled || isFailure(response) ||
 		!isResponseCacheable(request.Req, response.Res) || (ttl <= 0 && hasCacheSignatures(response.Res)) {
 		return
 	}
@@ -513,4 +499,5 @@ func (r *CachingResolver) FlushCaches(ctx context.Context) {
 
 	logger.Debug("flush caches")
 	r.resultCache.Clear()
+	r.publishMetricsIfEnabled(evt.CachingResultCacheChanged, r.resultCache.TotalCount())
 }

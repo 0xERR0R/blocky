@@ -878,6 +878,25 @@ var _ = Describe("CachingResolver", func() {
 		})
 	})
 
+	Describe("Failure responses should not be cached", func() {
+		When("Some query returns a failure with an RCODE above 15", func() {
+			BeforeEach(func() {
+				mockAnswer.Rcode = dns.RcodeBadCookie
+			})
+			It("Should pass it on without an attempt to pack it", func() {
+				logger, hook := log.NewMockEntry()
+				logCtx, _ := log.NewCtx(ctx, logger)
+
+				Expect(sut.Resolve(logCtx, newRequest("example.com.", A))).
+					Should(SatisfyAll(
+						HaveResponseType(ResponseTypeRESOLVED),
+						HaveReturnCode(dns.RcodeBadCookie),
+					))
+				Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring("error on packing")))
+			})
+		})
+	})
+
 	Describe("Responses with CD flag should not be cached", func() {
 		When("Some query returns response with CD flag", func() {
 			BeforeEach(func() {
@@ -1397,6 +1416,26 @@ var _ = Describe("CachingResolver", func() {
 				Expect(m.Calls).Should(HaveLen(1))
 				Expect(cacheMock.Calls).Should(HaveLen(2))
 			})
+		})
+	})
+
+	Describe("Flushing the cache", func() {
+		BeforeEach(func() {
+			mockAnswer, _ = util.NewMsgWithAnswer("example.com.", 600, A, "123.122.121.120")
+		})
+
+		It("should publish the new cache size", func() {
+			Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+				Should(HaveResponseType(ResponseTypeRESOLVED))
+
+			totalCacheCount := make(chan int, 1)
+			_ = Bus().SubscribeOnce(CachingResultCacheChanged, func(d int) {
+				totalCacheCount <- d
+			})
+
+			sut.FlushCaches(ctx)
+
+			Expect(totalCacheCount).Should(Receive(Equal(0)))
 		})
 	})
 

@@ -122,6 +122,15 @@ All values in this section are optional.
         - tls
     ```
 
+A client that pads its query over DoT or DoH (the EDNS Padding option,
+[RFC 7830](https://www.rfc-editor.org/rfc/rfc7830)) gets a padded reply: Blocky pads it to a multiple of 468 octets
+([RFC 8467 §4.1](https://www.rfc-editor.org/rfc/rfc8467#section-4.1)). Over DoT the padded reply stays within the
+payload size that the query advertises ([RFC 7830 §4](https://www.rfc-editor.org/rfc/rfc7830#section-4)): where the
+next multiple of 468 is beyond that size the reply is padded up to it, and a reply that has no room for the option is
+not padded. Over DoH that size is ignored ([RFC 8484 §6](https://www.rfc-editor.org/rfc/rfc8484#section-6)). Replies
+over plain DNS are not padded, and neither are replies over DoH when the request reached Blocky over plain HTTP, for
+example behind a proxy that ends TLS ([RFC 7830 §6](https://www.rfc-editor.org/rfc/rfc7830#section-6)).
+
 ## Logging configuration
 
 All logging options are optional.
@@ -190,6 +199,14 @@ This applies to all of them. The default strategy is blocking.
 | upstreams.quic.keepAlivePeriod | duration                             | no        | 15s           | QUIC keep-alive interval to maintain connection.      |
 
 For `init.strategy`, the "init" is testing the given resolvers for each group. The potentially fatal error, depending on the strategy, is if a group has no functional resolvers.
+
+Blocky pads every query that it sends to an upstream over DoT, DoH or DoQ to a multiple of 128 octets (the EDNS Padding
+option, [RFC 8467 §4.1](https://www.rfc-editor.org/rfc/rfc8467#section-4.1)), also the queries that it makes itself,
+such as those for the address of an upstream and those of DNSSEC validation. Over DoT a padded query stays within the
+payload size that it advertises ([RFC 7830 §4](https://www.rfc-editor.org/rfc/rfc7830#section-4)); over DoH and DoQ
+that size is ignored ([RFC 8484 §6](https://www.rfc-editor.org/rfc/rfc8484#section-6),
+[RFC 9250 §4.6](https://www.rfc-editor.org/rfc/rfc9250#section-4.6)). Queries over plain DNS are not padded
+([RFC 7830 §6](https://www.rfc-editor.org/rfc/rfc7830#section-6)).
 
 ### Upstream Groups
 
@@ -354,10 +371,15 @@ and the weighting of `parallel_best` and `random` makes the upstream less likely
 failure is a reply with SERVFAIL, REFUSED or any other RCODE than NOERROR, NXDOMAIN and YXDOMAIN. If none of the
 upstreams that were asked has an answer, the client gets such a reply, with its RCODE and its extended DNS errors:
 that of the upstream that comes first in the configuration of the group, of those that sent one, whichever of them
-answered first. An upstream that answers the test query at startup with SERVFAIL counts as not functional (see
-`upstreams.init.strategy`), whatever protocol it is asked over. With another failure it does not: the test asks for
-`example.com`, a name that the upstream may not be there for, and a reply such as REFUSED says that about the query
-and not about the server.
+answered first. An RCODE above 15, such as BADVERS or BADCOOKIE, is about the exchange between Blocky and the
+upstream ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)): the client gets SERVFAIL for
+it. An upstream that answers the test query at startup with SERVFAIL or with such an RCODE counts as not functional
+(see `upstreams.init.strategy`), whatever protocol it is asked over. With another failure it does not: the test
+asks for `example.com`, a name that the upstream may not be there for, and a reply such as REFUSED says that about
+the query and not about the server.
+
+Blocky reads the reply of an upstream and writes it anew for the client. A reply that it cannot write, such as one
+with an HTTPS or SVCB record whose `alpn` holds an empty identifier, is answered with SERVFAIL and is not cached.
 
 !!! warning
 
@@ -1405,6 +1427,9 @@ You can read the database with the `sqlite3` CLI, DB Browser for SQLite, a Grafa
 
 The `dnstap` target streams structured DNS events to an external collector (e.g. `dnstap-read`, SIEM pipelines). Each resolved client query is sent as a dnstap `CLIENT_RESPONSE` frame containing wire-format query and response messages.
 
+Blocky encodes client names as JSON in the frame's optional `extra` field, for example `{"clientNames":["laptop.example","workstation.example"]}`.
+If a name lookup fails, `clientNames` can contain the client's IP address instead. Blocky omits `extra` when the list is empty.
+
 Set `queryLog.target` to:
 
 - `unix:/var/run/dnstap.sock` — Unix domain socket
@@ -1414,7 +1439,7 @@ Set `queryLog.target` to:
 `queryLog.fields` and `queryLog.logRetentionDays` do not apply (streaming export, not stored rows/files). `queryLog.flushInterval` controls socket write batching.
 
 !!! note
-    dnstap exports full DNS messages. `log.privacy` obfuscation does not apply to dnstap payloads.
+    dnstap exports full DNS messages and client identifiers. `log.privacy` does not obfuscate them, and excluding `clientName` from `queryLog.fields` does not suppress `clientNames`.
 
 !!! note
     sustained non-zero values mean export loss.
@@ -2142,6 +2167,19 @@ DNS64 adds overhead to DNS resolution:
 !!! warning "Enable Caching for DNS64"
     DNS64 without caching will **double** upstream query load (one AAAA + one A per query). Blocky will log a warning if DNS64 is enabled without caching.
 
+## Queries that Blocky refuses
+
+A query that Blocky does not serve is refused, on every listener, with the RCODE that says why:
+
+- FORMERR for a query with more than one OPT record
+  ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1))
+- BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
+  ([RFC 6891 §6.1.3](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3))
+
+Such a query is not resolved, and no upstream is asked for it. It takes a token of the
+[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given
+above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+
 ## Healthcheck
 
 Blocky responds to a dedicated `healthcheck.blocky` DNS query that is
@@ -2149,7 +2187,9 @@ designed for container liveness probes. The handler is registered on
 the DNS listeners created by Blocky (UDP, TCP, DoT) and responds to any
 query type with `NOERROR` and an empty answer section. It does **not**
 go through the resolver chain, so it stays cheap and is unaffected by
-upstream health.
+upstream health. A query for it that Blocky
+[refuses](#queries-that-blocky-refuses) goes through the resolver chain
+and is refused like any other.
 
 !!! example
 

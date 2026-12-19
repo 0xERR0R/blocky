@@ -49,6 +49,10 @@ const (
 	// shared-cache miss can then fetch the full answer over UDP instead of falling back to TCP.
 	upstreamUDPBufferFloor = 1232
 
+	// queryPaddingBlockSize is the block length of a query over an encrypted transport: "Clients
+	// SHOULD pad queries to the closest multiple of 128 octets" (RFC 8467 §4.1).
+	queryPaddingBlockSize = 128
+
 	// transport names as understood by dns.Client.Net
 	transportTCP = "tcp"
 	transportUDP = "udp"
@@ -529,12 +533,6 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 		}
 	}
 
-	if msg.IsEdns0() == nil {
-		// We may have advertised the EDNS0 buffer floor the client never asked for; don't leak the
-		// resulting OPT record back to a client that didn't request EDNS0.
-		util.RemoveEdns0Record(resp)
-	}
-
 	return resp, rtt, nil
 }
 
@@ -557,6 +555,21 @@ func udpRequestWithBufferFloor(msg *dns.Msg) *dns.Msg {
 	}
 
 	return clone
+}
+
+// paddedQuery returns the message to send to an upstream over an encrypted transport: a copy of
+// msg with the EDNS Padding option, and with an OPT record for it if msg has none (RFC 7830 §3).
+// Over DoT it stays within its own payload size; sizeIgnored is for DoH and DoQ (see
+// util.Edns0PaddingLimit).
+func paddedQuery(msg *dns.Msg, sizeIgnored bool) *dns.Msg {
+	query := msg.Copy()
+	if query.IsEdns0() == nil {
+		query.SetEdns0(upstreamUDPBufferFloor, false)
+	}
+
+	util.PadEdns0(query, queryPaddingBlockSize, util.Edns0PaddingLimit(query, sizeIgnored))
+
+	return query
 }
 
 // isReplyTo reports whether reply is the reply of an upstream to query: a response with the
@@ -651,10 +664,11 @@ func (r *UpstreamResolver) testResolve(ctx context.Context) error {
 	// example.com MUST always resolve. See SUDN resolver
 	request := newRequest(exampleDomain, dns.Type(dns.TypeA))
 
-	// Of the failure replies only SERVFAIL fails the test: a server for a local zone answers
-	// REFUSED for the test's name, which says nothing of the server (RFC 1035 §4.1.1).
+	// Of the failure replies only SERVFAIL and an RCODE above 15 fail the test: a server for a
+	// local zone answers REFUSED for the test's name, which says nothing of the server
+	// (RFC 1035 §4.1.1).
 	response, err := r.Resolve(ctx, request)
-	if err == nil && response.Res.Rcode == dns.RcodeServerFailure {
+	if err == nil && (response.Res.Rcode == dns.RcodeServerFailure || response.Res.Rcode > maxHeaderRcode) {
 		err = failureError(response.Res.Rcode)
 	}
 
@@ -703,7 +717,7 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 			ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout.ToDuration())
 			defer cancel()
 
-			response, rtt, err := r.upstreamClient.callExternal(ctx, request.Req, upstreamURL)
+			response, rtt, err := r.exchange(ctx, request.Req, upstreamURL)
 			if err != nil {
 				return fmt.Errorf("can't resolve request via upstream server %s (%s): %w", r.cfg, upstreamURL, err)
 			}
@@ -732,6 +746,25 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 	}
 
 	return &model.Response{Res: resp, Reason: r.reason}, nil
+}
+
+// exchange sends msg to the upstream at upstreamURL, padded if the transport is encrypted. The
+// reply to a query without an OPT record is returned without one (RFC 6891 §7): the record that
+// the padding or, over UDP, the buffer floor (udpRequestWithBufferFloor) added was for the upstream.
+func (r *UpstreamResolver) exchange(
+	ctx context.Context, msg *dns.Msg, upstreamURL string,
+) (*dns.Msg, time.Duration, error) {
+	query := msg
+	if r.cfg.Net != config.NetProtocolTcpUdp {
+		query = paddedQuery(msg, r.cfg.Net != config.NetProtocolTcpTls)
+	}
+
+	response, rtt, err := r.upstreamClient.callExternal(ctx, query, upstreamURL)
+	if err == nil && msg.IsEdns0() == nil {
+		util.RemoveEdns0Record(response)
+	}
+
+	return response, rtt, err
 }
 
 func (r *UpstreamResolver) logResponse(

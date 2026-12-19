@@ -65,6 +65,12 @@ func (t *MockDoTUpstreamServer) WithAnswerError(errorCode int) *MockDoTUpstreamS
 	return t
 }
 
+func (t *MockDoTUpstreamServer) WithAnswerFn(fn func(request *dns.Msg) (response *dns.Msg)) *MockDoTUpstreamServer {
+	t.answerFn = fn
+
+	return t
+}
+
 // WithHangUps makes the server close the connection each of the first n queries
 // arrives on, without answering it.
 func (t *MockDoTUpstreamServer) WithHangUps(n int) *MockDoTUpstreamServer {

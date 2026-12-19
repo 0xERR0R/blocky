@@ -579,6 +579,7 @@ func createRedisCacheDecorator(
 	return &redisBridgeResult{decorator: decorator, bridge: bridge}, nil
 }
 
+//nolint:funlen // one resolver after the other, and their chain
 func createQueryResolver(
 	ctx context.Context,
 	cfg *config.Config,
@@ -637,6 +638,9 @@ func createQueryResolver(
 		// and the statistics would attribute those to the raw client IP while the same
 		// client's other queries are attributed to its name
 		clientNames,
+		// with filtering and fqdnOnly, which answer on their own as it does: a refusal takes a
+		// token of the rate limit and is recorded under the client's name
+		resolver.NewQueryCheckResolver(),
 		resolver.NewFilteringResolver(cfg.Filtering),
 		resolver.NewFQDNOnlyResolver(cfg.FQDNOnly),
 		resolver.NewEDEResolver(cfg.EDE),
@@ -653,6 +657,9 @@ func createQueryResolver(
 		// chain below it
 		resolver.NewRebindingProtectionResolver(cfg.RebindingProtection),
 		blocking,
+		// right above DNS64, which decides by the RCODE that the upstream answered with
+		// (RFC 6147 §5.1.2): no resolver above gets one that is of the upstream's hop
+		resolver.NewExtendedRcodeResolver(),
 		// Validate the upstream AAAA and A inputs, including on cache hits, before synthesis.
 		resolver.NewDNS64Resolver(cfg.DNS64),
 		dnssecResolver,
@@ -969,6 +976,12 @@ func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWri
 	// up front: every reply is formed for that, not for the mutated request.
 	query := newClientQuery(request)
 
+	// A client that pads its query gets a padded reply, over an encrypted transport only: an
+	// implementation "MUST NOT use this option if the DNS transport is not encrypted" (RFC 7830 §6).
+	if util.GetEdns0Option[*dns.EDNS0_PADDING](request.Req) != nil {
+		query.padTo = paddedSize(w, request.Req)
+	}
+
 	response, err := s.resolveQuery(ctx, request, query)
 	switch {
 	case errors.Is(err, model.ErrRateLimited):
@@ -980,10 +993,40 @@ func (s *Server) handleReq(ctx context.Context, request *model.Request, w msgWri
 		util.LogOnError(ctx, "can't write message: ", err)
 	default:
 		err := w.WriteMsg(response.Res)
+		if err != nil {
+			// A writer packs the reply before it writes any of it. A reply that does not pack,
+			// whatever error says so, was not written, and the client gets the server's SERVFAIL.
+			// If it packs, the error is the transport's, and nothing more is sent.
+			if _, packErr := response.Res.Pack(); packErr != nil {
+				log.FromCtx(ctx).Error("can't pack the reply: ", packErr)
+
+				err = w.WriteMsg(query.failureReply())
+			}
+		}
+
 		util.LogOnError(ctx, "can't write message: ", err)
 	}
 
 	return false
+}
+
+// paddedSize returns the most that the padded reply to query may be long over w (see
+// util.Edns0PaddingLimit): over DNS over TLS, and over DNS over HTTPS whose TLS this server ends.
+// It is 0 where the server does not know the transport to be encrypted.
+func paddedSize(w msgWriter, query *dns.Msg) int {
+	switch w := w.(type) {
+	case httpMsgWriter:
+		// what a proxy in front does with a request that came over plain HTTP is not known here
+		if w.encrypted {
+			return util.Edns0PaddingLimit(query, true)
+		}
+	case dns.ConnectionStater:
+		if w.ConnectionState() != nil {
+			return util.Edns0PaddingLimit(query, false)
+		}
+	}
+
+	return 0
 }
 
 // resolve returns the response to request, formed for the query as the client sent it.
@@ -1046,6 +1089,13 @@ func (s *Server) resolveQuery(
 
 // OnHealthCheck Handler for docker health check. Just returns OK code without delegating to resolver chain
 func (s *Server) OnHealthCheck(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) {
+	// a query that blocky refuses for its OPT record is answered as for any name
+	if util.HasMultipleOptRecords(request) || util.HasUnsupportedEdns0Version(request) {
+		s.OnRequest(ctx, w, request)
+
+		return
+	}
+
 	resp := new(dns.Msg)
 	resp.SetReply(request)
 	resp.Rcode = dns.RcodeSuccess

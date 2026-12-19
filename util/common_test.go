@@ -376,6 +376,7 @@ var _ = Describe("Common function tests", func() {
 
 	It("RcodeName names an RCODE, or gives its number if it has no name", func() {
 		Expect(RcodeName(dns.RcodeRefused)).Should(Equal("REFUSED"))
+		Expect(RcodeName(dns.RcodeBadVers)).Should(Equal("BADVERS"))
 		Expect(RcodeName(4000)).Should(Equal("RCODE 4000"))
 	})
 

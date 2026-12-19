@@ -89,6 +89,29 @@ var _ = Describe("Client identity for queries answered at the head of the chain"
 			"example.", dns.Type(dns.TypeA), model.ResponseTypeNOTFQDN),
 	)
 
+	It("records a query that blocky does not serve as REJECTED, under the client name", func(ctx context.Context) {
+		srv := newServer(ctx, func(*config.Config) {})
+
+		query := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA))
+		query.SetEdns0(1232, false)
+		query.IsEdns0().SetVersion(1)
+
+		resp, err := srv.queryResolver.Resolve(ctx, &model.Request{ClientIP: clientIP, Req: query, RequestTS: time.Now()})
+		Expect(err).Should(Succeed())
+		Expect(resp.RType).Should(Equal(model.ResponseTypeREJECTED))
+
+		provider, err := resolver.GetFromChainWithType[api.StatsProvider](srv.queryResolver)
+		Expect(err).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			result := provider.Stats()
+			g.Expect(result.TopClients).Should(ConsistOf(stats.NameCount{Name: clientName, Count: 1}))
+			g.Expect(result.ByResponseType).Should(Equal(map[string]int{"REJECTED": 1}))
+			g.Expect(result.ByResponseCode).Should(Equal(map[string]int{"BADVERS": 1}))
+			g.Expect(result.Summary.Filtered).Should(Equal(1))
+		}).Should(Succeed())
+	})
+
 	// The rate limiter deliberately stays above the client-name lookup so that its bucket
 	// key remains the connection's source IP (see the chain in createQueryResolver), which
 	// leaves the dropped queries without a client name.
