@@ -273,6 +273,16 @@ var _ = Describe("RedisExpiringCache", func() {
 	})
 
 	Describe("Cross-instance sync", func() {
+		// Subscribers start asynchronously. Redis won't replay a Put published
+		// before the second cache has subscribed.
+		waitForBothSubscribers := func(channel string) {
+			GinkgoHelper()
+
+			Eventually(func() int {
+				return srv.PubSubNumSub(channel)[channel]
+			}).WithTimeout(3 * time.Second).Should(Equal(2))
+		}
+
 		When("two instances share the same Redis", func() {
 			It("propagates Put from instance1 to instance2's inner cache", func() {
 				ctx, cancel := context.WithCancel(context.Background())
@@ -291,6 +301,7 @@ var _ = Describe("RedisExpiringCache", func() {
 
 				_ = c2 // used via inner2
 
+				waitForBothSubscribers(sharedOpts.Channel)
 				c1.Put("shared", &testValue{Data: "hello"}, time.Minute)
 
 				Eventually(func() *testValue {
@@ -298,6 +309,40 @@ var _ = Describe("RedisExpiringCache", func() {
 
 					return val
 				}).WithTimeout(3 * time.Second).WithPolling(20 * time.Millisecond).ShouldNot(BeNil())
+			})
+
+			It("propagates Clear from instance1 to instance2's inner cache", func() {
+				ctx, cancel := context.WithCancel(context.Background())
+				DeferCleanup(cancel)
+
+				sharedOpts := defaultOpts("sync-clear:")
+				sharedOpts.FlushInterval = 10 * time.Millisecond
+
+				inner1 := newTestInner(ctx)
+				c1, err := NewRedisExpiringCache(ctx, inner1, client, sharedOpts)
+				Expect(err).ToNot(HaveOccurred())
+
+				inner2 := newTestInner(ctx)
+				c2, err := NewRedisExpiringCache(ctx, inner2, client, sharedOpts)
+				Expect(err).ToNot(HaveOccurred())
+
+				waitForBothSubscribers(sharedOpts.Channel)
+				c1.Put("shared", &testValue{Data: "hello"}, time.Minute)
+
+				Eventually(func() *testValue {
+					val, _ := c2.Get("shared")
+
+					return val
+				}).WithTimeout(3 * time.Second).WithPolling(20 * time.Millisecond).ShouldNot(BeNil())
+
+				c1.Clear()
+
+				Eventually(func() *testValue {
+					val, _ := c2.Get("shared")
+
+					return val
+				}).WithTimeout(3 * time.Second).WithPolling(20 * time.Millisecond).Should(BeNil())
+				Expect(c2.TotalCount()).To(Equal(0))
 			})
 		})
 	})

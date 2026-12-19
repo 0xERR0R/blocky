@@ -49,6 +49,10 @@ const (
 	// shared-cache miss can then fetch the full answer over UDP instead of falling back to TCP.
 	upstreamUDPBufferFloor = 1232
 
+	// queryPaddingBlockSize is the block length of a query over an encrypted transport: "Clients
+	// SHOULD pad queries to the closest multiple of 128 octets" (RFC 8467 §4.1).
+	queryPaddingBlockSize = 128
+
 	// transport names as understood by dns.Client.Net
 	transportTCP = "tcp"
 	transportUDP = "udp"
@@ -506,7 +510,8 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 		tcpResp, tcpRTT, tcpErr := r.tcpClient.ExchangeContext(ctx, msg, upstreamURL)
 		if tcpErr != nil {
 			return nil, 0, fmt.Errorf(
-				"UDP response question section doesn't match the request and TCP fallback failed: %w", tcpErr)
+				"UDP response question section doesn't match the request and TCP fallback failed: %w", tcpErr,
+			)
 		}
 
 		resp, rtt = tcpResp, tcpRTT
@@ -527,12 +532,6 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 		if tcpErr == nil && isReplyTo(msg, tcpResp) {
 			resp, rtt = tcpResp, tcpRTT
 		}
-	}
-
-	if msg.IsEdns0() == nil {
-		// We may have advertised the EDNS0 buffer floor the client never asked for; don't leak the
-		// resulting OPT record back to a client that didn't request EDNS0.
-		util.RemoveEdns0Record(resp)
 	}
 
 	return resp, rtt, nil
@@ -557,6 +556,21 @@ func udpRequestWithBufferFloor(msg *dns.Msg) *dns.Msg {
 	}
 
 	return clone
+}
+
+// paddedQuery returns the message to send to an upstream over an encrypted transport: a copy of
+// msg with the EDNS Padding option, and with an OPT record for it if msg has none (RFC 7830 §3).
+// Over DoT it stays within its own payload size; sizeIgnored is for DoH and DoQ (see
+// util.Edns0PaddingLimit).
+func paddedQuery(msg *dns.Msg, sizeIgnored bool) *dns.Msg {
+	query := msg.Copy()
+	if query.IsEdns0() == nil {
+		query.SetEdns0(upstreamUDPBufferFloor, false)
+	}
+
+	util.PadEdns0(query, queryPaddingBlockSize, util.Edns0PaddingLimit(query, sizeIgnored))
+
+	return query
 }
 
 // isReplyTo reports whether reply is the reply of an upstream to query: a response with the
@@ -688,15 +702,10 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 		retry.LastErrorOnly(true),
 		retry.RetryIf(isTimeout),
 		retry.OnRetry(func(n uint, err error) {
-			logger.WithFields(logrus.Fields{
-				logFieldUpstream: r.cfg.String(),
-				"upstream_ip":    ip.String(),
-				"question":       util.QuestionToString(request.Req.Question),
-				"attempt":        fmt.Sprintf("%d/%d", n+1, retryAttempts),
-			}).Debugf("%s, retrying...", err)
-
+			r.logRetry(logger, request, ip, n, err)
 			ips.Next()
-		})).Do(
+		}),
+	).Do(
 		func() error {
 			ip = ips.Current()
 			upstreamURL := r.upstreamClient.fmtURL(ip, r.cfg.Port, r.cfg.Path)
@@ -704,7 +713,7 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 			ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout.ToDuration())
 			defer cancel()
 
-			response, rtt, err := r.upstreamClient.callExternal(ctx, request.Req, upstreamURL)
+			response, rtt, err := r.exchange(ctx, request.Req, upstreamURL)
 			if err != nil {
 				return fmt.Errorf("can't resolve request via upstream server %s (%s): %w", r.cfg, upstreamURL, err)
 			}
@@ -721,7 +730,8 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 			r.logResponse(logger, request, response, ip, rtt)
 
 			return nil
-		})
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("all %d attempts to resolve via upstream %s failed: %w", retryAttempts, r.cfg.String(), err)
 	}
@@ -733,6 +743,36 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 	}
 
 	return &model.Response{Res: resp, Reason: r.reason}, nil
+}
+
+// exchange sends msg to the upstream at upstreamURL, padded if the transport is encrypted. The
+// reply to a query without an OPT record is returned without one (RFC 6891 §7): the record that
+// the padding or, over UDP, the buffer floor (udpRequestWithBufferFloor) added was for the upstream.
+func (r *UpstreamResolver) exchange(
+	ctx context.Context, msg *dns.Msg, upstreamURL string,
+) (*dns.Msg, time.Duration, error) {
+	query := msg
+	if r.cfg.Net != config.NetProtocolTcpUdp {
+		query = paddedQuery(msg, r.cfg.Net != config.NetProtocolTcpTls)
+	}
+
+	response, rtt, err := r.upstreamClient.callExternal(ctx, query, upstreamURL)
+	if err == nil && msg.IsEdns0() == nil {
+		util.RemoveEdns0Record(response)
+	}
+
+	return response, rtt, err
+}
+
+func (r *UpstreamResolver) logRetry(
+	logger *logrus.Entry, request *model.Request, ip net.IP, n uint, err error,
+) {
+	logger.WithFields(logrus.Fields{
+		logFieldUpstream: r.cfg.String(),
+		"upstream_ip":    ip.String(),
+		"question":       util.QuestionToString(request.Req.Question),
+		"attempt":        fmt.Sprintf("%d/%d", n+1, retryAttempts),
+	}).Debugf("%s, retrying...", err)
 }
 
 func (r *UpstreamResolver) logResponse(

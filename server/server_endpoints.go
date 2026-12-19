@@ -178,7 +178,7 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 		}
 	}
 
-	s.answerDoh(rw, httpReq, msg, httpMsgWriter{rw})
+	s.answerDoh(rw, httpReq, msg, httpMsgWriter{rw: rw, encrypted: httpReq.TLS != nil})
 }
 
 // answerDoh hands msg, the message of a DoH request, to the resolver chain, and has w write the
@@ -214,6 +214,8 @@ func (w httpStatusWriter) WriteMsg(*dns.Msg) error {
 
 type httpMsgWriter struct {
 	rw http.ResponseWriter
+	// encrypted says that the request came over TLS that this server ends
+	encrypted bool
 }
 
 func (r httpMsgWriter) WriteMsg(msg *dns.Msg) error {

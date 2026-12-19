@@ -317,6 +317,31 @@ var _ = Describe("CustomDNSResolver clientMapping", func() {
 				Should(BeDNSRecord(ptr("192.168.178.3"), PTR, "printer.lan."))
 		})
 
+		When("an alias points at the reverse name of an address", func() {
+			BeforeEach(func() {
+				cfg.Zone.RRs["ptr-alias.lan."] = []dns.RR{
+					&dns.CNAME{Target: ptr("192.168.1.75"), Hdr: dns.RR_Header{Ttl: TTL}},
+				}
+			})
+
+			It("ends in the PTR record that the client gets for the target", func() {
+				Expect(resolve("ptr-alias.lan.", PTR, "192.168.69.1")).
+					Should(SatisfyAll(
+						WithTransform(ToAnswer, HaveExactElements(
+							BeDNSRecord("ptr-alias.lan.", CNAME, ptr("192.168.1.75")),
+							BeDNSRecord(ptr("192.168.1.75"), PTR, "www.domain.io."),
+						)),
+						HaveResponseType(ResponseTypeCUSTOMDNS),
+					))
+				m.AssertNotCalled(GinkgoT(), "Resolve", mock.Anything)
+
+				// another client has no name for the address: its query for the target goes on
+				_, err := resolve("ptr-alias.lan.", PTR, other)
+				Expect(err).Should(Succeed())
+				m.AssertNumberOfCalls(GinkgoT(), "Resolve", 1)
+			})
+		})
+
 		It("keeps LookupReverse, which names clients, to the global mapping", func() {
 			Expect(sut.LookupReverse(net.ParseIP("192.168.1.75"))).Should(BeNil())
 			Expect(sut.LookupReverse(net.ParseIP("192.168.178.20"))).Should(ConsistOf("shared.lan"))
