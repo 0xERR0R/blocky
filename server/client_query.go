@@ -63,6 +63,11 @@ type clientQuery struct {
 	// qType is the QTYPE of the query, which drives the "explicitly requested" exception when
 	// DNSSEC records are stripped. Zero when the query carries no question at all.
 	qType uint16
+
+	// padTo is the length that the padded reply may have at most, and 0 if the reply is not
+	// padded: the server sets it for a padded query that came over an encrypted transport (see
+	// handleReq).
+	padTo int
 }
 
 func newClientQuery(request *model.Request) clientQuery {
@@ -75,6 +80,13 @@ func newClientQuery(request *model.Request) clientQuery {
 		question = request.Req.Question[0]
 	}
 
+	// A query that is refused for its OPT record is answered with the server's own: no subnet
+	// option is read from a record of another version, or from one that names no one subnet.
+	subnet := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+	if _, refused := resolver.RefusalRcode(request.Req); refused {
+		subnet = nil
+	}
+
 	return clientQuery{
 		id:               request.Req.Id,
 		opcode:           request.Req.Opcode,
@@ -83,7 +95,7 @@ func newClientQuery(request *model.Request) clientQuery {
 		checkingDisabled: request.Req.CheckingDisabled,
 		maxResponseSize:  getMaxResponseSize(request),
 		hadEdns0:         opt != nil,
-		subnet:           util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req),
+		subnet:           subnet,
 		wantsDNSSEC:      do,
 		wantsAD:          do || request.Req.AuthenticatedData,
 		recursionDesired: request.Req.RecursionDesired,
@@ -164,6 +176,11 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 	// stub resolvers drop uncompressed answers, and a forwarder in front of blocky may relay the
 	// answer to a client with a smaller buffer than the one it advertised.
 	res.Compress = true
+
+	// last, when the length of the reply is what it will be on the wire
+	if q.padTo > 0 {
+		util.PadEdns0(res, paddingBlockSize, q.padTo)
+	}
 }
 
 // setOwnEdns0 takes every OPT record off res, as an upstream's is not forwarded (RFC 6891 §6.1.1),
@@ -251,3 +268,7 @@ func getMaxResponseSize(req *model.Request) int {
 
 	return dns.MinMsgSize
 }
+
+// paddingBlockSize is the block length of a padded reply: a server "SHOULD pad the
+// corresponding response to a multiple of 468 octets" (RFC 8467 §4.1)
+const paddingBlockSize = 468

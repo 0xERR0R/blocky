@@ -136,5 +136,44 @@ var _ = Describe("CachingConfig", func() {
 
 			Expect(cfg.Exclude).Should(BeEmpty())
 		})
+
+		DescribeTable("accepts what Go compiles",
+			func(exclude ...string) {
+				cfg.Exclude = exclude
+
+				compiled, err := cfg.CompileExclude()
+				Expect(err).Should(Succeed())
+				Expect(compiled).Should(HaveLen(len(exclude)))
+				Expect(cfg.validate()).Should(Succeed())
+			},
+			Entry("no entries"),
+			Entry("several entries", "/lan$/", `/^.*\.host\.com$/`),
+			Entry("surrounding spaces, which are trimmed", "/ lan$ /"),
+			Entry("an empty pattern", "//"),
+		)
+
+		DescribeTable("rejects the rest, naming the entry",
+			func(entry, reason string) {
+				cfg.Exclude = []string{"/lan$/", entry}
+
+				Expect(cfg.validate()).Should(MatchError(SatisfyAll(
+					ContainSubstring("'"+entry+"'"),
+					ContainSubstring(reason),
+				)))
+			},
+			Entry("an invalid regex", "/[]/", "missing closing ]"),
+			Entry("a lookahead", "/(?=x)a/", "invalid or unsupported Perl syntax"),
+			Entry("no slashes", "lan", "missing slashes"),
+			Entry("a single slash", "/", "missing slashes"),
+			Entry("an empty entry", "", "missing slashes"),
+		)
+
+		It("is checked with caching disabled too, as the resolver compiles it regardless", func() {
+			cfg.MaxCachingTime = Duration(-1)
+			cfg.Exclude = []string{"/[]/"}
+
+			Expect(cfg.IsEnabled()).Should(BeFalse())
+			Expect(cfg.validate()).Should(HaveOccurred())
+		})
 	})
 })

@@ -196,7 +196,7 @@ func buildSample(request *model.Request, resp *model.Response, err error) stats.
 		s.RType = resp.RType.String()
 
 		if resp.Res != nil {
-			s.RCode = dns.RcodeToString[resp.Res.Rcode]
+			s.RCode = util.RcodeName(resp.Res.Rcode)
 		}
 	}
 

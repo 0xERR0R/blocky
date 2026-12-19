@@ -9,7 +9,8 @@ import (
 
 // EDNS0Option is an interface for all EDNS0 options as type constraint for generics.
 type EDNS0Option interface {
-	*dns.EDNS0_SUBNET | *dns.EDNS0_EDE | *dns.EDNS0_LOCAL | *dns.EDNS0_NSID | *dns.EDNS0_COOKIE | *dns.EDNS0_UL
+	*dns.EDNS0_SUBNET | *dns.EDNS0_EDE | *dns.EDNS0_LOCAL | *dns.EDNS0_NSID | *dns.EDNS0_COOKIE | *dns.EDNS0_UL |
+		*dns.EDNS0_PADDING
 	Option() uint16
 }
 
@@ -89,6 +90,40 @@ func KeepEdns0Options(msg *dns.Msg, keep func(code uint16) bool) {
 	opt.Option = slices.DeleteFunc(opt.Option, func(o dns.EDNS0) bool { return !keep(o.Option()) })
 }
 
+// PadEdns0 adds the EDNS Padding option to msg, a message with an OPT record: its length becomes
+// the next multiple of block, or limit if that is less. A message that has "fewer than 4 octets
+// left" for the option is not padded (RFC 8467, appendix A.1).
+func PadEdns0(msg *dns.Msg, block, limit int) {
+	// an option is its code, its length and its data: the first two are 4 octets
+	const optionHeader = 4
+
+	opt, length := msg.IsEdns0(), msg.Len()+optionHeader
+	if opt == nil || length > limit {
+		return
+	}
+
+	padding := (block - length%block) % block
+
+	opt.Option = append(opt.Option, &dns.EDNS0_PADDING{Padding: make([]byte, min(padding, limit-length))})
+}
+
+// Edns0PaddingLimit returns the length that a padded message may have at most, the query of its
+// exchange being query: the payload size of the query (RFC 7830 §4), or the 65535 octets of a
+// message if sizeIgnored says that the transport ignores it: DoH (RFC 8484 §6), DoQ (RFC 9250 §4.6).
+func Edns0PaddingLimit(query *dns.Msg, sizeIgnored bool) int {
+	if sizeIgnored {
+		return dns.MaxMsgSize
+	}
+
+	var payloadSize uint16
+	if opt := query.IsEdns0(); opt != nil {
+		payloadSize = opt.UDPSize()
+	}
+
+	// "Values lower than 512 MUST be treated as equal to 512" (RFC 6891 §6.2.3)
+	return max(int(payloadSize), dns.MinMsgSize)
+}
+
 // GetEdns0Option returns the option with the given code from the OPT record in the
 // Extra section of the given message.
 // If the option is not found, nil will be returned.
@@ -145,19 +180,12 @@ func removeEdns0Option[T EDNS0Option](msg *dns.Msg, dropEmptyRecord bool) bool {
 		return false
 	}
 
-	res := false
-
 	var t T
 
-	for i, o := range opt.Option {
-		if o.Option() == t.Option() {
-			opt.Option = slices.Delete(opt.Option, i, i+1)
-
-			res = true
-
-			break
-		}
-	}
+	// every option of the type: what is left of several would be the one that came later
+	before := len(opt.Option)
+	opt.Option = slices.DeleteFunc(opt.Option, func(o dns.EDNS0) bool { return o.Option() == t.Option() })
+	res := len(opt.Option) < before
 
 	if dropEmptyRecord && len(opt.Option) == 0 {
 		RemoveEdns0Record(msg)
@@ -196,4 +224,48 @@ func SetEdns0Option(msg *dns.Msg, opt dns.EDNS0) bool {
 	optRecord.Option = newOpts
 
 	return true
+}
+
+// HasMultipleOptRecords reports whether msg has more than one OPT record, which no message may
+// have (RFC 6891 §6.1.1).
+func HasMultipleOptRecords(msg *dns.Msg) bool {
+	count := 0
+
+	for _, rr := range msg.Extra {
+		if rr.Header().Rrtype == dns.TypeOPT {
+			count++
+		}
+	}
+
+	return count > 1
+}
+
+// HasMultipleEdns0Options reports whether the OPT record of msg has more than one option of the
+// type T. Which of them a reader takes would depend on their order, which "is not defined"
+// (RFC 6891 §6.1.2).
+func HasMultipleEdns0Options[T EDNS0Option](msg *dns.Msg) bool {
+	opt := msg.IsEdns0()
+	if opt == nil {
+		return false
+	}
+
+	var t T
+
+	count := 0
+
+	for _, o := range opt.Option {
+		if o.Option() == t.Option() {
+			count++
+		}
+	}
+
+	return count > 1
+}
+
+// HasUnsupportedEdns0Version reports whether msg has an OPT record of another EDNS version than
+// 0, which is the one that blocky implements (RFC 6891 §6.1.3).
+func HasUnsupportedEdns0Version(msg *dns.Msg) bool {
+	opt := msg.IsEdns0()
+
+	return opt != nil && opt.Version() != 0
 }
