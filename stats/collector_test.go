@@ -84,6 +84,18 @@ var _ = Describe("Collector", func() {
 			Expect(namesOf(res.TopBlockedDomains)).Should(BeEmpty())
 		})
 
+		It("counts a query that is refused for its client subnet option as filtered", func() {
+			sut.Record(answered("ECSREFUSED", "A", "REFUSED", "example.com", "c1"))
+
+			res := sut.Snapshot()
+
+			Expect(res.Summary.Filtered).Should(Equal(1))
+			Expect(res.Summary.Blocked).Should(BeZero())
+			Expect(res.Summary.Errors).Should(BeZero())
+			Expect(res.Summary.Queries).Should(Equal(1))
+			Expect(namesOf(res.TopBlockedDomains)).Should(BeEmpty())
+		})
+
 		It("counts DNSSEC validation failures as errors, not blocked", func() {
 			sut.Record(answered("BLOCKED", "A", "NOERROR", "ads.com", "c1"))
 			sut.Record(answered("BOGUS", "A", "SERVFAIL", "bogus.example.com", "c1"))
