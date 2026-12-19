@@ -68,6 +68,7 @@ type logEntry struct {
 	Answer        string
 	ResponseCode  string
 	Hostname      string
+	Transport     string
 }
 
 // DatabaseWriter buffers entries in memory and writes them to the database in
@@ -406,7 +407,7 @@ func (d *DatabaseWriter) removeDone(n int) {
 func (e *logEntry) size() int {
 	return int(reflect.TypeFor[logEntry]().Size()) + len(e.ClientIP) + len(e.ClientName) + len(e.Reason) +
 		len(e.ResponseType) + len(e.QuestionType) + len(e.QuestionName) + len(e.EffectiveTLDP) + len(e.Answer) +
-		len(e.ResponseCode) + len(e.Hostname)
+		len(e.ResponseCode) + len(e.Hostname) + len(e.Transport)
 }
 
 func sizeOf(entries []*logEntry) int {
@@ -582,6 +583,7 @@ func (d *DatabaseWriter) Write(entry *LogEntry) {
 		Answer:        entry.Answer,
 		ResponseCode:  entry.ResponseCode,
 		Hostname:      entry.BlockyInstance,
+		Transport:     entry.Transport(),
 	}
 
 	size := e.size()

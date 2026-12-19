@@ -677,12 +677,33 @@ func (s *Server) registerDNSHandlers(ctx context.Context) {
 	for _, server := range s.dnsServers {
 		//nolint:forcetypeassert // handler is always *dns.ServeMux; set during server construction
 		handler := server.Handler.(*dns.ServeMux)
+
+		// The transport is a static property of the listener: a server on "tcp-tls" only ever
+		// sees DNS over TLS, one on "udp" only DNS over UDP. It is known here, at wiring time,
+		// and passed to every request the server receives.
+		protocol := requestProtocolFromNetwork(server.Net)
+
 		handler.HandleFunc(".", func(w dns.ResponseWriter, m *dns.Msg) {
-			s.OnRequest(ctx, w, m)
+			s.OnRequest(ctx, w, m, protocol)
 		})
 		handler.HandleFunc("healthcheck.blocky", func(w dns.ResponseWriter, m *dns.Msg) {
-			s.OnHealthCheck(ctx, w, m)
+			s.OnHealthCheck(ctx, w, m, protocol)
 		})
+	}
+}
+
+// requestProtocolFromNetwork maps the network of a dns.Server to the transport protocol of the
+// queries it receives. The network is set when the server is constructed and is one of the
+// networkUDP, networkTCP and networkTCPTLS constants; anything else falls back to UDP, the
+// protocol a bare address resolves to.
+func requestProtocolFromNetwork(network string) model.RequestProtocol {
+	switch network {
+	case networkTCP:
+		return model.RequestProtocolTCP
+	case networkTCPTLS:
+		return model.RequestProtocolTLS
+	default:
+		return model.RequestProtocolUDP
 	}
 }
 
@@ -926,14 +947,13 @@ func newRequest(
 	return ctx, &req
 }
 
-func newRequestFromDNS(ctx context.Context, rw dns.ResponseWriter, msg *dns.Msg) (context.Context, *model.Request) {
-	var (
-		clientIP net.IP
-		protocol model.RequestProtocol
-	)
+func newRequestFromDNS(ctx context.Context, rw dns.ResponseWriter, msg *dns.Msg,
+	protocol model.RequestProtocol,
+) (context.Context, *model.Request) {
+	var clientIP net.IP
 
 	if rw != nil {
-		clientIP, protocol = resolveClientIPAndProtocol(rw.RemoteAddr())
+		clientIP = clientIPFromAddr(rw.RemoteAddr())
 	}
 
 	var clientID string
@@ -947,8 +967,8 @@ func newRequestFromDNS(ctx context.Context, rw dns.ResponseWriter, msg *dns.Msg)
 func newRequestFromHTTP(
 	ctx context.Context, req *http.Request, msg *dns.Msg, trusted ...*net.IPNet,
 ) (context.Context, *model.Request) {
-	protocol := model.RequestProtocolTCP
 	clientIP := util.HTTPClientIP(req, trusted...)
+	protocol := httpProtocol(req)
 
 	clientID := strings.ToValidUTF8(chi.URLParam(req, "clientID"), "")
 	if clientID == "" {
@@ -958,9 +978,29 @@ func newRequestFromHTTP(
 	return newRequest(ctx, clientIP, clientID, protocol, msg)
 }
 
-// OnRequest will be executed if a new DNS request is received
-func (s *Server) OnRequest(ctx context.Context, w dns.ResponseWriter, msg *dns.Msg) {
-	ctx, request := newRequestFromDNS(ctx, w, msg)
+// http3ProtoMajor is the ProtoMajor of requests served over HTTP/3 (RFC 9114).
+const http3ProtoMajor = 3
+
+// httpProtocol determines the transport a DoH request arrived on from the request itself.
+// HTTP/3 connections are always TLS, so it is checked before req.TLS. A request that reaches
+// blocky through a TLS-terminating reverse proxy reports HTTP: plaintext is what arrived.
+func httpProtocol(req *http.Request) model.RequestProtocol {
+	switch {
+	case req.ProtoMajor == http3ProtoMajor:
+		return model.RequestProtocolHTTP3
+	case req.TLS != nil:
+		return model.RequestProtocolHTTPS
+	default:
+		return model.RequestProtocolHTTP
+	}
+}
+
+// OnRequest will be executed if a new DNS request is received. protocol is the transport the
+// request arrived on, a static property of the listener that received it.
+func (s *Server) OnRequest(ctx context.Context, w dns.ResponseWriter, msg *dns.Msg,
+	protocol model.RequestProtocol,
+) {
+	ctx, request := newRequestFromDNS(ctx, w, msg, protocol)
 
 	s.handleReq(ctx, request, w)
 }
@@ -1088,10 +1128,12 @@ func (s *Server) resolveQuery(
 }
 
 // OnHealthCheck Handler for docker health check. Just returns OK code without delegating to resolver chain
-func (s *Server) OnHealthCheck(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) {
+func (s *Server) OnHealthCheck(ctx context.Context, w dns.ResponseWriter, request *dns.Msg,
+	protocol model.RequestProtocol,
+) {
 	// a query that blocky refuses for its OPT record is answered as for any name
 	if util.HasMultipleOptRecords(request) || util.HasUnsupportedEdns0Version(request) {
-		s.OnRequest(ctx, w, request)
+		s.OnRequest(ctx, w, request, protocol)
 
 		return
 	}
@@ -1104,13 +1146,14 @@ func (s *Server) OnHealthCheck(ctx context.Context, w dns.ResponseWriter, reques
 	util.LogOnError(ctx, "can't write message: ", err)
 }
 
-func resolveClientIPAndProtocol(addr net.Addr) (ip net.IP, protocol model.RequestProtocol) {
+// clientIPFromAddr extracts the client IP from the address a DNS request arrived on.
+func clientIPFromAddr(addr net.Addr) net.IP {
 	switch a := addr.(type) {
 	case *net.UDPAddr:
-		return a.IP, model.RequestProtocolUDP
+		return a.IP
 	case *net.TCPAddr:
-		return a.IP, model.RequestProtocolTCP
+		return a.IP
 	}
 
-	return nil, model.RequestProtocolUDP
+	return nil
 }

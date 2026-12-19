@@ -524,6 +524,8 @@ var _ = Describe("QueryLoggingResolver", func() {
 						g.Expect(csvLines[0][7]).Should(Equal(""))
 						g.Expect(csvLines[0][8]).Should(Equal(""))
 						g.Expect(csvLines[0][9]).Should(Equal(""))
+						// transport is the last CSV column; the test request arrived on UDP
+						g.Expect(csvLines[0][11]).Should(Equal("udp"))
 					}, "1s").Should(Succeed())
 				})
 			})

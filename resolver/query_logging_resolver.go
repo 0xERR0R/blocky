@@ -347,6 +347,7 @@ func (r *QueryLoggingResolver) createLogEntry(request *model.Request, response *
 		ClientIP:       defaultClientIP,
 		ClientNames:    []string{"none"},
 		BlockyInstance: r.instanceID,
+		SocketProtocol: request.Protocol,
 	}
 
 	for _, f := range r.cfg.Fields {
@@ -391,7 +392,6 @@ func (r *QueryLoggingResolver) createLogEntry(request *model.Request, response *
 		}
 		entry.QueryTime = request.RequestTS
 		entry.ResponseTime = start.Add(time.Duration(durationMs) * time.Millisecond)
-		entry.SocketProtocol = request.Protocol
 		entry.ClientIP = request.ClientIP.String()
 	}
 

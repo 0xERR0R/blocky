@@ -17,15 +17,31 @@ const (
 	// RequestProtocolUDP is a RequestProtocol of type UDP.
 	// is the UDP protocol
 	RequestProtocolUDP
+	// RequestProtocolTLS is a RequestProtocol of type TLS.
+	// is DNS over TLS (DoT)
+	RequestProtocolTLS
+	// RequestProtocolHTTP is a RequestProtocol of type HTTP.
+	// is DNS over HTTP (DoH) without TLS
+	RequestProtocolHTTP
+	// RequestProtocolHTTPS is a RequestProtocol of type HTTPS.
+	// is DNS over HTTP (DoH) with TLS
+	RequestProtocolHTTPS
+	// RequestProtocolHTTP3 is a RequestProtocol of type HTTP3.
+	// is DNS over HTTP (DoH) over HTTP/3 (QUIC)
+	RequestProtocolHTTP3
 )
 
 var ErrInvalidRequestProtocol = fmt.Errorf("not a valid RequestProtocol, try [%s]", strings.Join(_RequestProtocolNames, ", "))
 
-const _RequestProtocolName = "TCPUDP"
+const _RequestProtocolName = "TCPUDPTLSHTTPHTTPSHTTP3"
 
 var _RequestProtocolNames = []string{
 	_RequestProtocolName[0:3],
 	_RequestProtocolName[3:6],
+	_RequestProtocolName[6:9],
+	_RequestProtocolName[9:13],
+	_RequestProtocolName[13:18],
+	_RequestProtocolName[18:23],
 }
 
 // RequestProtocolNames returns a list of possible string values of RequestProtocol.
@@ -36,8 +52,12 @@ func RequestProtocolNames() []string {
 }
 
 var _RequestProtocolMap = map[RequestProtocol]string{
-	RequestProtocolTCP: _RequestProtocolName[0:3],
-	RequestProtocolUDP: _RequestProtocolName[3:6],
+	RequestProtocolTCP:   _RequestProtocolName[0:3],
+	RequestProtocolUDP:   _RequestProtocolName[3:6],
+	RequestProtocolTLS:   _RequestProtocolName[6:9],
+	RequestProtocolHTTP:  _RequestProtocolName[9:13],
+	RequestProtocolHTTPS: _RequestProtocolName[13:18],
+	RequestProtocolHTTP3: _RequestProtocolName[18:23],
 }
 
 // String implements the Stringer interface.
@@ -56,8 +76,12 @@ func (x RequestProtocol) IsValid() bool {
 }
 
 var _RequestProtocolValue = map[string]RequestProtocol{
-	_RequestProtocolName[0:3]: RequestProtocolTCP,
-	_RequestProtocolName[3:6]: RequestProtocolUDP,
+	_RequestProtocolName[0:3]:   RequestProtocolTCP,
+	_RequestProtocolName[3:6]:   RequestProtocolUDP,
+	_RequestProtocolName[6:9]:   RequestProtocolTLS,
+	_RequestProtocolName[9:13]:  RequestProtocolHTTP,
+	_RequestProtocolName[13:18]: RequestProtocolHTTPS,
+	_RequestProtocolName[18:23]: RequestProtocolHTTP3,
 }
 
 // ParseRequestProtocol attempts to convert a string to a RequestProtocol.

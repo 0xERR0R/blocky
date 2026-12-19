@@ -863,7 +863,7 @@ var _ = Describe("Running DNS server", func() {
 
 			mockResolver := resolver.NewMockChainedResolver(GinkgoT())
 			mockResolver.EXPECT().Resolve(mock.Anything, mock.MatchedBy(func(req *model.Request) bool {
-				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolTCP
+				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolTLS
 			})).Return(&model.Response{Res: response}, nil).Once()
 			srv.queryResolver = mockResolver
 
@@ -899,7 +899,7 @@ var _ = Describe("Running DNS server", func() {
 
 			mockResolver := resolver.NewMockChainedResolver(GinkgoT())
 			mockResolver.EXPECT().Resolve(mock.Anything, mock.MatchedBy(func(req *model.Request) bool {
-				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolTCP
+				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolHTTPS
 			})).Return(&model.Response{Res: response}, nil).Once()
 			srv.queryResolver = mockResolver
 
@@ -981,7 +981,7 @@ var _ = Describe("Running DNS server", func() {
 
 			mockResolver := resolver.NewMockChainedResolver(GinkgoT())
 			mockResolver.EXPECT().Resolve(mock.Anything, mock.MatchedBy(func(req *model.Request) bool {
-				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolTCP
+				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolHTTP
 			})).Return(&model.Response{Res: response}, nil).Once()
 			srv.queryResolver = mockResolver
 
@@ -1246,24 +1246,51 @@ var _ = Describe("Running DNS server", func() {
 	Describe("resolve client IP", func() {
 		Context("UDP address", func() {
 			It("should correct resolve client IP", func() {
-				ip, protocol := resolveClientIPAndProtocol(&net.UDPAddr{IP: net.ParseIP("192.168.178.88")})
+				ip := clientIPFromAddr(&net.UDPAddr{IP: net.ParseIP("192.168.178.88")})
 				Expect(ip).Should(Equal(net.ParseIP("192.168.178.88")))
-				Expect(protocol).Should(Equal(model.RequestProtocolUDP))
 			})
 		})
 		Context("TCP address", func() {
 			It("should correct resolve client IP", func() {
-				ip, protocol := resolveClientIPAndProtocol(&net.TCPAddr{IP: net.ParseIP("192.168.178.88")})
+				ip := clientIPFromAddr(&net.TCPAddr{IP: net.ParseIP("192.168.178.88")})
 				Expect(ip).Should(Equal(net.ParseIP("192.168.178.88")))
-				Expect(protocol).Should(Equal(model.RequestProtocolTCP))
 			})
 		})
 		Context("unknown address type", func() {
-			It("should return nil IP and UDP protocol", func() {
-				ip, protocol := resolveClientIPAndProtocol(&net.UnixAddr{Name: "/tmp/test.sock", Net: "unix"})
+			It("should return nil IP", func() {
+				ip := clientIPFromAddr(&net.UnixAddr{Name: "/tmp/test.sock", Net: "unix"})
 				Expect(ip).Should(BeNil())
-				Expect(protocol).Should(Equal(model.RequestProtocolUDP))
 			})
+		})
+	})
+
+	Describe("requestProtocolFromNetwork", func() {
+		It("should map udp to UDP", func() {
+			Expect(requestProtocolFromNetwork("udp")).Should(Equal(model.RequestProtocolUDP))
+		})
+		It("should map tcp to TCP", func() {
+			Expect(requestProtocolFromNetwork("tcp")).Should(Equal(model.RequestProtocolTCP))
+		})
+		It("should map tcp-tls to TLS", func() {
+			Expect(requestProtocolFromNetwork("tcp-tls")).Should(Equal(model.RequestProtocolTLS))
+		})
+		It("should fall back to UDP for unknown networks", func() {
+			Expect(requestProtocolFromNetwork("unknown")).Should(Equal(model.RequestProtocolUDP))
+		})
+	})
+
+	Describe("httpProtocol", func() {
+		It("should detect HTTP/3 before TLS", func() {
+			req := &http.Request{ProtoMajor: 3, TLS: &tls.ConnectionState{}}
+			Expect(httpProtocol(req)).Should(Equal(model.RequestProtocolHTTP3))
+		})
+		It("should detect HTTPS when the request carries TLS", func() {
+			req := &http.Request{ProtoMajor: 2, TLS: &tls.ConnectionState{}}
+			Expect(httpProtocol(req)).Should(Equal(model.RequestProtocolHTTPS))
+		})
+		It("should report HTTP for plaintext requests", func() {
+			req := &http.Request{ProtoMajor: 1, ProtoMinor: 1}
+			Expect(httpProtocol(req)).Should(Equal(model.RequestProtocolHTTP))
 		})
 	})
 
@@ -1295,6 +1322,27 @@ var _ = Describe("Running DNS server", func() {
 				size := getMaxResponseSize(req)
 				Expect(size).Should(Equal(dns.MaxMsgSize)) // Should still return 65535, not 1232
 			})
+		})
+
+		Context("TLS and DoH protocols", func() {
+			DescribeTable("should return maximum DNS message size and ignore the EDNS UDP size",
+				func(protocol model.RequestProtocol) {
+					msg := new(dns.Msg)
+					msg.SetQuestion("example.com.", dns.TypeA)
+					msg.SetEdns0(1232, false) // Set EDNS UDP size
+
+					req := &model.Request{
+						Protocol: protocol,
+						Req:      msg,
+					}
+
+					Expect(getMaxResponseSize(req)).Should(Equal(dns.MaxMsgSize))
+				},
+				Entry("TLS", model.RequestProtocolTLS),
+				Entry("HTTP", model.RequestProtocolHTTP),
+				Entry("HTTPS", model.RequestProtocolHTTPS),
+				Entry("HTTP3", model.RequestProtocolHTTP3),
+			)
 		})
 
 		Context("UDP protocol with EDNS", func() {

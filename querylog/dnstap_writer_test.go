@@ -34,6 +34,22 @@ func bufferFullLogMessages(hook *log.MockLoggerHook) []string {
 }
 
 var _ = Describe("DnstapWriter", func() {
+	Describe("requestProtocol", func() {
+		DescribeTable("maps the transport of a request to the dnstap socket protocol",
+			func(protocol model.RequestProtocol, expected dnstap.SocketProtocol) {
+				got, err := requestProtocol(protocol)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(got).Should(Equal(expected))
+			},
+			Entry("UDP stays UDP", model.RequestProtocolUDP, dnstap.SocketProtocol_UDP),
+			Entry("TCP stays TCP", model.RequestProtocolTCP, dnstap.SocketProtocol_TCP),
+			Entry("DNS over TLS rides on TCP", model.RequestProtocolTLS, dnstap.SocketProtocol_TCP),
+			Entry("DoH over HTTP rides on TCP", model.RequestProtocolHTTP, dnstap.SocketProtocol_TCP),
+			Entry("DoH over HTTPS rides on TCP", model.RequestProtocolHTTPS, dnstap.SocketProtocol_TCP),
+			Entry("DoH over HTTP/3 rides on QUIC over UDP", model.RequestProtocolHTTP3, dnstap.SocketProtocol_UDP),
+		)
+	})
+
 	Describe("parseDnstapTarget", func() {
 		It("parses unix: prefix", func() {
 			addr, err := parseDnstapTarget("unix:/var/run/dnstap.sock")

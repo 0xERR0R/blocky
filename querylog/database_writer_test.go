@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
+	"github.com/0xERR0R/blocky/model"
 	"github.com/DATA-DOG/go-sqlmock"
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -413,6 +414,20 @@ var _ = Describe("DatabaseWriter", func() {
 			})
 		})
 
+		When("the transport is logged", func() {
+			It("stores the transport of the query", func() {
+				writer = newDatabaseWriter(ctx, fixedDialect(sqliteDB), 7, time.Hour, config.QueryLogTypeSqlite)
+				db := connected(writer)
+
+				writer.Write(&LogEntry{Start: time.Now(), SocketProtocol: model.RequestProtocolHTTPS})
+				Expect(writer.Shutdown(ctx)).Should(Succeed())
+
+				var transport string
+				Expect(db.Model(&logEntry{}).Select("transport").Scan(&transport).Error).Should(Succeed())
+				Expect(transport).Should(Equal("https"))
+			})
+		})
+
 		When("a full batch is pending", func() {
 			It("writes it without waiting for the flush interval", func() {
 				writer = newDatabaseWriter(ctx, fixedDialect(sqliteDB), 7, time.Hour, config.QueryLogTypeSqlite)
@@ -477,7 +492,8 @@ var _ = Describe("DatabaseWriter", func() {
 				dialector.fails.Store(1_000)
 
 				writer = newDatabaseWriter(ctx, fixedDialect(dialector), 7, time.Millisecond, config.QueryLogTypeSqlite)
-				writer.maxPendingBytes = 10 * (&logEntry{}).size()
+				// every row carries a transport now; size the buffer to ten real rows
+				writer.maxPendingBytes = 10 * (&logEntry{Transport: "tcp"}).size()
 
 				before := droppedCount(DropReasonBufferFull)
 

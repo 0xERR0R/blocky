@@ -81,6 +81,10 @@ type Response struct {
 // RequestProtocol represents the server protocol ENUM(
 // TCP // is the TCP protocol
 // UDP // is the UDP protocol
+// TLS // is DNS over TLS (DoT)
+// HTTP // is DNS over HTTP (DoH) without TLS
+// HTTPS // is DNS over HTTP (DoH) with TLS
+// HTTP3 // is DNS over HTTP (DoH) over HTTP/3 (QUIC)
 // )
 type RequestProtocol uint8
 

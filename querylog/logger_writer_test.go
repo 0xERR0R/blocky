@@ -3,6 +3,7 @@ package querylog
 import (
 	"time"
 
+	"github.com/0xERR0R/blocky/model"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 
@@ -39,10 +40,11 @@ var _ = Describe("LoggerWriter", func() {
 	Describe("LogEntryFields", func() {
 		It("should return log fields", func() {
 			entry := LogEntry{
-				ClientIP:     "ip",
-				DurationMs:   100,
-				QuestionType: "qtype",
-				ResponseCode: "rcode",
+				ClientIP:       "ip",
+				DurationMs:     100,
+				QuestionType:   "qtype",
+				ResponseCode:   "rcode",
+				SocketProtocol: model.RequestProtocolUDP,
 			}
 
 			fields := LogEntryFields(&entry)
@@ -51,9 +53,16 @@ var _ = Describe("LoggerWriter", func() {
 			Expect(fields).Should(HaveKeyWithValue("duration_ms", entry.DurationMs))
 			Expect(fields).Should(HaveKeyWithValue("question_type", entry.QuestionType))
 			Expect(fields).Should(HaveKeyWithValue("response_code", entry.ResponseCode))
+			Expect(fields).Should(HaveKeyWithValue("transport", "udp"))
 
 			Expect(fields).ShouldNot(HaveKey("client_names"))
 			Expect(fields).ShouldNot(HaveKey("question_name"))
+		})
+		It("should always include the transport, whatever else is set", func() {
+			// the zero-valued protocol renders as tcp
+			fields := LogEntryFields(&LogEntry{ClientIP: "ip"})
+
+			Expect(fields).Should(HaveKeyWithValue("transport", "tcp"))
 		})
 	})
 

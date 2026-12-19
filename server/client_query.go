@@ -188,10 +188,10 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 	}
 }
 
-// For TCP returns 64k
+// For TCP, TLS and the DoH transports returns 64k
 // For UDP returns EDNS UDP size or if not present, 512
 func getMaxResponseSize(req *model.Request) int {
-	if req.Protocol == model.RequestProtocolTCP {
+	if req.Protocol != model.RequestProtocolUDP {
 		return dns.MaxMsgSize
 	}
 
