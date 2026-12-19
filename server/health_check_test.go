@@ -162,8 +162,11 @@ var _ = Describe("The health check name", func() {
 		Entry("over DoH", overDoH),
 	)
 
-	It("is in the statistics from another address alone", func(ctx context.Context) {
-		srv := newServer(ctx, func(cfg *config.Config) { cfg.Statistics.Enable = true })
+	It("is in the statistics from another address alone, with a rate limit", func(ctx context.Context) {
+		srv := newServer(ctx, func(cfg *config.Config) {
+			limited(cfg)
+			cfg.Statistics.Enable = true
+		})
 
 		statistics, err := resolver.GetFromChainWithType[api.StatsProvider](srv.queryResolver)
 		Expect(err).Should(Succeed())
@@ -187,4 +190,37 @@ var _ = Describe("The health check name", func() {
 			g.Expect(result.Summary.Queries).Should(Equal(2))
 		}).Should(Succeed())
 	})
+
+	// Without a rate limit the name is answered first, for every address, as the handler of the
+	// DNS listeners answered it: a probe does not wait for the name of its client, and is not
+	// counted. With one, a query from another address is one like any other there too.
+	DescribeTable("waits for the client name lookup, and is in the statistics, with a rate limit alone",
+		func(ctx context.Context, ask asker, adapt func(*config.Config), lookups, counted int) {
+			lookup := resolver.NewMockUDPUpstreamServer().WithAnswerRR("7.100.51.198.in-addr.arpa. 300 IN PTR other.example.")
+
+			srv := newServer(ctx, func(cfg *config.Config) {
+				adapt(cfg)
+				cfg.ClientLookup.Upstream = lookup.Start()
+				cfg.Statistics.Enable = true
+			})
+
+			statistics, err := resolver.GetFromChainWithType[api.StatsProvider](srv.queryResolver)
+			Expect(err).Should(Succeed())
+
+			// what the server asked the upstream when it started is not counted
+			asked := lookup.GetCallCount()
+
+			Expect(ask(ctx, srv, otherHost, probe())).ShouldNot(BeNil())
+			Expect(lookup.GetCallCount() - asked).Should(Equal(lookups))
+
+			// With the query after it, the statistics have taken the one for the name too.
+			Expect(ask(ctx, srv, thisHost, otherQuery())).ShouldNot(BeNil())
+
+			Eventually(func() int { return statistics.Stats().Summary.Queries }).Should(Equal(counted + 1))
+			Consistently(func() int { return statistics.Stats().Summary.Queries }, "200ms").Should(Equal(counted + 1))
+		},
+		Entry("without one, on a DNS listener: neither", overDNS, func(*config.Config) {}, 0, 0),
+		Entry("without one, over DoH: neither", overDoH, func(*config.Config) {}, 0, 0),
+		Entry("with one, on a DNS listener: both", overDNS, limited, 1, 1),
+	)
 })

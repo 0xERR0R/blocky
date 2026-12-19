@@ -30,11 +30,13 @@ func NewHealthCheckResolver() *HealthCheckResolver {
 	return &HealthCheckResolver{typed: withType("health_check")}
 }
 
-// NewProbeResolver returns the resolver that answers the name for a probe alone: a query from a
-// loopback address, which is this host's (RFC 1122 §3.2.1.3), or from one that the rate limit
-// exempts.
+// NewProbeResolver returns the resolver for the head of the chain. Without a rate limit it
+// answers the name for every client. With one it answers a probe alone: a query from a loopback
+// address, which is this host's (RFC 1122 §3.2.1.3), or from one that the rate limit exempts.
 func NewProbeResolver(cfg config.RateLimit) *HealthCheckResolver {
-	return &HealthCheckResolver{typed: withType("health_check_probe"), probeOnly: true, allowlist: cfg.ParsedAllowlist()}
+	return &HealthCheckResolver{
+		typed: withType("health_check_probe"), probeOnly: cfg.IsEnabled(), allowlist: cfg.ParsedAllowlist(),
+	}
 }
 
 // IsEnabled implements `config.Configurable`.

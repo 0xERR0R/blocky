@@ -621,9 +621,9 @@ func createQueryResolver(
 	}
 
 	r := resolver.Chain(
-		// above the statistics and the rate limiter, for a probe from this host or the allowlist:
-		// unreal source addresses can fill the limiter's bucket store, and that must not make a
-		// Blocky that serves fail its own liveness probe.
+		// The health check name: for every address where no rate limit is enabled, and where one
+		// is for a probe from this host or the allowlist. Unreal source addresses can fill the
+		// limiter's bucket store, and that must not make a Blocky that serves fail its probe.
 		resolver.NewProbeResolver(cfg.RateLimit),
 		resolver.NewStatsResolver(ctx, cfg.Statistics),
 		// stays above the ECS and client-name lookups: its bucket key must remain the
@@ -645,7 +645,8 @@ func createQueryResolver(
 		// with filtering and fqdnOnly, which answer on their own as it does: a refusal takes a
 		// token of the rate limit and is recorded under the client's name
 		resolver.NewQueryCheckResolver(),
-		// the health check name for every other address: counted and limited like any query
+		// with a rate limit, the health check name for every other address: counted and limited
+		// like any query
 		resolver.NewHealthCheckResolver(),
 		resolver.NewFilteringResolver(cfg.Filtering),
 		resolver.NewFQDNOnlyResolver(cfg.FQDNOnly),

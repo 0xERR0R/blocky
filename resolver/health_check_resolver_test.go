@@ -93,6 +93,30 @@ var _ = Describe("HealthCheckResolver", func() {
 		Entry("any name", "example.com."),
 	)
 
+	// There is no limit to keep, and the reply does not wait for what is below.
+	Describe("at the head of the chain without a rate limit", func() {
+		BeforeEach(func() {
+			sut = NewProbeResolver(config.RateLimit{})
+			sut.Next(m)
+		})
+
+		DescribeTable("answers the name itself for every client",
+			func(client string) {
+				Expect(sut.Resolve(ctx, newRequestWithClient("healthcheck.blocky.", A, client))).Should(
+					SatisfyAll(
+						HaveNoAnswer(),
+						HaveResponseType(ResponseTypeSPECIAL),
+						HaveReturnCode(dns.RcodeSuccess),
+					),
+				)
+				Expect(m.Calls).Should(BeZero())
+			},
+			Entry("for another address", "198.51.100.7"),
+			Entry("for another IPv6 address", "2001:db8::54"),
+			Entry("for a client without an address", ""),
+		)
+	})
+
 	Describe("for a probe alone", func() {
 		BeforeEach(func() {
 			limit := config.RateLimit{Enable: true, Rate: 1, Allowlist: []string{"192.0.2.0/24", "2001:db8::53"}}
