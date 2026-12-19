@@ -62,6 +62,11 @@ type clientQuery struct {
 	// qType is the QTYPE of the query, which drives the "explicitly requested" exception when
 	// DNSSEC records are stripped. Zero when the query carries no question at all.
 	qType uint16
+
+	// padTo is the length that the padded reply may have at most, and 0 if the reply is not
+	// padded: the server sets it for a padded query that came over an encrypted transport (see
+	// handleReq).
+	padTo int
 }
 
 func newClientQuery(request *model.Request) clientQuery {
@@ -191,6 +196,11 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 	// stub resolvers drop uncompressed answers, and a forwarder in front of blocky may relay the
 	// answer to a client with a smaller buffer than the one it advertised.
 	res.Compress = true
+
+	// last, when the length of the reply is what it will be on the wire
+	if q.padTo > 0 {
+		util.PadEdns0(res, paddingBlockSize, q.padTo)
+	}
 }
 
 // setSubnet makes the ECS option of res the one for the query (RFC 7871 §7.2.2): none for a
@@ -262,3 +272,7 @@ func getMaxResponseSize(req *model.Request) int {
 
 	return dns.MinMsgSize
 }
+
+// paddingBlockSize is the block length of a padded reply: a server "SHOULD pad the
+// corresponding response to a multiple of 468 octets" (RFC 8467 §4.1)
+const paddingBlockSize = 468

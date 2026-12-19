@@ -66,6 +66,24 @@ var _ = Describe("Validate command", func() {
 		})
 	})
 
+	When("Validate is called with a cache exclusion that is not a valid regex", func() {
+		It("should terminate with error", func() {
+			cfgFile := tmpDir.CreateStringFile("config.yaml",
+				"upstreams:",
+				"  groups:",
+				"    default:",
+				"      - 1.1.1.1",
+				"caching:",
+				"  exclude:",
+				"    - /(?=x)a/")
+
+			c := NewRootCommand()
+			c.SetArgs([]string{"validate", "--config", cfgFile.Path})
+
+			Expect(c.Execute()).Should(MatchError(ContainSubstring("cache exclusion configuration '/(?=x)a/' fail because")))
+		})
+	})
+
 	When("Validate is called with existing invalid configuration file", func() {
 		It("should terminate with error", func() {
 			cfgFile := tmpDir.CreateStringFile("config.yaml",
