@@ -1795,6 +1795,19 @@ var _ = Describe("Running DNS server", func() {
 				Expect(resp.Res.IsEdns0()).ShouldNot(BeNil())
 			})
 
+			It("passes none of two on to a client that sent none", func() {
+				resp := resolveThrough(func(req *model.Request) *dns.Msg {
+					res := chainResponse.SetReply(req.Req)
+					res.SetEdns0(4096, false)
+					res.IsEdns0().Option = []dns.EDNS0{subnet(24), subnet(0)}
+
+					return res
+				}, nil)
+
+				Expect(resp.Res).ShouldNot(HaveEdnsOption(dns.EDNS0SUBNET))
+				Expect(resp.Res.IsEdns0()).ShouldNot(BeNil())
+			})
+
 			It("returns the client's own option with that scope when blocky sent the subnet on under a shorter prefix", func() {
 				resp := resolveWith(address("192.0.2.77"))
 

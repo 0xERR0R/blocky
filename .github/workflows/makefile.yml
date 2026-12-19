@@ -2,6 +2,7 @@ name: Makefile
 
 on:
   push:
+    branches: [main]
     paths:
       - .github/workflows/makefile.yml
       - Dockerfile
@@ -10,6 +11,10 @@ on:
       - "go.*"
       - "helpertest/data/**"
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   security-events: write
@@ -37,14 +42,34 @@ jobs:
           persist-credentials: false
 
       - name: Setup Golang
+        id: go
         uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+
+      - name: Cache Go modules
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ steps.go.outputs.GOMODCACHE }}
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+
+      # Cache entries are immutable. Keep each target's compiled packages
+      # separate so the first job to finish can't crowd out race and coverage.
+      - name: Cache Go build
+        if: matrix.make != 'goreleaser' && matrix.make != 'docker-build'
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ steps.go.outputs.GOCACHE }}
+          key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.make }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.make }}-
 
       - name: Download dependencies
         run: go mod download
 
       - name: Set up Docker Buildx
+        if: matrix.make == 'docker-build' || matrix.make == 'e2e-test'
         uses: docker/setup-buildx-action@v4.4.1
 
       - name: make ${{ matrix.make }}
@@ -52,6 +77,7 @@ jobs:
         if: matrix.make != 'goreleaser' && matrix.make != 'generate-check'
         env:
           GO_SKIP_GENERATE: 1
+          GORACE: ${{ matrix.make == 'race' && 'atexit_sleep_ms=0' || '' }}
 
       # Runs without GO_SKIP_GENERATE so generation actually happens and the
       # committed generated files (mocks, enums, config schema) are diffed.

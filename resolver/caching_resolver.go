@@ -103,7 +103,9 @@ func newCachingResolver(ctx context.Context,
 	configureCaches(ctx, c, &cfg)
 	c.subnets = &subnetCache{ExpiringCache: c.resultCache}
 	c.resultCache = c.subnets
-	err := configureExclusions(c, &cfg)
+
+	compiledExclusions, err := cfg.CompileExclude()
+	c.compiledExclusions = compiledExclusions
 
 	if decorator != nil {
 		decorated, err := decorator(c.resultCache)
@@ -151,26 +153,26 @@ func configureCaches(ctx context.Context, c *CachingResolver, cfg *config.Cachin
 	}
 }
 
-func configureExclusions(c *CachingResolver, cfg *config.Caching) error {
-	compiled := []*regexp.Regexp{}
-	for _, expStr := range cfg.Exclude {
-		if !strings.HasPrefix(expStr, "/") || !strings.HasSuffix(expStr, "/") {
-			return fmt.Errorf("cache exclusion configuration '%s' fail because of missing slashes", expStr)
-		}
-		re, err := regexp.Compile(strings.TrimSpace(expStr[1 : len(expStr)-1]))
-		if err != nil {
-			return fmt.Errorf("cache exclusion configuration '%s' fail because '%s'", expStr, err.Error())
-		}
-		compiled = append(compiled, re)
-	}
-	c.compiledExclusions = compiled
+// upstreamByClient reports whether the client of a query chooses the upstreams that it goes to:
+// the chain below has the resolver of several upstream groups (see NewUpstreamTreeResolver)
+func (r *CachingResolver) upstreamByClient() (byClient bool) {
+	ForEach(r.next, func(below Resolver) {
+		_, tree := below.(*UpstreamTreeResolver)
+		byClient = byClient || tree
+	})
 
-	return nil
+	return byClient
 }
 
 func (r *CachingResolver) reloadCacheEntry(ctx context.Context, cacheKey string) (*[]byte, time.Duration) {
 	qType, domainName := util.ExtractCacheKey(cacheKey)
 	ctx, logger := r.log(ctx)
+
+	// A reload has no client, and the key of an answer does not name the upstream group that gave
+	// it: where the client of a query chooses the group, no answer is reloaded
+	if r.upstreamByClient() {
+		return nil, 0
+	}
 
 	// The key of an answer to a query with a client subnet names the subnet. The index of a name
 	// has no name of one: it is not reloaded, as every answer that is kept writes it anew.
@@ -194,7 +196,8 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, cacheKey string)
 		req.Req.SetEdns0(ednsUDPSize, true)
 	}
 
-	// A reload asks as a client of the subnet that the answer was asked for with
+	// A reload asks as a client of the subnet that the answer was asked for with. A mask alone
+	// reads the address of that client: no upstream group is chosen by it here (see above).
 	if subnet != nil && !asClientOf(&r.ecs, req, subnet) {
 		return nil, 0
 	}
@@ -452,8 +455,9 @@ func (r *CachingResolver) putInCache(ctx context.Context, subnet *dns.EDNS0_SUBN
 	request *model.Request, response *model.Response, ttl time.Duration,
 ) {
 	// The response to a request with CD may hold data that failed validation (RFC 4035 §3.2.2),
-	// whether or not the upstream copied the flag into it.
-	if !isCacheableResponseType(response.RType) || request.Req.CheckingDisabled ||
+	// whether or not the upstream copied the flag into it. A failure reply is not kept, and one
+	// with an RCODE above 15 could not even be packed without its OPT record.
+	if !isCacheableResponseType(response.RType) || request.Req.CheckingDisabled || isFailure(response) ||
 		!isResponseCacheable(request.Req, response.Res) || (ttl <= 0 && hasCacheSignatures(response.Res)) {
 		return
 	}
@@ -561,4 +565,5 @@ func (r *CachingResolver) FlushCaches(ctx context.Context) {
 
 	logger.Debug("flush caches")
 	r.resultCache.Clear()
+	r.publishMetricsIfEnabled(evt.CachingResultCacheChanged, r.resultCache.TotalCount())
 }

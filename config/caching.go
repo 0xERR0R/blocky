@@ -1,6 +1,9 @@
 package config
 
 import (
+	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -54,6 +57,37 @@ func (c *Caching) LogConfig(logger *logrus.Entry) {
 	} else {
 		logger.Debug("prefetching: disabled")
 	}
+}
+
+// validate rejects an exclude entry the caching resolver could not compile when it starts.
+func (c *Caching) validate() error {
+	_, err := c.CompileExclude()
+
+	return err
+}
+
+// CompileExclude compiles the exclude entries, each a regex between slashes. It
+// returns an error for the first one it cannot compile.
+func (c *Caching) CompileExclude() ([]*regexp.Regexp, error) {
+	compiled := make([]*regexp.Regexp, 0, len(c.Exclude))
+
+	for _, entry := range c.Exclude {
+		pattern, opened := strings.CutPrefix(entry, "/")
+		pattern, closed := strings.CutSuffix(pattern, "/")
+
+		if !opened || !closed {
+			return nil, fmt.Errorf("cache exclusion configuration '%s' fail because of missing slashes", entry)
+		}
+
+		re, err := regexp.Compile(strings.TrimSpace(pattern))
+		if err != nil {
+			return nil, fmt.Errorf("cache exclusion configuration '%s' fail because '%w'", entry, err)
+		}
+
+		compiled = append(compiled, re)
+	}
+
+	return compiled, nil
 }
 
 func (c *Caching) EnablePrefetch() {
