@@ -40,10 +40,6 @@ var _ = Describe("Metrics functional tests", func() {
 				"domain1.com", "domain2", "domain3")
 			Expect(err).Should(Succeed())
 
-			_, err = createHTTPServerContainer(ctx, "httpserver2", e2eNet, "list2.txt",
-				"domain1.com", "domain2", "domain3")
-			Expect(err).Should(Succeed())
-
 			blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 				upstreams:
 				  groups:
