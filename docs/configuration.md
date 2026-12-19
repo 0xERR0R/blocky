@@ -573,7 +573,7 @@ This filter assumes `logFormat: text` (the default); with `logFormat: json` the 
 
 ### Metrics
 
-- `blocky_rate_limit_drops_total{protocol="TCP|UDP"}` — counter, incremented on every drop (label cardinality is bounded).
+- `blocky_rate_limit_drops_total{protocol="UDP|TCP|TLS|HTTP|HTTPS|HTTP3"}` — counter, incremented on every drop (label cardinality is bounded).
 - `blocky_rate_limit_cap_exhausted_total` — counter, incremented when a new client is dropped because the in-memory bucket store has reached its hard cap. A non-zero value means the store is under sustained pressure from many distinct clients.
 - `blocky_rate_limit_active_buckets` — gauge, current number of in-memory token buckets.
 
@@ -1434,6 +1434,11 @@ You can choose which information from processed DNS request and response should 
 
 !!! hint
     If not defined, blocky will log all available information. The `fields` setting does not apply to the `dnstap` target.
+
+!!! note
+    The transport a query arrived on — `udp`, `tcp`, `tls` (DNS over TLS), `http`, `https` (DNS over HTTP(S)) or
+    `http3` (DNS over HTTP/3) — is logged unconditionally, like the client IP and the instance; `fields` does not
+    control it. dnstap records it as its own `socket_protocol` (UDP or TCP), the socket the query actually rode on.
 
 Configuration parameters:
 

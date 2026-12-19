@@ -248,8 +248,12 @@ func requestProtocol(protocol model.RequestProtocol) (dnstap.SocketProtocol, err
 	switch protocol {
 	case model.RequestProtocolUDP:
 		return dnstap.SocketProtocol_UDP, nil
-	case model.RequestProtocolTCP:
+	case model.RequestProtocolTCP, model.RequestProtocolTLS, model.RequestProtocolHTTP, model.RequestProtocolHTTPS:
+		// DNS over TLS and DoH over HTTP/1.1 or HTTP/2 all ride on TCP.
 		return dnstap.SocketProtocol_TCP, nil
+	case model.RequestProtocolHTTP3:
+		// HTTP/3 rides on QUIC, which rides on UDP.
+		return dnstap.SocketProtocol_UDP, nil
 	default:
 		return 0, fmt.Errorf("unsupported request protocol: %s", protocol)
 	}

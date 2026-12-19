@@ -14,6 +14,7 @@ import (
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/log"
+	"github.com/0xERR0R/blocky/model"
 	"github.com/miekg/dns"
 )
 
@@ -100,7 +101,7 @@ func benchmarkQueries(b *testing.B, scenario benchScenario) {
 		}
 
 		w.response = nil
-		srv.OnRequest(ctx, w, query)
+		srv.OnRequest(ctx, w, query, model.RequestProtocolUDP)
 
 		return w.response
 	}

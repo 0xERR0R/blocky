@@ -117,6 +117,7 @@ func createQueryLogRow(logEntry *LogEntry) []string {
 		logEntry.ResponseType,
 		logEntry.QuestionType,
 		logEntry.BlockyInstance,
+		logEntry.Transport(),
 	}
 }
 
