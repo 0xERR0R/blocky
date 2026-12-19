@@ -18,9 +18,6 @@ const (
 	// WellKnownDNS64Prefix Well-known DNS64 prefix (RFC 6052)
 	WellKnownDNS64Prefix = "64:ff9b::/96"
 
-	// DNS constants
-	edns0BufferSize = 4096 // RFC 6891 standard EDNS0 buffer size
-
 	// RFC 6147 §5.1.7: TTL limit of a synthesized AAAA RR when the AAAA response has no SOA
 	noSOASynthesisTTL = 600
 	ipv6Length        = 16
@@ -114,8 +111,8 @@ func (r *DNS64Resolver) Resolve(ctx context.Context, request *model.Request) (*m
 	// Pass query to next resolver
 	response, err := r.next.Resolve(ctx, request)
 	// RFC 6147 §5.1.2: return a name error and treat any other RCODE as an
-	// empty answer. SERVFAIL is returned as well, on purpose: it may be a
-	// validation failure (§5.5), blocky's or the upstream's.
+	// empty answer, also one above 15. SERVFAIL is returned as well, on purpose:
+	// it may be a validation failure (§5.5), blocky's or the upstream's.
 	if err != nil || response.Res.Rcode == dns.RcodeNameError || response.Res.Rcode == dns.RcodeServerFailure {
 		return response, err
 	}
@@ -203,30 +200,23 @@ func (r *DNS64Resolver) synthesizeFromA(
 	aaaaResponse *model.Response,
 	logger *logrus.Entry,
 ) (*model.Response, error) {
-	// Create new A query for same name
-	aReq := util.NewMsgWithQuestion(originalRequest.Req.Question[0].Name, dns.Type(dns.TypeA))
-
-	// Copy DNSSEC flags from original AAAA query
-	if originalRequest.Req.IsEdns0() != nil {
-		aReq.SetEdns0(edns0BufferSize, originalRequest.Req.IsEdns0().Do())
-	}
-	aReq.CheckingDisabled = originalRequest.Req.CheckingDisabled
-	aReq.RecursionDesired = originalRequest.Req.RecursionDesired
-
-	// Resolve the A input in the same client view and retain the cache retry state.
-	aRequest := *originalRequest
-	aRequest.Req = aReq
+	// The A query is the client's AAAA query with the other type: its flags and its OPT record
+	// go with it, so the address that is synthesized from is the one this client gets for the
+	// name. It is resolved in the same client view and retains the cache retry state.
+	aQuestion := originalRequest.Req.Question[0]
+	aQuestion.Qtype = dns.TypeA
 
 	// Send A query through next resolver
-	aResponse, err := r.next.Resolve(ctx, &aRequest)
+	aResponse, err := r.next.Resolve(ctx, requestFor(originalRequest, aQuestion))
 	if err != nil {
 		logger.Debugf("A query failed: %v", err)
 
 		return aaaaResponse, nil // Return original AAAA response
 	}
 
-	// Handle RCODE
-	if aResponse.Res.Rcode == dns.RcodeServerFailure || aResponse.Res.Rcode == dns.RcodeNameError {
+	// Handle RCODE. One above 15 is a failure of the server, as SERVFAIL is (RFC 6147 §5.1.6).
+	if aResponse.Res.Rcode == dns.RcodeServerFailure || aResponse.Res.Rcode == dns.RcodeNameError ||
+		aResponse.Res.Rcode > maxHeaderRcode {
 		// Preserve the denial, including any alias chain to the nonexistent name.
 		// Only the ID and question belong to the original AAAA transaction.
 		failure := *aResponse

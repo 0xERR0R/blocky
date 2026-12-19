@@ -257,14 +257,23 @@ func ClientSubnet(option *dns.EDNS0_SUBNET) netip.Prefix {
 	return prefix
 }
 
-// answersSubnetOf reports whether reply may be the reply to query by its ECS option: it has
-// none, or query has none, or its family, source prefix and address bits "match the non-zero
-// fields in the corresponding query". Any other reply "MUST be dropped" (RFC 7871 §7.3).
+// answersSubnetOf reports whether reply may be the reply to query by its ECS option. To a query
+// without the option every reply may be: no option of it is read. To a query with it, a reply
+// has none, or one whose family, source prefix and address bits "match the non-zero fields in
+// the corresponding query": any other "MUST be dropped" (RFC 7871 §7.3), and so is one with more
+// than one such option, of which none is its subnet or its scope (see RefusalRcode).
 func answersSubnetOf(query, reply *dns.Msg) bool {
 	sent := util.GetEdns0Option[*dns.EDNS0_SUBNET](query)
-	answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](reply)
+	if sent == nil {
+		return true
+	}
 
-	if sent == nil || answered == nil {
+	if util.HasMultipleEdns0Options[*dns.EDNS0_SUBNET](reply) {
+		return false
+	}
+
+	answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](reply)
+	if answered == nil {
 		return true
 	}
 
@@ -279,6 +288,17 @@ func answersSubnetOf(query, reply *dns.Msg) bool {
 	// to a prefix without address bits the upstream answers with the address that it used
 	return answered.SourceNetmask == sent.SourceNetmask &&
 		(ClientSubnet(sent).Addr().IsUnspecified() || ClientSubnet(answered) == ClientSubnet(sent))
+}
+
+// takenFor returns reply, which answersSubnetOf took for the reply to query, as it is passed on:
+// without its ECS options if query had none. Of such a reply no ECS option is read, by the cache,
+// by a resolver above or by the server.
+func takenFor(query, reply *dns.Msg) *dns.Msg {
+	if util.GetEdns0Option[*dns.EDNS0_SUBNET](query) == nil {
+		util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](reply)
+	}
+
+	return reply
 }
 
 // asClientOf makes request one of a client of subnet: it comes from the address of the subnet,

@@ -312,6 +312,12 @@ func databaseMigration(db *gorm.DB, dbType config.QueryLogType, logRetentionDays
 			return tx.Error
 		}
 
+		// logRetentionDays 0 keeps every entry, as for the other targets. A policy of
+		// 0 days would drop each chunk once its time range is over.
+		if logRetentionDays == 0 {
+			return nil
+		}
+
 		// Create a retention policy for the hypertable
 		tx = db.Exec(`SELECT add_retention_policy(
 			'` + tableName + `',
