@@ -180,9 +180,6 @@ var _ = Describe("Redis configuration tests", func() {
 				)
 				Expect(err).Should(Succeed())
 
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blocked.com")
-				Expect(err).Should(Succeed())
-
 				blocky1, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -195,7 +192,8 @@ var _ = Describe("Redis configuration tests", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blocked.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -216,7 +214,8 @@ var _ = Describe("Redis configuration tests", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blocked.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
