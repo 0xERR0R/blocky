@@ -65,8 +65,9 @@ var _ = Describe("What a DNS listener hands on", func() {
 		Entry("nothing", []byte{}),
 	)
 
-	// expectHeaderAlone unpacks what is handed on of msg, which has opcode
-	expectHeaderAlone := func(msg []byte, opcode int) {
+	// handedOn unpacks what is handed on of msg, which has opcode, and expects the header of msg
+	// and no answer or authority record in it
+	handedOn := func(msg []byte, opcode int) *dns.Msg {
 		GinkgoHelper()
 
 		handed := new(dns.Msg)
@@ -76,15 +77,37 @@ var _ = Describe("What a DNS listener hands on", func() {
 		Expect(handed.Opcode).Should(Equal(opcode))
 		Expect(handed.Response).Should(BeFalse())
 		Expect(handed.RecursionDesired).Should(BeTrue())
-		Expect(handed.Question).Should(BeEmpty())
 		Expect(handed.Answer).Should(BeEmpty())
 		Expect(handed.Ns).Should(BeEmpty())
+
+		return handed
+	}
+
+	expectHeaderAlone := func(msg []byte, opcode int) {
+		GinkgoHelper()
+
+		handed := handedOn(msg, opcode)
+		Expect(handed.Question).Should(BeEmpty())
 		Expect(handed.Extra).Should(BeEmpty())
+	}
+
+	// the question above, as the DNS library unpacks it
+	asked := dns.Question{Name: "www.example.net.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+
+	// The chain would answer a query with one question, so that goes on twice: "QDCOUNT > 1 MUST
+	// be treated as an incorrectly formatted message" (RFC 9619 §4). Under another opcode the
+	// chain answers NOTIMP whatever follows, and the question goes on as it is.
+	questions := func(opcode int) []dns.Question {
+		if opcode == dns.OpcodeQuery {
+			return []dns.Question{asked, asked}
+		}
+
+		return []dns.Question{asked}
 	}
 
 	// The DNS library would answer it itself, outside the rate limit. Of another opcode "there is
 	// no requirement that anything other than the DNS header match" (RFC 8906 §3.1.4).
-	DescribeTable("is the header alone, with empty sections, of a message that can't be unpacked",
+	DescribeTable("is the header alone, with empty sections, of a message whose question can't be unpacked",
 		func(opcode int) {
 			expectHeaderAlone(cut(opcode), opcode)
 		},
@@ -95,19 +118,33 @@ var _ = Describe("What a DNS listener hands on", func() {
 		Entry("an opcode that is not assigned", 15),
 	)
 
+	DescribeTable("is the header alone of a query without a question that can be read",
+		func(msg []byte) {
+			expectHeaderAlone(msg, dns.OpcodeQuery)
+		},
+		Entry("a question in the header, of which there is none", header(dns.OpcodeQuery)),
+		Entry("a question that ends inside its type", append(header(dns.OpcodeQuery), question[:len(question)-3]...)),
+		Entry("a question whose name points to itself, before an OPT record",
+			slices.Concat([]byte{0x12, 0x34, recursionDesired, 0, 0, 1, 0, 0, 0, 0, 0, 1},
+				[]byte{0xC0, dnsHeaderLength, 0, byte(dns.TypeA), 0, dns.ClassINET},
+				[]byte{0, 0, byte(dns.TypeOPT), 0x04, 0xD0, 0, 0, 0x80, 0, 0, 0})),
+	)
+
 	// The DNS library unpacks such a message to the records that are there: the query would be
-	// answered, where a listener that goes by the header's counts refuses it.
-	DescribeTable("is the header alone of a message that ends before the records that its header announces",
+	// answered, where a listener that goes by the header's counts refuses it. The library's own
+	// FORMERR for a message that it does not unpack has the question that it read.
+	DescribeTable("is the header with the question of a message that ends before the records that its header announces",
 		func(msg []byte, opcode int) {
 			Expect(new(dns.Msg).Unpack(msg)).Should(Succeed())
 
-			expectHeaderAlone(msg, opcode)
+			handed := handedOn(msg, opcode)
+			Expect(handed.Question).Should(Equal(questions(opcode)))
+			Expect(handed.Extra).Should(BeEmpty())
 		},
 		Entry("65535 answer records", announcing(dns.OpcodeQuery, 65535, 0, 0), dns.OpcodeQuery),
 		Entry("two authority records", announcing(dns.OpcodeQuery, 0, 2, 0), dns.OpcodeQuery),
 		Entry("three additional records", announcing(dns.OpcodeQuery, 0, 0, 3), dns.OpcodeQuery),
 		Entry("one additional record, which a query may have", announcing(dns.OpcodeQuery, 0, 0, 1), dns.OpcodeQuery),
-		Entry("a question, of which there is none", header(dns.OpcodeQuery), dns.OpcodeQuery),
 		Entry("an answer record, with another opcode", announcing(dns.OpcodeUpdate, 1, 0, 0), dns.OpcodeUpdate),
 	)
 
@@ -133,58 +170,121 @@ var _ = Describe("What a DNS listener hands on", func() {
 	}
 
 	// "If there is a problem with processing the OPT record itself, [...] a FORMERR MUST be
-	// returned. If this occurs, the response MUST include an OPT record" (RFC 6891 §7).
-	DescribeTable("is the header with the OPT record, without its options, of a message that can't be unpacked",
-		func(msg []byte, opcode int, size uint16, do bool) {
+	// returned. If this occurs, the response MUST include an OPT record", and "The minimal
+	// response MUST be the DNS header, question section, and an OPT record" (RFC 6891 §7).
+	DescribeTable("is the header with the question and the OPT record, without its options, of a message that can't be unpacked",
+		func(msg []byte, opcode int) {
 			Expect(new(dns.Msg).Unpack(slices.Clone(msg))).ShouldNot(Succeed())
 
-			handed := new(dns.Msg)
-			Expect(handed.Unpack(handOn(msg))).Should(Succeed())
-
-			Expect(handed.Id).Should(Equal(uint16(0x1234)))
-			Expect(handed.Opcode).Should(Equal(opcode))
-			Expect(handed.Question).Should(BeEmpty())
-			Expect(handed.Answer).Should(BeEmpty())
-			Expect(handed.Ns).Should(BeEmpty())
+			handed := handedOn(msg, opcode)
+			Expect(handed.Question).Should(Equal(questions(opcode)))
 			Expect(handed.Extra).Should(HaveLen(1))
 			Expect(handed.IsEdns0()).ShouldNot(BeNil())
-			Expect(handed.IsEdns0().UDPSize()).Should(Equal(size))
-			Expect(handed.IsEdns0().Do()).Should(Equal(do))
+			Expect(handed.IsEdns0().UDPSize()).Should(Equal(uint16(1232)))
+			Expect(handed.IsEdns0().Do()).Should(BeTrue())
 			Expect(handed.IsEdns0().Option).Should(BeEmpty())
 		},
 		Entry("an ECS option of a family that is none",
-			with(dns.OpcodeQuery, 0, 1, opt(8, 0, dns.EDNS0SUBNET, 0, 4, 0, 7, 0, 0)), dns.OpcodeQuery, uint16(1232), true),
+			with(dns.OpcodeQuery, 0, 1, opt(8, 0, dns.EDNS0SUBNET, 0, 4, 0, 7, 0, 0)), dns.OpcodeQuery),
 		Entry("an ECS option with a prefix that is longer than an address",
-			with(dns.OpcodeQuery, 0, 1, opt(11, 0, dns.EDNS0SUBNET, 0, 7, 0, 1, 99, 0, 192, 0, 2)),
-			dns.OpcodeQuery, uint16(1232), true),
+			with(dns.OpcodeQuery, 0, 1, opt(11, 0, dns.EDNS0SUBNET, 0, 7, 0, 1, 99, 0, 192, 0, 2)), dns.OpcodeQuery),
 		Entry("an option that announces more data than the record has",
-			with(dns.OpcodeQuery, 0, 1, opt(4, 0, dns.EDNS0COOKIE, 0, 255)), dns.OpcodeQuery, uint16(1232), true),
+			with(dns.OpcodeQuery, 0, 1, opt(4, 0, dns.EDNS0COOKIE, 0, 255)), dns.OpcodeQuery),
 		Entry("a record that announces more data than the message has",
-			with(dns.OpcodeQuery, 0, 1, opt(100)), dns.OpcodeQuery, uint16(1232), true),
-		Entry("a record that ends after its type, without a payload size and flags",
-			with(dns.OpcodeQuery, 0, 1, opt(0)[:3]), dns.OpcodeQuery, uint16(0), false),
+			with(dns.OpcodeQuery, 0, 1, opt(100)), dns.OpcodeQuery),
 		Entry("after a record that unpacks",
-			with(dns.OpcodeQuery, 0, 2, address, opt(100)), dns.OpcodeQuery, uint16(1232), true),
+			with(dns.OpcodeQuery, 0, 2, address, opt(100)), dns.OpcodeQuery),
 		Entry("before a record that can't be unpacked",
-			with(dns.OpcodeQuery, 0, 2, opt(0), overrun), dns.OpcodeQuery, uint16(1232), true),
+			with(dns.OpcodeQuery, 0, 2, opt(0), overrun), dns.OpcodeQuery),
 		Entry("under another opcode",
-			with(dns.OpcodeUpdate, 0, 1, opt(100)), dns.OpcodeUpdate, uint16(1232), true),
+			with(dns.OpcodeUpdate, 0, 1, opt(100)), dns.OpcodeUpdate),
 		Entry("an OPT record at another name than the root, as the DNS library finds it",
 			with(dns.OpcodeQuery, 0, 1, append([]byte{1, 'x'}, opt(8, 0, dns.EDNS0SUBNET, 0, 4, 0, 7, 0, 0)...)),
-			dns.OpcodeQuery, uint16(1232), true),
-		Entry("without a question",
-			append([]byte{0x12, 0x34, recursionDesired, 0, 0, 0, 0, 0, 0, 0, 0, 1}, opt(100)...),
-			dns.OpcodeQuery, uint16(1232), true),
+			dns.OpcodeQuery),
 	)
 
-	It("is the header with the OPT record of a message that ends before a record that it announces after it", func() {
-		handed := new(dns.Msg)
-		Expect(handed.Unpack(handOn(with(dns.OpcodeQuery, 0, 3, opt(0))))).Should(Succeed())
+	It("is the header with the OPT record alone of a message that has no question", func() {
+		msg := append([]byte{0x12, 0x34, recursionDesired, 0, 0, 0, 0, 0, 0, 0, 0, 1}, opt(100)...)
 
+		handed := handedOn(msg, dns.OpcodeQuery)
 		Expect(handed.Question).Should(BeEmpty())
 		Expect(handed.Extra).Should(HaveLen(1))
 		Expect(handed.IsEdns0().UDPSize()).Should(Equal(uint16(1232)))
 		Expect(handed.IsEdns0().Do()).Should(BeTrue())
+	})
+
+	It("is the header with the question and the OPT record of a message that ends before a record that it announces after it", func() {
+		handed := handedOn(with(dns.OpcodeQuery, 0, 3, opt(0)), dns.OpcodeQuery)
+		Expect(handed.Question).Should(Equal(questions(dns.OpcodeQuery)))
+		Expect(handed.Extra).Should(HaveLen(1))
+		Expect(handed.IsEdns0().UDPSize()).Should(Equal(uint16(1232)))
+		Expect(handed.IsEdns0().Do()).Should(BeTrue())
+	})
+
+	// a query with an additional record of the type OPT whose name points to itself
+	selfNamed := with(dns.OpcodeQuery, 0, 1)
+	selfNamed = append(selfNamed, 0xC0, byte(len(selfNamed)))
+	selfNamed = append(selfNamed, opt(100)[1:]...)
+
+	// The refusal then has the question and no OPT record, as the DNS library's had.
+	DescribeTable("is the header with the question, without an OPT record, when none can be found",
+		func(msg []byte) {
+			handed := handedOn(msg, dns.OpcodeQuery)
+			Expect(handed.Question).Should(Equal(questions(dns.OpcodeQuery)))
+			Expect(handed.Extra).Should(BeEmpty())
+		},
+		Entry("after a record that can't be unpacked", with(dns.OpcodeQuery, 0, 2, overrun, opt(0))),
+		Entry("in an answer record of the type OPT", with(dns.OpcodeQuery, 1, 0, opt(100))),
+		Entry("at a name that can't be unpacked, one that points to itself", selfNamed),
+	)
+
+	// The refusal has the question and, with an OPT record, a whole one. Over UDP it is not to be
+	// longer than the message, so the OPT record does not go on where the message has no room.
+	DescribeTable("is the header with the question, without the OPT record, when the refusal with one would be longer than the message",
+		func(msg []byte) {
+			handed := handedOn(msg, dns.OpcodeQuery)
+			Expect(handed.Question).Should(Equal(questions(dns.OpcodeQuery)))
+			Expect(handed.Extra).Should(BeEmpty())
+		},
+		Entry("an OPT record that ends after its type", with(dns.OpcodeQuery, 0, 1, opt(0)[:3])),
+		Entry("an OPT record that ends inside the length of its data", with(dns.OpcodeQuery, 0, 1, opt(0)[:10])),
+	)
+
+	It("is the header with the question, without the OPT record, when the name of the question is a pointer into that record", func() {
+		// the question shares the octets of the OPT record, so the message is shorter than both
+		msg := slices.Concat([]byte{0x12, 0x34, recursionDesired, 0, 0, 1, 0, 0, 0, 0, 0, 3},
+			[]byte{0xC0, dnsHeaderLength + 6 + 3, 0, byte(dns.TypeA), 0, dns.ClassINET},
+			[]byte{0, 0, byte(dns.TypeOPT), 3, 'a', 'b', 'c', 0, 0, 0, 0})
+
+		shared := dns.Question{Name: "abc.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+
+		handed := handedOn(msg, dns.OpcodeQuery)
+		Expect(handed.Question).Should(Equal([]dns.Question{shared, shared}))
+		Expect(handed.Extra).Should(BeEmpty())
+	})
+
+	It("is the header alone when the refusal with the question would be longer than the message", func() {
+		// the name is a label of five octets and a pointer into it, where they read as two labels:
+		// eight octets in the message, eleven as the DNS library unpacks it
+		msg := slices.Concat([]byte{0x12, 0x34, recursionDesired, 0, 0, 1, 0, 0, 0, 0, 0, 1},
+			[]byte{5, 1, 'x', 1, 'y', 0, 0xC0, dnsHeaderLength + 1, 0, byte(dns.TypeA), 0, dns.ClassINET})
+
+		unpacked := new(dns.Msg)
+		Expect(unpacked.Unpack(slices.Clone(msg))).Should(Succeed())
+		Expect(unpacked.Question).Should(HaveLen(1))
+		Expect(unpacked.Len()).Should(BeNumerically(">", len(msg)))
+
+		expectHeaderAlone(msg, dns.OpcodeQuery)
+	})
+
+	It("is the header with the questions that the DNS library reads where the header announces two and the message has one", func() {
+		// the library reads the first octets of the OPT record as the second question
+		msg := with(dns.OpcodeQuery, 0, 1, opt(0))
+		msg[countsOffset+1] = 2
+
+		handed := handedOn(msg, dns.OpcodeQuery)
+		Expect(handed.Question).Should(Equal([]dns.Question{asked, {Name: ".", Qtype: dns.TypeOPT, Qclass: 1232}}))
+		Expect(handed.Extra).Should(BeEmpty())
 	})
 
 	// a query with an OPT record at the name "x." that unpacks
@@ -200,30 +300,4 @@ var _ = Describe("What a DNS listener hands on", func() {
 
 		Expect(handOn(slices.Clone(msg))).Should(Equal(msg))
 	})
-
-	// a query with an additional record of the type OPT whose name points to itself
-	selfNamed := with(dns.OpcodeQuery, 0, 1)
-	selfNamed = append(selfNamed, 0xC0, byte(len(selfNamed)))
-	selfNamed = append(selfNamed, opt(100)[1:]...)
-
-	DescribeTable("is the header alone when no OPT record can be found",
-		func(msg []byte) {
-			expectHeaderAlone(msg, dns.OpcodeQuery)
-		},
-		Entry("after a record that can't be unpacked", with(dns.OpcodeQuery, 0, 2, overrun, opt(0))),
-		Entry("in a message that ends inside its question and announces no record",
-			append(header(dns.OpcodeQuery), question[:len(question)-3]...)),
-		Entry("in an answer record of the type OPT", with(dns.OpcodeQuery, 1, 0, opt(100))),
-		Entry("at a name that can't be unpacked, one that points to itself", selfNamed),
-		Entry("after a question whose name can't be unpacked, one that points to itself",
-			slices.Concat([]byte{0x12, 0x34, recursionDesired, 0, 0, 1, 0, 0, 0, 0, 0, 1},
-				[]byte{0xC0, dnsHeaderLength, 0, byte(dns.TypeA), 0, dns.ClassINET}, opt(0))),
-		Entry("after two questions in the header and one in the message",
-			func() []byte {
-				msg := with(dns.OpcodeQuery, 0, 1, opt(0))
-				msg[countsOffset+1] = 2
-
-				return msg
-			}()),
-	)
 })

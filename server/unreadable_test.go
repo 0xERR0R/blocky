@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing/iotest"
 	"time"
@@ -61,6 +62,9 @@ var _ = Describe("A message that cannot be read", func() {
 	opt := func(length byte, data ...byte) []byte {
 		return append([]byte{0, 0, byte(dns.TypeOPT), 0x04, 0xD0, 0, 0, 0x80, 0, 0, length}, data...)
 	}
+
+	// an A record for the root name that announces more data than it has
+	overrun := []byte{0, 0, byte(dns.TypeA), 0, dns.ClassINET, 0, 0, 0, 60, 0, 100}
 
 	// queries whose OPT record the DNS library does not unpack: an ECS option of a family that is
 	// none, one with a prefix longer than an address, and more data than the message has
@@ -136,6 +140,9 @@ var _ = Describe("A message that cannot be read", func() {
 		}
 	}
 
+	// asked is the question of these messages, as a reply has it
+	asked := []dns.Question{{Name: "www.example.net.", Qtype: dns.TypeA, Qclass: dns.ClassINET}}
+
 	DescribeTable("takes a token on a DNS listener, and gets the refusal of the resolver chain by its header",
 		func(ctx context.Context, msg []byte, rcode int) {
 			send := overUDP(ctx)
@@ -154,14 +161,52 @@ var _ = Describe("A message that cannot be read", func() {
 			Expect(send(append(header(query, 1), question...))).Should(BeNil())
 		},
 		Entry("FORMERR for a query whose question ends in the middle", cut(query), dns.RcodeFormatError),
-		Entry("FORMERR for two questions in the header and one in the message", twoAnnounced, dns.RcodeFormatError),
 		Entry("NOTIMP for another opcode, whatever follows the header (RFC 8906 §3.1.4), as before",
 			cut(update), dns.RcodeNotImplemented),
 	)
 
+	// The DNS library's FORMERR had the question that it read. A client that matches a reply by
+	// its question takes no other.
+	DescribeTable("gets the refusal with its question, and without an OPT record, on a DNS listener when none can be used",
+		func(ctx context.Context, msg []byte, rcode int) {
+			send := overUDP(ctx)
+
+			reply := send(msg)
+			Expect(reply).ShouldNot(BeNil())
+			Expect(reply.Rcode).Should(Equal(rcode))
+			Expect(reply.Id).Should(Equal(uint16(0x1234)))
+			Expect(reply.Question).Should(Equal(asked))
+			Expect(reply.Answer).Should(BeEmpty())
+			Expect(reply.Extra).Should(BeEmpty())
+
+			// no longer than the message
+			Expect(reply.Len()).Should(BeNumerically("<=", len(msg)))
+
+			// the token is taken
+			Expect(send(msg)).Should(BeNil())
+		},
+		Entry("FORMERR for two answer records in the header and none in the message", announcing(2, 0), dns.RcodeFormatError),
+		Entry("FORMERR for one additional record in the header, which a query may have, and none in the message",
+			announcing(0, 1), dns.RcodeFormatError),
+		Entry("FORMERR for two questions in the header and one in the message", twoAnnounced, dns.RcodeFormatError),
+		Entry("FORMERR for a record that can't be unpacked", announcing(0, 1, overrun...), dns.RcodeFormatError),
+		Entry("FORMERR for an OPT record behind a record that can't be unpacked",
+			announcing(0, 2, slices.Concat(overrun, opt(0))...), dns.RcodeFormatError),
+		Entry("FORMERR for an OPT record that ends after its type, where a refusal with one would be longer than the message",
+			announcing(0, 1, opt(0)[:3]...), dns.RcodeFormatError),
+		Entry("NOTIMP for another opcode that ends before a record of its header",
+			func() []byte {
+				msg := append(header(update, 1), question...)
+				msg[7] = 1
+
+				return msg
+			}(), dns.RcodeNotImplemented),
+	)
+
 	// "If there is a problem with processing the OPT record itself, [...] a FORMERR MUST be
-	// returned. If this occurs, the response MUST include an OPT record" (RFC 6891 §7).
-	DescribeTable("gets a FORMERR with an OPT record on a DNS listener when it has an OPT record",
+	// returned. If this occurs, the response MUST include an OPT record", and "The minimal
+	// response MUST be the DNS header, question section, and an OPT record" (RFC 6891 §7).
+	DescribeTable("gets a FORMERR with its question and an OPT record on a DNS listener when it has an OPT record",
 		func(ctx context.Context, msg []byte) {
 			send := overUDP(ctx)
 
@@ -169,11 +214,15 @@ var _ = Describe("A message that cannot be read", func() {
 			Expect(reply).ShouldNot(BeNil())
 			Expect(reply.Rcode).Should(Equal(dns.RcodeFormatError))
 			Expect(reply.Id).Should(Equal(uint16(0x1234)))
-			Expect(reply.Question).Should(BeEmpty())
+			Expect(reply.Question).Should(Equal(asked))
+			Expect(reply.Extra).Should(HaveLen(1))
 			Expect(reply.IsEdns0()).ShouldNot(BeNil())
 			Expect(reply.IsEdns0().Version()).Should(BeZero())
 			Expect(reply.IsEdns0().Do()).Should(BeTrue(), "RFC 3225 §3")
 			Expect(reply.IsEdns0().Option).Should(BeEmpty())
+
+			// no longer than the query, which has the question and a whole OPT record
+			Expect(reply.Len()).Should(BeNumerically("<=", len(msg)))
 
 			// the token is taken
 			Expect(send(msg)).Should(BeNil())
@@ -183,23 +232,6 @@ var _ = Describe("A message that cannot be read", func() {
 		Entry("with more data than the message has", dataCutOff),
 		Entry("at another name than the root, as the DNS library finds it", misnamed),
 		Entry("and announces more additional records than that one", announcing(0, 3, opt(0)...)),
-	)
-
-	DescribeTable("still gets a FORMERR without an OPT record on a DNS listener when it ends before its records",
-		func(ctx context.Context, msg []byte) {
-			send := overUDP(ctx)
-
-			reply := send(msg)
-			Expect(reply).ShouldNot(BeNil())
-			Expect(reply.Rcode).Should(Equal(dns.RcodeFormatError))
-			Expect(reply.Question).Should(BeEmpty())
-			Expect(reply.IsEdns0()).Should(BeNil())
-
-			// the token is taken
-			Expect(send(msg)).Should(BeNil())
-		},
-		Entry("two answer records in the header and none in the message", announcing(2, 0)),
-		Entry("one additional record in the header, which a query may have, and none in the message", announcing(0, 1)),
 	)
 
 	post := func(body []byte, contentType string) func(context.Context) *http.Request {
@@ -218,7 +250,7 @@ var _ = Describe("A message that cannot be read", func() {
 	}
 
 	DescribeTable("takes a token over DoH, where the next request gets the status 429",
-		func(ctx context.Context, request func(context.Context) *http.Request, status, rcode int) {
+		func(ctx context.Context, request func(context.Context) *http.Request, status, rcode, questions int) {
 			srv := limited(ctx)
 
 			ask := func() *httptest.ResponseRecorder {
@@ -241,19 +273,24 @@ var _ = Describe("A message that cannot be read", func() {
 				reply := new(dns.Msg)
 				Expect(reply.Unpack(first.Body.Bytes())).Should(Succeed())
 				Expect(reply.Rcode).Should(Equal(rcode))
-				Expect(reply.Question).Should(BeEmpty())
+				Expect(reply.Question).Should(HaveLen(questions))
+				Expect(reply.Extra).Should(BeEmpty())
 			}
 
 			Expect(ask()).Should(HaveHTTPStatus(http.StatusTooManyRequests))
 		},
-		Entry("a query whose question ends in the middle", post(cut(query), dnsContentType), http.StatusBadRequest, 0),
-		Entry("a response", post(cut(response), dnsContentType), http.StatusBadRequest, 0),
-		Entry("less than a header", post([]byte{0x12, 0x34, 0x01}, dnsContentType), http.StatusBadRequest, 0),
-		Entry("two questions in the header and one in the message, FORMERR",
-			post(twoAnnounced, dnsContentType), http.StatusOK, dns.RcodeFormatError),
+		Entry("a query whose question ends in the middle", post(cut(query), dnsContentType), http.StatusBadRequest, 0, 0),
+		Entry("a query with a record that can't be unpacked and without an OPT record, as before",
+			post(announcing(0, 1, overrun...), dnsContentType), http.StatusBadRequest, 0, 0),
+		Entry("a response", post(cut(response), dnsContentType), http.StatusBadRequest, 0, 0),
+		Entry("less than a header", post([]byte{0x12, 0x34, 0x01}, dnsContentType), http.StatusBadRequest, 0, 0),
+		Entry("two questions in the header and one in the message, FORMERR with the question",
+			post(twoAnnounced, dnsContentType), http.StatusOK, dns.RcodeFormatError, 1),
+		Entry("two answer records in the header and none in the message, FORMERR with the question",
+			post(announcing(2, 0), dnsContentType), http.StatusOK, dns.RcodeFormatError, 1),
 		Entry("another opcode with a question that ends in the middle, NOTIMP, as before",
-			post(cut(update), dnsContentType), http.StatusOK, dns.RcodeNotImplemented),
-		Entry("a body of another content type", post(cut(query), "text/plain"), http.StatusUnsupportedMediaType, 0),
+			post(cut(update), dnsContentType), http.StatusOK, dns.RcodeNotImplemented, 0),
+		Entry("a body of another content type", post(cut(query), "text/plain"), http.StatusUnsupportedMediaType, 0, 0),
 		Entry("a body that cannot be read", func(ctx context.Context) *http.Request {
 			body := iotest.ErrReader(errors.New("the body ends early"))
 
@@ -261,17 +298,17 @@ var _ = Describe("A message that cannot be read", func() {
 			request.Header.Set(contentTypeHeader, dnsContentType)
 
 			return request
-		}, http.StatusBadRequest, 0),
+		}, http.StatusBadRequest, 0, 0),
 		Entry("a body over the limit of a message",
-			post(make([]byte, dohMessageLimit+1), dnsContentType), http.StatusRequestEntityTooLarge, 0),
-		Entry("no dns parameter", get(""), http.StatusBadRequest, 0),
-		Entry("a dns parameter that is no base64url", get("?dns=%21%21"), http.StatusBadRequest, 0),
+			post(make([]byte, dohMessageLimit+1), dnsContentType), http.StatusRequestEntityTooLarge, 0, 0),
+		Entry("no dns parameter", get(""), http.StatusBadRequest, 0, 0),
+		Entry("a dns parameter that is no base64url", get("?dns=%21%21"), http.StatusBadRequest, 0, 0),
 		Entry("a dns parameter over the limit of a message",
-			get("?dns="+strings.Repeat("A", base64.RawURLEncoding.EncodedLen(dohMessageLimit)+1)), http.StatusRequestURITooLong, 0),
+			get("?dns="+strings.Repeat("A", base64.RawURLEncoding.EncodedLen(dohMessageLimit)+1)), http.StatusRequestURITooLong, 0, 0),
 	)
 
 	// It got the status 400, which has no OPT record (RFC 6891 §7).
-	DescribeTable("gets a FORMERR with an OPT record over DoH when its OPT record is what can't be unpacked",
+	DescribeTable("gets a FORMERR with its question and an OPT record over DoH when its OPT record is what can't be unpacked",
 		func(ctx context.Context, msg []byte) {
 			srv := limited(ctx)
 
@@ -288,7 +325,8 @@ var _ = Describe("A message that cannot be read", func() {
 			reply := new(dns.Msg)
 			Expect(reply.Unpack(first.Body.Bytes())).Should(Succeed())
 			Expect(reply.Rcode).Should(Equal(dns.RcodeFormatError))
-			Expect(reply.Question).Should(BeEmpty())
+			Expect(reply.Question).Should(Equal(asked))
+			Expect(reply.Extra).Should(HaveLen(1))
 			Expect(reply.IsEdns0()).ShouldNot(BeNil())
 			Expect(reply.IsEdns0().Do()).Should(BeTrue(), "RFC 3225 §3")
 

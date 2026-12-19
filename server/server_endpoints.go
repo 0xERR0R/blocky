@@ -160,22 +160,19 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 	case unpackErr == nil:
 		// goes on to the resolver chain
 	default:
-		// as on the DNS listeners (handOn): by its header alone, and with its OPT record
-		opt := optRecord(rawMsg)
+		// as on the DNS listeners (handOn): what could be read of it
+		handed := byHeader(rawMsg, msg)
 
 		// The status 400, as before, for a query that the DNS library does not unpack under a
-		// header that it accepts. Not for one with an OPT record: its FORMERR has one (RFC 6891 §7).
-		if opt == nil && action == dns.MsgAccept && msg.Opcode == dns.OpcodeQuery &&
+		// header that it accepts. Not for one with an OPT record: its refusal has one (RFC 6891 §7).
+		if len(handed.Extra) == 0 && action == dns.MsgAccept && msg.Opcode == dns.OpcodeQuery &&
 			!errors.Is(unpackErr, errRecordsMissing) {
 			badRequest(unpackErr)
 
 			return
 		}
 
-		msg = &dns.Msg{MsgHdr: msg.MsgHdr}
-		if opt != nil {
-			msg.Extra = []dns.RR{opt}
-		}
+		msg = handed
 	}
 
 	s.answerDoh(rw, httpReq, msg, httpMsgWriter{rw: rw, encrypted: httpReq.TLS != nil})

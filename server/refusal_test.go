@@ -217,7 +217,8 @@ var _ = Describe("A query that the server refuses", func() {
 
 			r := onListener()
 			Expect(r.Rcode).Should(Equal(dns.RcodeFormatError))
-			Expect(r.Question).Should(BeEmpty())
+			Expect(r.Question).Should(HaveLen(1))
+			Expect(r.Question[0].Name).Should(Equal("www.example.net."))
 			Expect(onListener()).Should(BeNil())
 
 			r = new(dns.Msg)

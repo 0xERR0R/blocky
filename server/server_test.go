@@ -795,7 +795,8 @@ var _ = Describe("Running DNS server", func() {
 
 					msg := send(method, rawDNSMessage)
 					Expect(msg.MsgHdr).Should(Equal(viaDNS.MsgHdr))
-					Expect(msg.Question).Should(BeEmpty())
+					Expect(msg.Question).Should(Equal(one.Question))
+					Expect(msg.Question).Should(Equal(viaDNS.Question))
 					Expect(msg.Answer).Should(BeEmpty())
 					Expect(msg.Ns).Should(BeEmpty())
 					Expect(msg.Extra).Should(BeEmpty())
