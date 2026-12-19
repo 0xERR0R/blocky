@@ -110,7 +110,7 @@ var _ = Describe("Domain blocking functionality", func() {
 		Context("with available external blocklists", func() {
 			BeforeEach(func(ctx context.Context) {
 				// Create HTTP server with blocklist
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blockeddomain.com")
+				_, err = createHTTPServerContainer(ctx, e2eNet, "list.txt", "blockeddomain.com")
 				Expect(err).Should(Succeed())
 
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
@@ -750,7 +750,7 @@ var _ = Describe("Domain blocking functionality", func() {
 	Describe("List refresh via API", func() {
 		Context("with HTTP API enabled", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blocked.com")
+				_, err = createHTTPServerContainer(ctx, e2eNet, "list.txt", "blocked.com")
 				Expect(err).Should(Succeed())
 
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`

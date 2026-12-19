@@ -91,7 +91,7 @@ var _ = Describe("Hosts file resolver", func() {
 	Describe("HTTP-served hosts file", func() {
 		When("hosts file is served via HTTP", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "hosts.txt",
+				_, err = createHTTPServerContainer(ctx, e2eNet, "hosts.txt",
 					"172.16.0.1 webserver.example",
 				)
 				Expect(err).Should(Succeed())

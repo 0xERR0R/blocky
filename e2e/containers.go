@@ -77,11 +77,11 @@ func createDNSMokkaContainer(ctx context.Context, alias string, e2eNet *testcont
 	return startContainerWithNetwork(ctx, req, alias, e2eNet)
 }
 
-// createHTTPServerContainer serves a single file on the test network.
-func createHTTPServerContainer(ctx context.Context, alias string, e2eNet *testcontainers.DockerNetwork,
+// createHTTPServerContainer serves a single file at http://httpserver:8080 on the test network.
+func createHTTPServerContainer(ctx context.Context, e2eNet *testcontainers.DockerNetwork,
 	filename string, lines ...string,
 ) (testcontainers.Container, error) {
-	return createHTTPServerWithFiles(ctx, alias, e2eNet, map[string][]string{filename: lines})
+	return createHTTPServerWithFiles(ctx, "httpserver", e2eNet, map[string][]string{filename: lines})
 }
 
 // Bind-mount the files so http.FileServer sees their modification times and
