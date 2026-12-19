@@ -1237,8 +1237,8 @@ With following parameters you can tune the caching behavior:
 A query whose resolution failed is not asked again at once
 ([RFC 9520 §3.2](https://www.rfc-editor.org/rfc/rfc9520#section-3.2)). A resolution fails when none of the upstreams
 that were asked has an answer: they sent no reply (a timeout or an error), or a reply that reports a failure, such as
-SERVFAIL or REFUSED; or, with [DNSSEC validation](#dnssec), when the answer failed validation. For the time of
-`caching.cacheTimeFailure` the same query gets what the failed one got, its RCODE and its extended DNS errors, and no
+SERVFAIL or REFUSED; or, with [DNSSEC validation](#dnssec-validation), when the answer failed validation. For the time
+of `caching.cacheTimeFailure` the same query gets what the failed one got, its RCODE and its extended DNS errors, and no
 upstream is asked. Each time the query fails again within a minute after that, with no answer in between, the time
 doubles, up to a minute, or up to `caching.cacheTimeFailure` if that is longer. So a name that fails costs the
 upstreams few queries, and a name that failed stays failed for up to that time after its upstream has recovered.
