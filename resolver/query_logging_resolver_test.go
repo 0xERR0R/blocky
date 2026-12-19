@@ -189,8 +189,10 @@ var _ = Describe("QueryLoggingResolver", func() {
 			var ignored *log.MockLoggerHook
 
 			JustBeforeEach(func() {
-				// Stop background goroutines
+				// Stop background goroutines, and wait for the writer to return: until then it can
+				// still take an entry that a spec queues off logChan before the spec checks it.
 				cancelFn()
+				Eventually(sut.writeLogDone).Should(BeClosed())
 
 				ctx, cancelFn = context.WithCancel(context.Background())
 				DeferCleanup(cancelFn)
@@ -524,6 +526,40 @@ var _ = Describe("QueryLoggingResolver", func() {
 						g.Expect(csvLines[0][9]).Should(Equal(""))
 					}, "1s").Should(Succeed())
 				})
+			})
+		})
+
+		Describe("Dnstap log entries", func() {
+			It("includes client names regardless of queryLog.fields", func() {
+				sut.cfg.Type = config.QueryLogTypeDnstap
+				sut.cfg.Fields = []config.QueryLogField{
+					config.QueryLogFieldClientIP,
+				}
+
+				req := newRequestWithClient(
+					"query.example.",
+					A,
+					"192.0.2.100",
+					"client.example",
+				)
+
+				response := new(dns.Msg)
+				response.SetReply(req.Req)
+
+				entry := sut.createLogEntry(
+					req,
+					&Response{Res: response},
+					time.Now(),
+					1,
+				)
+
+				Expect(entry).ShouldNot(BeNil())
+				Expect(entry.ClientIP).Should(Equal("192.0.2.100"))
+				Expect(entry.ClientNames).Should(Equal([]string{
+					"client.example",
+				}))
+				Expect(entry.QueryWire).ShouldNot(BeEmpty())
+				Expect(entry.ResponseWire).ShouldNot(BeEmpty())
 			})
 		})
 	})

@@ -541,6 +541,7 @@ var _ = Describe("CustomDNSResolver", func() {
 					request.Req.CheckingDisabled = true
 					request.Req.SetEdns0(1232, true)
 					request.Req.IsEdns0().Option = []dns.EDNS0{subnet(0)}
+					own := request.Req.String()
 
 					_, err := sut.Resolve(ctx, request)
 					Expect(err).Should(Succeed())
@@ -562,7 +563,7 @@ var _ = Describe("CustomDNSResolver", func() {
 					// it is the same client that asks, and the client's own query is as it was
 					Expect(asked.ClientIP.String()).Should(Equal("192.168.178.55"))
 					Expect(asked.ClientNames).Should(Equal([]string{"laptop"}))
-					Expect(request.Req.Question[0].Name).Should(Equal(alias))
+					Expect(request.Req.String()).Should(Equal(own))
 				},
 				Entry("for the target of the CNAME", "cname.example."),
 				Entry("through another CNAME of the mapping", "cname2.example."),

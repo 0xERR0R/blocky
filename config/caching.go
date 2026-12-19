@@ -1,6 +1,9 @@
 package config
 
 import (
+	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -35,26 +38,6 @@ type Caching struct {
 	Exclude []string `yaml:"exclude"`
 }
 
-// The bounds of caching.cacheTimeFailure: "Resolvers MUST cache resolution failures for at least 1
-// second", and "resolution failures MUST NOT be cached for longer than 5 minutes" (RFC 9520 §3.2).
-const (
-	minCacheTimeFailure = Duration(time.Second)
-	maxCacheTimeFailure = Duration(5 * time.Minute)
-)
-
-// validate sets a time that is not valid to its default, with a warning, as Upstreams.validate
-// does: the cache of resolution failures is no option (RFC 9520 §3.2: "Resolvers MUST implement
-// a cache for resolution failures"), so no value of its time turns it off.
-func (c *Caching) validate(logger *logrus.Entry) {
-	if c.CacheTimeFailure < minCacheTimeFailure || c.CacheTimeFailure > maxCacheTimeFailure {
-		defaults := mustDefault[Caching]()
-
-		logger.Warnf("caching.cacheTimeFailure is not between %s and %s, setting to %s",
-			minCacheTimeFailure, maxCacheTimeFailure, defaults.CacheTimeFailure)
-		c.CacheTimeFailure = defaults.CacheTimeFailure
-	}
-}
-
 // IsEnabled implements `config.Configurable`.
 func (c *Caching) IsEnabled() bool {
 	return c.MaxCachingTime.IsAtLeastZero()
@@ -79,6 +62,54 @@ func (c *Caching) LogConfig(logger *logrus.Entry) {
 	} else {
 		logger.Debug("prefetching: disabled")
 	}
+}
+
+// The bounds of caching.cacheTimeFailure: "Resolvers MUST cache resolution failures for at least 1
+// second", and "resolution failures MUST NOT be cached for longer than 5 minutes" (RFC 9520 §3.2).
+const (
+	minCacheTimeFailure = Duration(time.Second)
+	maxCacheTimeFailure = Duration(5 * time.Minute)
+)
+
+// validate rejects an exclude entry the caching resolver could not compile when it starts. It sets a time for a
+// failed query that is not valid to its default, with a warning: the cache of resolution failures is no option
+// (RFC 9520 §3.2: "Resolvers MUST implement a cache for resolution failures"), so no value of its time turns it off.
+func (c *Caching) validate(logger *logrus.Entry) error {
+	if c.CacheTimeFailure < minCacheTimeFailure || c.CacheTimeFailure > maxCacheTimeFailure {
+		defaults := mustDefault[Caching]()
+
+		logger.Warnf("caching.cacheTimeFailure is not between %s and %s, setting to %s",
+			minCacheTimeFailure, maxCacheTimeFailure, defaults.CacheTimeFailure)
+		c.CacheTimeFailure = defaults.CacheTimeFailure
+	}
+
+	_, err := c.CompileExclude()
+
+	return err
+}
+
+// CompileExclude compiles the exclude entries, each a regex between slashes. It
+// returns an error for the first one it cannot compile.
+func (c *Caching) CompileExclude() ([]*regexp.Regexp, error) {
+	compiled := make([]*regexp.Regexp, 0, len(c.Exclude))
+
+	for _, entry := range c.Exclude {
+		pattern, opened := strings.CutPrefix(entry, "/")
+		pattern, closed := strings.CutSuffix(pattern, "/")
+
+		if !opened || !closed {
+			return nil, fmt.Errorf("cache exclusion configuration '%s' fail because of missing slashes", entry)
+		}
+
+		re, err := regexp.Compile(strings.TrimSpace(pattern))
+		if err != nil {
+			return nil, fmt.Errorf("cache exclusion configuration '%s' fail because '%w'", entry, err)
+		}
+
+		compiled = append(compiled, re)
+	}
+
+	return compiled, nil
 }
 
 func (c *Caching) EnablePrefetch() {

@@ -1023,7 +1023,6 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 	}
 	cfg.MinTLSServeVer.validate(logger)
 	cfg.Upstreams.validate(logger)
-	cfg.Caching.validate(logger)
 
 	// Blocking validation
 	if err := cfg.Blocking.validate(); err != nil {
@@ -1032,6 +1031,15 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 
 	if err := cfg.CustomDNS.validate(); err != nil {
 		return err
+	}
+
+	if err := cfg.Caching.validate(logger); err != nil {
+		return err
+	}
+
+	if cfg.Caching.IsEnabled() && cfg.Caching.Prefetching && len(cfg.Upstreams.Groups) > 1 {
+		logger.Warn("Prefetching is enabled but there is more than one upstream group. " +
+			"No answer is reloaded: a reload has no client, whose group it could ask.")
 	}
 
 	// DNS64 validation
