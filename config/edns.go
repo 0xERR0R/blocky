@@ -12,7 +12,8 @@ import (
 
 // EDNS is the configuration of the EDNS options that pass between a client and an upstream
 type EDNS struct {
-	// Codes of EDNS options without an RFC that are passed on between clients and upstreams, in both directions.
+	// Codes of EDNS options without an RFC that go to an upstream with a client's query, and back to the client
+	// with the upstream's answer to it.
 	ForwardOptions []uint16 `yaml:"forwardOptions"`
 }
 

@@ -1721,9 +1721,9 @@ with its payload size and the DO bit of the query.
 A setup that relies on an option without an RFC going through, for example a device identifier that a router adds for
 a filtering upstream, names its code:
 
-| Parameter           | Type        | Mandatory | Default value | Description                                                                                               |
-| ------------------- | ----------- | --------- | ------------- | --------------------------------------------------------------------------------------------------------- |
-| edns.forwardOptions | list of int | no        | empty         | Codes of EDNS options without an RFC that are passed on between clients and upstreams, in both directions |
+| Parameter           | Type        | Mandatory | Default value | Description                                                                                                                                |
+| ------------------- | ----------- | --------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| edns.forwardOptions | list of int | no        | empty         | Codes of EDNS options without an RFC that go to an upstream with a client's query, and back to the client with the upstream's answer to it |
 
 !!! example
 
@@ -1736,6 +1736,10 @@ a filtering upstream, names its code:
 A query that carries an option that is named here is neither answered from the cache nor kept in it, as the upstream
 may answer by the value of the option. Where a router adds such an option to every query, nothing is cached for the
 clients behind it.
+
+A failure reply of an upstream passes on no option but its extended DNS errors, and a reply from the cache has no
+option of the upstream's: an OPT record is not cached
+([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)).
 
 An option that has an RFC cannot be named: Blocky does with it what its RFC says. The codes that are refused follow the
 [IANA registry](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml#dns-parameters-11): when an option
