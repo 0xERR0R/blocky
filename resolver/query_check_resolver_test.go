@@ -71,6 +71,8 @@ var _ = Describe("QueryCheckResolver", func() {
 			request := newRequest("example.com.", A)
 			change(request.Req)
 
+			Expect(Refuses(request.Req)).Should(BeTrue())
+
 			resp, err := sut.Resolve(ctx, request)
 			Expect(err).Should(Succeed())
 			Expect(resp).Should(
@@ -136,6 +138,7 @@ var _ = Describe("QueryCheckResolver", func() {
 			request := newRequest("example.com.", A)
 			change(request.Req)
 
+			Expect(Refuses(request.Req)).Should(BeFalse())
 			Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
 			Expect(m.Calls).Should(HaveLen(1))
 		},

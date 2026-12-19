@@ -6,6 +6,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/0xERR0R/blocky/resolver"
 	"github.com/miekg/dns"
 )
 
@@ -72,16 +73,17 @@ func handOn(msg []byte) []byte {
 		return msg
 	}
 
-	// it packs: the DNS library unpacked the header and the questions that it holds
+	// it packs: the DNS library unpacked the header, the questions and the names that it holds
 	handed, _ := byHeader(msg, unpacked).Pack()
 
 	return handed
 }
 
 // byHeader returns what goes on of msg, a message that cannot be read, of which the DNS library
-// made unpacked: the header, the questions that the library read and the OPT record of msg
-// (optRecord), without the other records. The refusal then has the first question, as the
-// library's had, and with the OPT record the server's (RFC 6891 §7).
+// made unpacked: the header, the questions that the library read and the OPT records that can
+// be found (optRecords). The chain refuses that as it would msg if it could be read, and the
+// refusal has the first question, as the library's had, and for an OPT record the server's (RFC
+// 6891 §7).
 func byHeader(msg []byte, unpacked *dns.Msg) *dns.Msg {
 	header := unpacked.MsgHdr
 	// as msg has it: the DNS library adds the extended RCODE of an OPT record that it unpacks
@@ -99,13 +101,13 @@ func byHeader(msg []byte, unpacked *dns.Msg) *dns.Msg {
 
 	handed.Question = unpacked.Question
 
-	if opt := optRecord(msg); opt != nil && room >= optRecordLength {
-		handed.Extra = []dns.RR{opt}
+	if room >= optRecordLength {
+		handed.Extra = optRecords(msg)
 	}
 
-	// The chain would answer a query with one question. So that goes on twice, which the chain
+	// What the chain would answer, a query with one question, goes on with that twice, which it
 	// refuses: "QDCOUNT > 1 MUST be treated as an incorrectly formatted message" (RFC 9619 §4).
-	if header.Opcode == dns.OpcodeQuery && len(handed.Question) == 1 {
+	if len(handed.Question) == 1 && !resolver.Refuses(handed) {
 		handed.Question = []dns.Question{handed.Question[0], handed.Question[0]}
 	}
 
@@ -140,9 +142,10 @@ func announced(msg []byte, section int) int {
 	return int(binary.BigEndian.Uint16(msg[countsOffset+2*section:]))
 }
 
-// optRecord returns the OPT record of msg without its options, or nil when none can be found. It
-// is found when what comes before it unpacks: its own data, the options, need not (RFC 6891 §7).
-func optRecord(msg []byte) *dns.OPT {
+// optRecords returns the OPT records of msg that can be found, as optAt reads them. One is found
+// when what comes before it unpacks: the data of an OPT record, the options, need not
+// (RFC 6891 §7). Of several, which the chain refuses, the server reads the last.
+func optRecords(msg []byte) []dns.RR {
 	off := dnsHeaderLength
 
 	for range announced(msg, questionSection) {
@@ -157,46 +160,58 @@ func optRecord(msg []byte) *dns.OPT {
 	// an OPT record is an additional record: one of those after the answer and authority records
 	before := announced(msg, answerSection) + announced(msg, authoritySection)
 
+	var found []dns.RR
+
 	for i := range before + announced(msg, additionalSection) {
 		if i >= before {
-			if opt := optAt(msg, off); opt != nil {
-				return opt
+			if opt, end := optAt(msg, off); opt != nil {
+				found, off = append(found, opt), end
+
+				continue
 			}
 		}
 
 		_, next, err := dns.UnpackRR(msg, off)
 		if err != nil || next == off {
-			return nil
+			break
 		}
 
 		off = next
 	}
 
-	return nil
+	return found
 }
 
-// optAt returns the OPT record that begins at off of msg, without its options, or nil when none
-// does: a record of the type OPT under any name, as the DNS library finds it. An octet of the
-// class and the TTL that msg ends before is 0.
-func optAt(msg []byte, off int) *dns.OPT {
-	_, off, err := dns.UnpackDomainName(msg, off)
+// optAt returns the OPT record that begins at off of msg, without its options, and where it
+// ends, or nil when none does: a record of the type OPT under any name, as the DNS library finds
+// it. An octet of the class and the TTL that msg ends before is 0.
+func optAt(msg []byte, off int) (opt *dns.OPT, end int) {
+	name, off, err := dns.UnpackDomainName(msg, off)
 	if err != nil {
-		return nil
+		return nil, 0
 	}
 
 	record := msg[min(off, len(msg)):]
 	if len(record) < 2 || binary.BigEndian.Uint16(record) != dns.TypeOPT {
-		return nil
+		return nil, 0
 	}
 
 	var classTTL [optClassTTLLength]byte
 
 	copy(classTTL[:], record[2:])
 
-	return &dns.OPT{Hdr: dns.RR_Header{
-		Name:   ".",
+	opt = &dns.OPT{Hdr: dns.RR_Header{
+		Name:   name,
 		Rrtype: dns.TypeOPT,
 		Class:  binary.BigEndian.Uint16(classTTL[:]),
 		Ttl:    binary.BigEndian.Uint32(classTTL[2:]),
 	}}
+
+	// its data: after their length, as many octets as that says or as msg has
+	data := off + 2 + optClassTTLLength + 2
+	if data > len(msg) {
+		return opt, len(msg)
+	}
+
+	return opt, min(data+int(binary.BigEndian.Uint16(msg[data-2:])), len(msg))
 }

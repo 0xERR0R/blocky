@@ -2198,7 +2198,8 @@ A query that Blocky does not serve is refused, on every listener, with the RCODE
   ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)), or with one at another name than the
   root ([§6.1.2](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.2))
 - BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
-  ([RFC 6891 §6.1.3](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3))
+  ([RFC 6891 §6.1.3](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3)), also where the query cannot be read
+  to its end and its reply has an OPT record
 
 Such a query is not resolved, and no upstream is asked for it. It takes a token of the
 [rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given

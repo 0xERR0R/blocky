@@ -198,10 +198,75 @@ var _ = Describe("What a DNS listener hands on", func() {
 			with(dns.OpcodeQuery, 0, 2, opt(0), overrun), dns.OpcodeQuery),
 		Entry("under another opcode",
 			with(dns.OpcodeUpdate, 0, 1, opt(100)), dns.OpcodeUpdate),
-		Entry("an OPT record at another name than the root, as the DNS library finds it",
-			with(dns.OpcodeQuery, 0, 1, append([]byte{1, 'x'}, opt(8, 0, dns.EDNS0SUBNET, 0, 4, 0, 7, 0, 0)...)),
-			dns.OpcodeQuery),
 	)
+
+	// versioned returns the OPT record above in the EDNS version given
+	versioned := func(version, length byte, data ...byte) []byte {
+		record := opt(length, data...)
+		record[6] = version
+
+		return record
+	}
+
+	// an ECS option of a family that is none, which the DNS library does not unpack
+	noFamily := []byte{0, dns.EDNS0SUBNET, 0, 4, 0, 7, 0, 0}
+
+	// "If a responder does not implement the VERSION level of the request, then it MUST respond
+	// with RCODE=BADVERS" (RFC 6891 §6.1.3), which the chain does for a query with one question
+	// and one OPT record at the root. So the question goes on once.
+	DescribeTable("is the header with the question, once, and the OPT record of a query in an EDNS version above 0",
+		func(msg []byte, version uint8) {
+			handed := handedOn(msg, dns.OpcodeQuery)
+			Expect(handed.Question).Should(Equal([]dns.Question{asked}))
+			Expect(handed.Extra).Should(HaveLen(1))
+			Expect(handed.IsEdns0().Hdr.Name).Should(Equal("."))
+			Expect(handed.IsEdns0().Version()).Should(Equal(version))
+			Expect(handed.IsEdns0().Do()).Should(BeTrue())
+			Expect(handed.IsEdns0().Option).Should(BeEmpty())
+		},
+		Entry("an ECS option of a family that is none",
+			with(dns.OpcodeQuery, 0, 1, versioned(1, 8, noFamily...)), uint8(1)),
+		Entry("a record that announces more data than the message has",
+			with(dns.OpcodeQuery, 0, 1, versioned(1, 100)), uint8(1)),
+		Entry("before a record that the header announces and the message does not have",
+			with(dns.OpcodeQuery, 0, 3, versioned(1, 0)), uint8(1)),
+		Entry("a record that ends inside the length of its data, behind a record that unpacks",
+			with(dns.OpcodeQuery, 0, 2, address, versioned(1, 0)[:10]), uint8(1)),
+		Entry("the version 255",
+			with(dns.OpcodeQuery, 0, 1, versioned(255, 8, noFamily...)), uint8(255)),
+	)
+
+	// What the chain refuses before it looks at the version goes on as it is too, so that a
+	// message gets the same refusal whether it can be read or not.
+	It("is the header with the question, once, and the OPT record under its name where that is not the root", func() {
+		msg := with(dns.OpcodeQuery, 0, 1, append([]byte{1, 'x'}, versioned(1, 8, noFamily...)...))
+
+		handed := handedOn(msg, dns.OpcodeQuery)
+		Expect(handed.Question).Should(Equal([]dns.Question{asked}))
+		Expect(handed.Extra).Should(HaveLen(1))
+		Expect(handed.IsEdns0().Hdr.Name).Should(Equal("x."))
+		Expect(handed.IsEdns0().Version()).Should(Equal(uint8(1)))
+	})
+
+	It("is the header with the question, once, and every OPT record that can be found", func() {
+		msg := with(dns.OpcodeQuery, 0, 2, opt(8, noFamily...), versioned(1, 0))
+
+		handed := handedOn(msg, dns.OpcodeQuery)
+		Expect(handed.Question).Should(Equal([]dns.Question{asked}))
+		Expect(handed.Extra).Should(HaveLen(2))
+		Expect(handed.Extra[0].(*dns.OPT).Version()).Should(BeZero())
+		Expect(handed.Extra[1].(*dns.OPT).Version()).Should(Equal(uint8(1)))
+	})
+
+	It("is the header with every question that the DNS library reads, whatever the version of the OPT record", func() {
+		msg := slices.Concat(whole(dns.OpcodeQuery), []byte(question), versioned(1, 8, noFamily...))
+		msg[countsOffset+1], msg[dnsHeaderLength-1] = 2, 1
+
+		handed := handedOn(msg, dns.OpcodeQuery)
+		Expect(handed.Question).Should(Equal([]dns.Question{asked, asked}))
+		Expect(handed.Extra).Should(HaveLen(1))
+		Expect(handed.IsEdns0().Version()).Should(Equal(uint8(1)))
+	})
 
 	It("is the header with the OPT record alone of a message that has no question", func() {
 		msg := append([]byte{0x12, 0x34, recursionDesired, 0, 0, 0, 0, 0, 0, 0, 0, 1}, opt(100)...)

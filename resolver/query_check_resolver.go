@@ -49,6 +49,14 @@ func (r *QueryCheckResolver) Resolve(ctx context.Context, request *model.Request
 	return r.next.Resolve(ctx, request)
 }
 
+// Refuses reports whether QueryCheckResolver refuses query. A listener asks it of what it could
+// read of a message that it cannot read, which it hands on to be refused.
+func Refuses(query *dns.Msg) bool {
+	_, refused := refusalRcode(query)
+
+	return refused
+}
+
 // refusalRcode returns the RCODE that query is refused with, if blocky does not serve it.
 func refusalRcode(query *dns.Msg) (rcode int, refused bool) {
 	switch {

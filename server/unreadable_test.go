@@ -66,6 +66,22 @@ var _ = Describe("A message that cannot be read", func() {
 	// an A record for the root name that announces more data than it has
 	overrun := []byte{0, 0, byte(dns.TypeA), 0, dns.ClassINET, 0, 0, 0, 60, 0, 100}
 
+	// versioned returns the OPT record above in the EDNS version given
+	versioned := func(version, length byte, data ...byte) []byte {
+		record := opt(length, data...)
+		record[6] = version
+
+		return record
+	}
+
+	// with returns msg, which has no record, with the additional records given, counted in its header
+	with := func(msg []byte, records ...[]byte) []byte {
+		msg = slices.Clone(msg)
+		msg[11] = byte(len(records))
+
+		return append(msg, slices.Concat(records...)...)
+	}
+
 	// queries whose OPT record the DNS library does not unpack: an ECS option of a family that is
 	// none, one with a prefix longer than an address, and more data than the message has
 	var (
@@ -194,6 +210,8 @@ var _ = Describe("A message that cannot be read", func() {
 			announcing(0, 2, slices.Concat(overrun, opt(0))...), dns.RcodeFormatError),
 		Entry("FORMERR for an OPT record that ends after its type, where a refusal with one would be longer than the message",
 			announcing(0, 1, opt(0)[:3]...), dns.RcodeFormatError),
+		Entry("FORMERR for an OPT record of version 1 that ends inside the length of its data, which leaves no room either",
+			announcing(0, 1, versioned(1, 0)[:10]...), dns.RcodeFormatError),
 		Entry("NOTIMP for another opcode that ends before a record of its header",
 			func() []byte {
 				msg := append(header(update, 1), question...)
@@ -232,6 +250,65 @@ var _ = Describe("A message that cannot be read", func() {
 		Entry("with more data than the message has", dataCutOff),
 		Entry("at another name than the root, as the DNS library finds it", misnamed),
 		Entry("and announces more additional records than that one", announcing(0, 3, opt(0)...)),
+	)
+
+	// an ECS option of a family that is none, which the DNS library does not unpack
+	badOption := []byte{0, dns.EDNS0SUBNET, 0, 4, 0, 7, 0, 0}
+
+	// "If a responder does not implement the VERSION level of the request, then it MUST respond
+	// with RCODE=BADVERS" (RFC 6891 §6.1.3), and "The only part of the OPT record that needs to
+	// be examined is the version field" (RFC 8906 §7).
+	DescribeTable("gets BADVERS with its question and an OPT record on a DNS listener when its OPT record is in an EDNS version above 0",
+		func(ctx context.Context, msg []byte) {
+			send := overUDP(ctx)
+
+			reply := send(msg)
+			Expect(reply).ShouldNot(BeNil())
+			Expect(reply.Rcode).Should(Equal(dns.RcodeBadVers))
+			Expect(reply.Id).Should(Equal(uint16(0x1234)))
+			Expect(reply.Question).Should(Equal(asked))
+			Expect(reply.Extra).Should(HaveLen(1))
+			Expect(reply.IsEdns0()).ShouldNot(BeNil())
+			Expect(reply.IsEdns0().Version()).Should(BeZero())
+			Expect(reply.IsEdns0().Do()).Should(BeTrue(), "RFC 3225 §3")
+
+			// no longer than the query
+			Expect(reply.Len()).Should(BeNumerically("<=", len(msg)))
+
+			// the token is taken
+			Expect(send(msg)).Should(BeNil())
+		},
+		Entry("with an option that can't be unpacked", announcing(0, 1, versioned(1, 8, badOption...)...)),
+		Entry("with more data than the message has", announcing(0, 1, versioned(1, 100)...)),
+		Entry("and announces more additional records than that one", announcing(0, 3, versioned(1, 0)...)),
+		Entry("in the version 255", announcing(0, 1, versioned(255, 8, badOption...)...)),
+	)
+
+	// The chain refuses these for another fault before it looks at the version. So does it where
+	// the message cannot be read: the refusal is that of the same message that can be.
+	DescribeTable("is refused on a DNS listener as the same message is that can be read, whatever the version of its OPT record",
+		func(ctx context.Context, msg []byte, rcode int) {
+			send := overUDP(ctx)
+
+			reply := send(msg)
+			Expect(reply).ShouldNot(BeNil())
+			Expect(reply.Rcode).Should(Equal(rcode))
+			Expect(reply.Question).Should(Equal(asked))
+			Expect(reply.Extra).Should(HaveLen(1))
+			Expect(reply.IsEdns0()).ShouldNot(BeNil())
+			Expect(reply.IsEdns0().Version()).Should(BeZero())
+		},
+		Entry("FORMERR for an OPT record at another name than the root",
+			with(announcing(0, 0), append([]byte{1, 'x'}, versioned(1, 8, badOption...)...)), dns.RcodeFormatError),
+		Entry("FORMERR for two OPT records, the last in version 1",
+			with(announcing(0, 0), opt(8, badOption...), versioned(1, 0)), dns.RcodeFormatError),
+		Entry("FORMERR for two OPT records, the first in version 1",
+			with(announcing(0, 0), versioned(1, 8, badOption...), opt(0)), dns.RcodeFormatError),
+		Entry("FORMERR for two questions",
+			with(slices.Concat(header(query, 2), []byte(question), []byte(question)), versioned(1, 8, badOption...)),
+			dns.RcodeFormatError),
+		Entry("NOTIMP for another opcode",
+			with(append(header(update, 1), question...), versioned(1, 8, badOption...)), dns.RcodeNotImplemented),
 	)
 
 	post := func(body []byte, contentType string) func(context.Context) *http.Request {
@@ -336,5 +413,33 @@ var _ = Describe("A message that cannot be read", func() {
 		Entry("an ECS option whose prefix is longer than an address", longPrefix),
 		Entry("more data than the message has", dataCutOff),
 		Entry("an ECS option of a family that is none, at another name than the root", misnamed),
+	)
+
+	DescribeTable("gets BADVERS with its question and an OPT record over DoH when its OPT record is in an EDNS version above 0",
+		func(ctx context.Context, msg []byte) {
+			srv := limited(ctx)
+
+			ask := func() *httptest.ResponseRecorder {
+				answer := httptest.NewRecorder()
+				srv.dohPostRequestHandler(answer, post(msg, dnsContentType)(ctx))
+
+				return answer
+			}
+
+			first := ask()
+			Expect(first).Should(HaveHTTPStatus(http.StatusOK))
+
+			reply := new(dns.Msg)
+			Expect(reply.Unpack(first.Body.Bytes())).Should(Succeed())
+			Expect(reply.Rcode).Should(Equal(dns.RcodeBadVers))
+			Expect(reply.Question).Should(Equal(asked))
+			Expect(reply.Extra).Should(HaveLen(1))
+			Expect(reply.IsEdns0()).ShouldNot(BeNil())
+			Expect(reply.IsEdns0().Version()).Should(BeZero())
+
+			Expect(ask()).Should(HaveHTTPStatus(http.StatusTooManyRequests))
+		},
+		Entry("with an option that can't be unpacked", announcing(0, 1, versioned(1, 8, badOption...)...)),
+		Entry("with more data than the message has", announcing(0, 1, versioned(1, 100)...)),
 	)
 })
