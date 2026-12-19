@@ -91,7 +91,7 @@ ifdef BIN_AUTOCAB
 endif
 
 test: check-go ## run tests
-	go tool ginkgo --label-filter="!e2e" --coverprofile=coverage.txt --covermode=atomic --cover -r ${GINKGO_PROCS} --timeout 5m --flake-attempts=1
+	go tool ginkgo --skip-package=./e2e --label-filter="!e2e" --coverprofile=coverage.txt --covermode=atomic --cover -r ${GINKGO_PROCS} --timeout 5m --flake-attempts=1
 	go tool cover -html coverage.txt -o coverage.html
 
 fuzz: check-go ## run each fuzz target for FUZZ_TIME (default 30s); e.g. make fuzz FUZZ_TIME=2m
@@ -166,7 +166,7 @@ e2e-test-coverage: check-go check-docker ## run e2e tests with code coverage
 	@echo "  - Text: go tool cover -func=coverage/e2e-coverage.out"
 
 race: check-go ## run tests with race detector
-	go tool ginkgo --label-filter="!e2e" --race -r ${GINKGO_PROCS}
+	go tool ginkgo --skip-package=./e2e --label-filter="!e2e" --race -r ${GINKGO_PROCS}
 
 lint: check-go fmt ## run golangcli-lint checks
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANG_LINT_VERSION) run --timeout 5m

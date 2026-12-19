@@ -204,6 +204,7 @@ var _ = Describe("Config", func() {
 			Entry("custom DNS",
 				[]string{"customDNS:", "  clientMapping:", "    10.0.0.0/33:", "      a.lan: 1.2.3.4"},
 				"invalid CIDR '10.0.0.0/33'"),
+			Entry("cache exclusion", []string{"caching:", "  exclude:", "    - /[]/"}, "missing closing ]"),
 			Entry("rebinding protection",
 				[]string{"rebindingProtection:", "  allowedDomains: [\"  \"]"},
 				"allowedDomains[0] must not be empty"),

@@ -1,0 +1,100 @@
+package resolver
+
+import (
+	"context"
+
+	. "github.com/0xERR0R/blocky/helpertest"
+	"github.com/0xERR0R/blocky/log"
+	. "github.com/0xERR0R/blocky/model"
+	"github.com/miekg/dns"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/stretchr/testify/mock"
+)
+
+var _ = Describe("QueryCheckResolver", func() {
+	var (
+		sut *QueryCheckResolver
+		m   *mockResolver
+
+		ctx      context.Context
+		cancelFn context.CancelFunc
+	)
+
+	BeforeEach(func() {
+		ctx, cancelFn = context.WithCancel(context.Background())
+		DeferCleanup(cancelFn)
+
+		sut = NewQueryCheckResolver()
+		m = &mockResolver{}
+		m.On("Resolve", mock.Anything).Return(&Response{Res: new(dns.Msg)}, nil)
+		sut.Next(m)
+	})
+
+	Describe("Type", func() {
+		It("follows conventions", func() {
+			expectValidResolverType(sut)
+		})
+	})
+
+	Describe("IsEnabled", func() {
+		It("is true", func() {
+			Expect(sut.IsEnabled()).Should(BeTrue())
+		})
+	})
+
+	Describe("LogConfig", func() {
+		It("should log something", func() {
+			logger, hook := log.NewMockEntry()
+
+			sut.LogConfig(logger)
+
+			Expect(hook.Calls).ShouldNot(BeEmpty())
+		})
+	})
+
+	DescribeTable("refuses a query that blocky does not serve, and the next resolver is not asked",
+		func(change func(query *dns.Msg), rcode int) {
+			request := newRequest("example.com.", A)
+			change(request.Req)
+
+			resp, err := sut.Resolve(ctx, request)
+			Expect(err).Should(Succeed())
+			Expect(resp).Should(
+				SatisfyAll(
+					HaveNoAnswer(),
+					HaveResponseType(ResponseTypeREJECTED),
+					HaveReturnCode(rcode),
+				))
+			Expect(resp.Res.Response).Should(BeTrue())
+			Expect(resp.Res.Id).Should(Equal(request.Req.Id))
+
+			Expect(m.Calls).Should(BeZero())
+		},
+		Entry("BADVERS for an EDNS version above 0 (RFC 6891 §6.1.3)", func(query *dns.Msg) {
+			query.SetEdns0(1232, true)
+			query.IsEdns0().SetVersion(1)
+		}, dns.RcodeBadVers),
+		Entry("FORMERR for more than one OPT record (RFC 6891 §6.1.1)", func(query *dns.Msg) {
+			query.SetEdns0(1232, true)
+			query.Extra = append(query.Extra, dns.Copy(query.IsEdns0()))
+		}, dns.RcodeFormatError),
+		Entry("FORMERR for more than one OPT record, whatever their version", func(query *dns.Msg) {
+			query.SetEdns0(1232, true)
+			query.IsEdns0().SetVersion(1)
+			query.Extra = append(query.Extra, dns.Copy(query.IsEdns0()))
+		}, dns.RcodeFormatError),
+	)
+
+	DescribeTable("passes a query on",
+		func(change func(query *dns.Msg)) {
+			request := newRequest("example.com.", A)
+			change(request.Req)
+
+			Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+			Expect(m.Calls).Should(HaveLen(1))
+		},
+		Entry("without an OPT record", func(*dns.Msg) {}),
+		Entry("with EDNS version 0", func(query *dns.Msg) { query.SetEdns0(1232, true) }),
+	)
+})
