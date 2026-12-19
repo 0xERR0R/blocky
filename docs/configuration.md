@@ -2175,8 +2175,9 @@ designed for container liveness probes. It is answered on every
 listener (UDP, TCP, DoT, DoH) and for any query type with `NOERROR` and
 an empty answer section. No upstream is asked for it, and it is not in
 the query log or the metrics, so it stays cheap and is unaffected by
-upstream health. A query for it that Blocky refuses, such as one in
-EDNS version 1, is refused like any other.
+upstream health. A query for it that Blocky
+[refuses](#queries-that-blocky-refuses), such as one in EDNS version 1,
+is refused like any other.
 
 A probe from a loopback address, which is one from this host, is
 answered at the head of the resolver chain, before anything else: it
