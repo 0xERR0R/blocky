@@ -103,15 +103,24 @@ fuzz: check-go ## run each fuzz target for FUZZ_TIME (default 30s); e.g. make fu
 		done; \
 	done
 
-e2e-test: check-go check-docker ## run e2e tests
+.PHONY: e2e-image
+e2e-image: BUILD_TIME := $(BUILD_TIME)
+e2e-image: check-go check-docker
+ifdef E2E_PREBUILD
+	$(MAKE) build GO_SKIP_GENERATE=1 CGO_ENABLED=0 GO_BUILD_FLAGS="-tags static" \
+		VERSION=blocky-e2e BUILD_TIME=$(BUILD_TIME) BIN_OUT_DIR=$(BIN_OUT_DIR)/e2e
+endif
 	docker buildx build \
+		$(if $(E2E_PREBUILD),--build-arg BINARY_STAGE=prebuilt -f Dockerfile) \
 		--build-arg VERSION=blocky-e2e \
 		--build-arg BUILD_TIME=${BUILD_TIME} \
 		--build-arg GOPROXY \
 		--network=host \
 		-o type=docker \
 		-t blocky-e2e \
-		.
+		$(if $(E2E_PREBUILD),$(BIN_OUT_DIR)/e2e,.)
+
+e2e-test: e2e-image ## run e2e tests
 	go tool ginkgo ${GINKGO_E2E_PROCS} --label-filter="e2e" --timeout 15m --flake-attempts 1 e2e
 
 e2e-test-coverage: check-go check-docker ## run e2e tests with code coverage
