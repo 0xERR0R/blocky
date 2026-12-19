@@ -947,9 +947,11 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 			util.SetEdns0Option(query, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, Address: net.IPv4zero.To4()})
 
 			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](sentTo(query, net.ParseIP("2001:db8::53")))).Should(Equal(
-				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 2, Address: net.IPv6zero}))
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 2, Address: net.IPv6zero},
+			))
 			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](sentTo(query, net.ParseIP("192.0.2.53")))).Should(Equal(
-				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, Address: net.IPv4zero.To4()}))
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, Address: net.IPv4zero.To4()},
+			))
 
 			util.SetEdns0Option(query, &dns.EDNS0_SUBNET{
 				Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP("192.0.2.0").To4(),
