@@ -1666,8 +1666,9 @@ counts the queries that each subnet's answer is given to on their own (`caching.
 
 A reply of an upstream whose ECS option names another subnet than its query had is not taken
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)), and neither is one with more than one ECS
-option to a query that has the option: that upstream has given no reply to the query. Of a reply to a query without
-the option no ECS option is read.
+option to a query that has the option, or one to any query with more than one OPT record or with an OPT record
+outside its additional section ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)): that
+upstream has given no reply to the query. Of a reply to a query without the option no ECS option is read.
 
 The reply to a query without an ECS option has none, and the reply to a query with an ECS option has that option
 ([RFC 7871 §7.2.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.2)). A query that Blocky
