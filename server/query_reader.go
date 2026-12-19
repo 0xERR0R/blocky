@@ -31,11 +31,13 @@ const (
 
 // What a question has after its name, the type and the class, and what an OPT record has after
 // its name and its type: the class and the TTL (RFC 6891 §6.1.2). At the root and without
-// options the record is that, the name, the type and the length of no data.
+// options the record is that, the name, the type and the length of no data. An option has its
+// code and its length before its data.
 const (
 	questionFixedLength = 4
 	optClassTTLLength   = 6
 	optRecordLength     = 1 + 2 + optClassTTLLength + 2
+	optionHeaderLength  = 4
 )
 
 // errRecordsMissing says that a message ends before the records that its header announces.
@@ -182,9 +184,10 @@ func optRecords(msg []byte) []dns.RR {
 	return found
 }
 
-// optAt returns the OPT record that begins at off of msg, without its options, and where it
-// ends, or nil when none does: a record of the type OPT under any name, as the DNS library finds
-// it. An octet of the class and the TTL that msg ends before is 0.
+// optAt returns the OPT record that begins at off of msg, and where it ends, or nil when none
+// does: a record of the type OPT under any name, as the DNS library finds it. Of its options it
+// has the Padding option alone, without the data of it (hasPadding). An octet of the class and
+// the TTL that msg ends before is 0.
 func optAt(msg []byte, off int) (opt *dns.OPT, end int) {
 	name, off, err := dns.UnpackDomainName(msg, off)
 	if err != nil {
@@ -213,5 +216,30 @@ func optAt(msg []byte, off int) (opt *dns.OPT, end int) {
 		return opt, len(msg)
 	}
 
-	return opt, min(data+int(binary.BigEndian.Uint16(msg[data-2:])), len(msg))
+	end = min(data+int(binary.BigEndian.Uint16(msg[data-2:])), len(msg))
+	if hasPadding(msg[data:end]) {
+		opt.Option = []dns.EDNS0{new(dns.EDNS0_PADDING)}
+	}
+
+	return opt, end
+}
+
+// hasPadding reports whether options, the data of an OPT record, have a Padding option that can
+// be read: one that ends within them, after options that do. "Responders MUST pad DNS responses
+// when the respective DNS query included the 'Padding' option" (RFC 7830 §4).
+func hasPadding(options []byte) bool {
+	for len(options) >= optionHeaderLength {
+		length := optionHeaderLength + int(binary.BigEndian.Uint16(options[2:]))
+		if length > len(options) {
+			break
+		}
+
+		if binary.BigEndian.Uint16(options) == dns.EDNS0PADDING {
+			return true
+		}
+
+		options = options[length:]
+	}
+
+	return false
 }

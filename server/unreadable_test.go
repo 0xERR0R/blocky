@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
+	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/resolver"
 	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
@@ -441,5 +443,108 @@ var _ = Describe("A message that cannot be read", func() {
 		},
 		Entry("with an option that can't be unpacked", announcing(0, 1, versioned(1, 8, badOption...)...)),
 		Entry("with more data than the message has", announcing(0, 1, versioned(1, 100)...)),
+	)
+
+	// the Padding option with six octets of data
+	padding := []byte{0, dns.EDNS0PADDING, 0, 6, 0, 0, 0, 0, 0, 0}
+
+	// Queries with the Padding option that the DNS library does not unpack: one with an option
+	// after it that can't be unpacked; one that announces more additional records than its OPT
+	// record; one with an OPT record before that one, which has an option that can't be unpacked;
+	// and the first of them in EDNS version 1.
+	var (
+		paddedBadOption  = with(announcing(0, 0), opt(18, slices.Concat(padding, badOption)...))
+		paddedAnnouncing = announcing(0, 3, opt(10, padding...)...)
+		paddedLast       = with(announcing(0, 0), opt(8, badOption...), opt(10, padding...))
+		paddedVersion    = with(announcing(0, 0), versioned(1, 18, slices.Concat(padding, badOption)...))
+	)
+
+	// overTLS returns the reply to msg over DoH with TLS, and how long it is on the wire
+	overTLS := func(ctx context.Context, msg []byte) (reply *dns.Msg, packed int) {
+		GinkgoHelper()
+
+		srv := limited(ctx)
+
+		request := post(msg, dnsContentType)(ctx)
+		request.TLS = new(tls.ConnectionState)
+
+		answer := httptest.NewRecorder()
+		srv.dohPostRequestHandler(answer, request)
+
+		Expect(answer).Should(HaveHTTPStatus(http.StatusOK))
+
+		reply = new(dns.Msg)
+		Expect(reply.Unpack(answer.Body.Bytes())).Should(Succeed())
+
+		return reply, answer.Body.Len()
+	}
+
+	// expectPadded expects reply, which is packed long on the wire, to be a refusal with rcode
+	// that is padded
+	expectPadded := func(reply *dns.Msg, packed, rcode int) {
+		GinkgoHelper()
+
+		Expect(reply.Rcode).Should(Equal(rcode))
+		Expect(reply.Question).Should(Equal(asked))
+		Expect(reply.IsEdns0()).ShouldNot(BeNil())
+		Expect(reply.IsEdns0().Option).Should(HaveLen(1))
+		Expect(reply.IsEdns0().Option[0].Option()).Should(BeEquivalentTo(dns.EDNS0PADDING))
+		Expect(packed).Should(Equal(paddingBlockSize))
+	}
+
+	// "Responders MUST pad DNS responses when the respective DNS query included the 'Padding'
+	// option" (RFC 7830 §4), over an encrypted transport (§6). The refusal is such a response.
+	DescribeTable("gets a padded refusal over DoH with TLS when its OPT record has the Padding option",
+		func(ctx context.Context, msg []byte, rcode int) {
+			reply, packed := overTLS(ctx, msg)
+			expectPadded(reply, packed, rcode)
+		},
+		Entry("FORMERR, with an option that can't be unpacked", paddedBadOption, dns.RcodeFormatError),
+		Entry("FORMERR, where its header announces more additional records than that one",
+			paddedAnnouncing, dns.RcodeFormatError),
+		Entry("FORMERR, where it is the last of two, after one that can't be unpacked", paddedLast, dns.RcodeFormatError),
+		Entry("BADVERS, in EDNS version 1 with an option that can't be unpacked", paddedVersion, dns.RcodeBadVers),
+	)
+
+	DescribeTable("gets a padded refusal over DNS over TLS when its OPT record has the Padding option",
+		func(ctx context.Context, msg []byte, rcode int) {
+			srv := limited(ctx)
+
+			// what the reader of the listener hands on, as the DNS library unpacks it
+			handed := new(dns.Msg)
+			Expect(handed.Unpack(handOn(slices.Clone(msg)))).Should(Succeed())
+
+			w := &recordingWriter{state: new(tls.ConnectionState)}
+
+			ctx, request := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolTCP, handed)
+			srv.handleReq(ctx, request, w)
+
+			packed, err := w.reply.Pack()
+			Expect(err).Should(Succeed())
+			expectPadded(w.reply, len(packed), rcode)
+		},
+		Entry("FORMERR, with an option that can't be unpacked", paddedBadOption, dns.RcodeFormatError),
+		Entry("FORMERR, where its header announces more additional records than that one",
+			paddedAnnouncing, dns.RcodeFormatError),
+		Entry("FORMERR, where it is the last of two, after one that can't be unpacked", paddedLast, dns.RcodeFormatError),
+		Entry("BADVERS, in EDNS version 1 with an option that can't be unpacked", paddedVersion, dns.RcodeBadVers),
+	)
+
+	// The server reads the last OPT record of a query, in one that can be read and in one that
+	// cannot, and an option that runs past its record is none.
+	DescribeTable("gets a refusal that is not padded over DoH with TLS",
+		func(ctx context.Context, msg []byte) {
+			reply, packed := overTLS(ctx, msg)
+
+			Expect(reply.Rcode).Should(Equal(dns.RcodeFormatError))
+			Expect(reply.Question).Should(Equal(asked))
+			Expect(reply.IsEdns0()).ShouldNot(BeNil())
+			Expect(reply.IsEdns0().Option).Should(BeEmpty())
+			Expect(packed).Should(BeNumerically("<", len(msg)))
+		},
+		Entry("when the Padding option is in the first of two OPT records, before one that can't be unpacked",
+			with(announcing(0, 0), opt(10, padding...), opt(8, badOption...))),
+		Entry("when the Padding option announces more data than its record has",
+			announcing(0, 1, opt(4, 0, dns.EDNS0PADDING, 0, 255)...)),
 	)
 })

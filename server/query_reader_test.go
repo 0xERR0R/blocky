@@ -154,6 +154,14 @@ var _ = Describe("What a DNS listener hands on", func() {
 		return append([]byte{0, 0, byte(dns.TypeOPT), 0x04, 0xD0, 0, 0, 0x80, 0, 0, length}, data...)
 	}
 
+	// small returns an OPT record for a payload size of 512 without the DO bit
+	small := func(length byte, data ...byte) []byte {
+		return append([]byte{0, 0, byte(dns.TypeOPT), 0x02, 0x00, 0, 0, 0, 0, 0, length}, data...)
+	}
+
+	// the Padding option with six octets of data
+	padding := []byte{0, dns.EDNS0PADDING, 0, 6, 0, 0, 0, 0, 0, 0}
+
 	// an A record for the root name, and one that announces more data than it has
 	address := []byte{0, 0, byte(dns.TypeA), 0, dns.ClassINET, 0, 0, 0, 60, 0, 4, 192, 0, 2, 1}
 	overrun := []byte{0, 0, byte(dns.TypeA), 0, dns.ClassINET, 0, 0, 0, 60, 0, 100}
@@ -198,6 +206,11 @@ var _ = Describe("What a DNS listener hands on", func() {
 			with(dns.OpcodeQuery, 0, 2, opt(0), overrun), dns.OpcodeQuery),
 		Entry("under another opcode",
 			with(dns.OpcodeUpdate, 0, 1, opt(100)), dns.OpcodeUpdate),
+		Entry("a Padding option after an option that announces more data than the record has, which can't be read",
+			with(dns.OpcodeQuery, 0, 1, opt(14, slices.Concat([]byte{0, dns.EDNS0COOKIE, 0, 255}, padding)...)),
+			dns.OpcodeQuery),
+		Entry("a Padding option that announces more data than the record has, which is none",
+			with(dns.OpcodeQuery, 0, 1, opt(4, 0, dns.EDNS0PADDING, 0, 255)), dns.OpcodeQuery),
 	)
 
 	// versioned returns the OPT record above in the EDNS version given
@@ -256,6 +269,62 @@ var _ = Describe("What a DNS listener hands on", func() {
 		Expect(handed.Extra).Should(HaveLen(2))
 		Expect(handed.Extra[0].(*dns.OPT).Version()).Should(BeZero())
 		Expect(handed.Extra[1].(*dns.OPT).Version()).Should(Equal(uint8(1)))
+	})
+
+	// expectPadding expects opt, an OPT record that is handed on, to have the Padding option
+	// alone, without data
+	expectPadding := func(opt *dns.OPT) {
+		GinkgoHelper()
+
+		Expect(opt.Option).Should(HaveLen(1))
+		Expect(opt.Option[0].Option()).Should(BeEquivalentTo(dns.EDNS0PADDING))
+		Expect(opt.Option[0].(*dns.EDNS0_PADDING).Padding).Should(BeEmpty())
+	}
+
+	// "Responders MUST pad DNS responses when the respective DNS query included the 'Padding'
+	// option" (RFC 7830 §4). The refusal is padded when what is handed on has the option.
+	DescribeTable("is the header with the question and the OPT record with its Padding option, without the data of it",
+		func(msg []byte, want []dns.Question, version uint8) {
+			handed := handedOn(msg, dns.OpcodeQuery)
+			Expect(handed.Question).Should(Equal(want))
+			Expect(handed.Extra).Should(HaveLen(1))
+			Expect(handed.IsEdns0().UDPSize()).Should(Equal(uint16(1232)))
+			Expect(handed.IsEdns0().Do()).Should(BeTrue())
+			Expect(handed.IsEdns0().Version()).Should(Equal(version))
+			expectPadding(handed.IsEdns0())
+		},
+		Entry("before an option that can't be unpacked",
+			with(dns.OpcodeQuery, 0, 1, opt(18, slices.Concat(padding, noFamily)...)), questions(dns.OpcodeQuery), uint8(0)),
+		Entry("after an option that can't be unpacked",
+			with(dns.OpcodeQuery, 0, 1, opt(18, slices.Concat(noFamily, padding)...)), questions(dns.OpcodeQuery), uint8(0)),
+		Entry("before an option that announces more data than the record has",
+			with(dns.OpcodeQuery, 0, 1, opt(14, slices.Concat(padding, []byte{0, dns.EDNS0COOKIE, 0, 255})...)),
+			questions(dns.OpcodeQuery), uint8(0)),
+		Entry("in a record that announces more data than the message has",
+			with(dns.OpcodeQuery, 0, 1, opt(100, padding...)), questions(dns.OpcodeQuery), uint8(0)),
+		Entry("in a message that ends before a record that it announces after its OPT record",
+			with(dns.OpcodeQuery, 0, 3, opt(10, padding...)), questions(dns.OpcodeQuery), uint8(0)),
+		Entry("in an EDNS version above 0, with the question once",
+			with(dns.OpcodeQuery, 0, 1, versioned(1, 18, slices.Concat(padding, noFamily)...)),
+			[]dns.Question{asked}, uint8(1)),
+	)
+
+	// The server reads the last OPT record of a message, as the DNS library returns it: the
+	// Padding option of that one counts, in a query that can be read and in one that cannot.
+	It("is every OPT record with its Padding option, of which the server reads the last", func() {
+		first := handedOn(with(dns.OpcodeQuery, 0, 2, opt(10, padding...), small(8, noFamily...)), dns.OpcodeQuery)
+		Expect(first.Extra).Should(HaveLen(2))
+		expectPadding(first.Extra[0].(*dns.OPT))
+		Expect(first.IsEdns0().Option).Should(BeEmpty())
+		Expect(first.IsEdns0().UDPSize()).Should(Equal(uint16(512)))
+		Expect(first.IsEdns0().Do()).Should(BeFalse())
+
+		last := handedOn(with(dns.OpcodeQuery, 0, 2, small(8, noFamily...), opt(10, padding...)), dns.OpcodeQuery)
+		Expect(last.Extra).Should(HaveLen(2))
+		Expect(last.Extra[0].(*dns.OPT).Option).Should(BeEmpty())
+		expectPadding(last.IsEdns0())
+		Expect(last.IsEdns0().UDPSize()).Should(Equal(uint16(1232)))
+		Expect(last.IsEdns0().Do()).Should(BeTrue())
 	})
 
 	It("is the header with every question that the DNS library reads, whatever the version of the OPT record", func() {
