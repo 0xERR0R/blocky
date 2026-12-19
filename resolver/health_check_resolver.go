@@ -1,0 +1,68 @@
+package resolver
+
+import (
+	"context"
+	"net"
+	"slices"
+
+	"github.com/0xERR0R/blocky/config"
+	"github.com/0xERR0R/blocky/model"
+	"github.com/miekg/dns"
+	"github.com/sirupsen/logrus"
+)
+
+// healthCheckName is the name that a probe asks for to see that blocky answers.
+const healthCheckName = "healthcheck.blocky."
+
+// HealthCheckResolver answers a query for the health check name, or for a name below it, with
+// NOERROR and no record, whatever its type: nothing else is asked for it.
+type HealthCheckResolver struct {
+	NextResolver
+	typed
+
+	// probeOnly limits the answer to a probe: a query from this host or from the allowlist
+	probeOnly bool
+	allowlist []*net.IPNet
+}
+
+// NewHealthCheckResolver returns the resolver that answers the name for every client.
+func NewHealthCheckResolver() *HealthCheckResolver {
+	return &HealthCheckResolver{typed: withType("health_check")}
+}
+
+// NewProbeResolver returns the resolver that answers the name for a probe alone: a query from a
+// loopback address, which is this host's (RFC 1122 §3.2.1.3), or from one that the rate limit
+// exempts.
+func NewProbeResolver(cfg config.RateLimit) *HealthCheckResolver {
+	return &HealthCheckResolver{typed: withType("health_check_probe"), probeOnly: true, allowlist: cfg.ParsedAllowlist()}
+}
+
+// IsEnabled implements `config.Configurable`.
+func (*HealthCheckResolver) IsEnabled() bool {
+	return true
+}
+
+// LogConfig implements `config.Configurable`.
+func (r *HealthCheckResolver) LogConfig(logger *logrus.Entry) {
+	logger.Infof("name = %s", healthCheckName)
+
+	if r.probeOnly {
+		logger.Info("clients = a loopback address or one of rateLimit.allowlist")
+	}
+}
+
+func (r *HealthCheckResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
+	// a query that blocky does not serve is no probe, whatever it names: it is refused below
+	if _, refused := refusalRcode(request.Req); !refused && r.answers(request.ClientIP) &&
+		dns.IsSubDomain(healthCheckName, request.Req.Question[0].Name) {
+		return model.NewResponseWithRcode(request, dns.RcodeSuccess, model.ResponseTypeSPECIAL, "HEALTH CHECK"), nil
+	}
+
+	return r.next.Resolve(ctx, request)
+}
+
+// answers reports whether the name is answered here for the client at ip.
+func (r *HealthCheckResolver) answers(ip net.IP) bool {
+	return !r.probeOnly || ip.IsLoopback() ||
+		slices.ContainsFunc(r.allowlist, func(network *net.IPNet) bool { return network.Contains(ip) })
+}
