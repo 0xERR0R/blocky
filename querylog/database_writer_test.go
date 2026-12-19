@@ -940,6 +940,41 @@ var _ = Describe("DatabaseWriter", func() {
 			})
 		})
 
+		When("timescale database is configured", func() {
+			BeforeEach(func() {
+				db, mock, err = sqlmock.New()
+				Expect(err).Should(Succeed())
+
+				dlc = postgres.New(postgres.Config{
+					Conn: db,
+				})
+
+				mock.MatchExpectationsInOrder(false)
+
+				mock.ExpectExec(`CREATE TABLE "log_entries"`).WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectExec(`CREATE INDEX IF NOT EXISTS "idx_log_entries_response_type"`).WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectExec(`CREATE INDEX IF NOT EXISTS "idx_log_entries_client_name"`).WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectExec(`CREATE INDEX IF NOT EXISTS "idx_log_entries_request_ts"`).WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectExec(`SELECT create_hypertable`).WillReturnResult(sqlmock.NewResult(0, 0))
+			})
+			AfterEach(func() {
+				Expect(mock.ExpectationsWereMet()).Should(Succeed())
+			})
+
+			It("should add a retention policy of logRetentionDays", func() {
+				mock.ExpectExec(`SELECT add_retention_policy\(\s*'log_entries',\s*drop_after => INTERVAL '7 days'`).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+
+				_, err = openDatabase(context.Background(), fixedDialect(dlc), config.QueryLogTypeTimescale, 7)
+				Expect(err).Should(Succeed())
+			})
+
+			It("should add no retention policy when logRetentionDays is 0", func() {
+				_, err = openDatabase(context.Background(), fixedDialect(dlc), config.QueryLogTypeTimescale, 0)
+				Expect(err).Should(Succeed())
+			})
+		})
+
 		When("mysql database is configured", func() {
 			BeforeEach(func() {
 				db, mock, err = sqlmock.New()

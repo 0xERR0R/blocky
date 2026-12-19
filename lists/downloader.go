@@ -42,6 +42,9 @@ func (e *httpStatusError) Error() string {
 	return fmt.Sprintf("got status code %d", e.code)
 }
 
+// defaultDownloadAttempts is the default of downloads.attempts.
+const defaultDownloadAttempts = 3
+
 // FileDownloader is able to download some text file
 type FileDownloader interface {
 	DownloadFile(ctx context.Context, link string) (io.ReadCloser, error)
@@ -72,6 +75,12 @@ func NewDownloader(cfg config.Downloader, transport http.RoundTripper) FileDownl
 }
 
 func newDownloader(cfg config.Downloader, transport http.RoundTripper) *httpDownloader {
+	// retry-go retries until the download succeeds when the attempt count is 0.
+	if cfg.Attempts == 0 {
+		logger().Warnf("downloads.attempts is 0, setting to %d", defaultDownloadAttempts)
+		cfg.Attempts = defaultDownloadAttempts
+	}
+
 	return &httpDownloader{
 		cfg: cfg,
 

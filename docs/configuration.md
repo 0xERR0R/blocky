@@ -122,6 +122,15 @@ All values in this section are optional.
         - tls
     ```
 
+A client that pads its query over DoT or DoH (the EDNS Padding option,
+[RFC 7830](https://www.rfc-editor.org/rfc/rfc7830)) gets a padded reply: Blocky pads it to a multiple of 468 octets
+([RFC 8467 §4.1](https://www.rfc-editor.org/rfc/rfc8467#section-4.1)). Over DoT the padded reply stays within the
+payload size that the query advertises ([RFC 7830 §4](https://www.rfc-editor.org/rfc/rfc7830#section-4)): where the
+next multiple of 468 is beyond that size the reply is padded up to it, and a reply that has no room for the option is
+not padded. Over DoH that size is ignored ([RFC 8484 §6](https://www.rfc-editor.org/rfc/rfc8484#section-6)). Replies
+over plain DNS are not padded, and neither are replies over DoH when the request reached Blocky over plain HTTP, for
+example behind a proxy that ends TLS ([RFC 7830 §6](https://www.rfc-editor.org/rfc/rfc7830#section-6)).
+
 ## Logging configuration
 
 All logging options are optional.
@@ -190,6 +199,14 @@ This applies to all of them. The default strategy is blocking.
 | upstreams.quic.keepAlivePeriod | duration                             | no        | 15s           | QUIC keep-alive interval to maintain connection.      |
 
 For `init.strategy`, the "init" is testing the given resolvers for each group. The potentially fatal error, depending on the strategy, is if a group has no functional resolvers.
+
+Blocky pads every query that it sends to an upstream over DoT, DoH or DoQ to a multiple of 128 octets (the EDNS Padding
+option, [RFC 8467 §4.1](https://www.rfc-editor.org/rfc/rfc8467#section-4.1)), also the queries that it makes itself,
+such as those for the address of an upstream and those of DNSSEC validation. Over DoT a padded query stays within the
+payload size that it advertises ([RFC 7830 §4](https://www.rfc-editor.org/rfc/rfc7830#section-4)); over DoH and DoQ
+that size is ignored ([RFC 8484 §6](https://www.rfc-editor.org/rfc/rfc8484#section-6),
+[RFC 9250 §4.6](https://www.rfc-editor.org/rfc/rfc9250#section-4.6)). Queries over plain DNS are not padded
+([RFC 7830 §6](https://www.rfc-editor.org/rfc/rfc7830#section-6)).
 
 ### Upstream Groups
 
@@ -1412,6 +1429,9 @@ You can read the database with the `sqlite3` CLI, DB Browser for SQLite, a Grafa
 
 The `dnstap` target streams structured DNS events to an external collector (e.g. `dnstap-read`, SIEM pipelines). Each resolved client query is sent as a dnstap `CLIENT_RESPONSE` frame containing wire-format query and response messages.
 
+Blocky encodes client names as JSON in the frame's optional `extra` field, for example `{"clientNames":["laptop.example","workstation.example"]}`.
+If a name lookup fails, `clientNames` can contain the client's IP address instead. Blocky omits `extra` when the list is empty.
+
 Set `queryLog.target` to:
 
 - `unix:/var/run/dnstap.sock` — Unix domain socket
@@ -1421,7 +1441,7 @@ Set `queryLog.target` to:
 `queryLog.fields` and `queryLog.logRetentionDays` do not apply (streaming export, not stored rows/files). `queryLog.flushInterval` controls socket write batching.
 
 !!! note
-    dnstap exports full DNS messages. `log.privacy` obfuscation does not apply to dnstap payloads.
+    dnstap exports full DNS messages and client identifiers. `log.privacy` does not obfuscate them, and excluding `clientName` from `queryLog.fields` does not suppress `clientNames`.
 
 !!! note
     sustained non-zero values mean export loss.
