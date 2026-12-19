@@ -1037,6 +1037,11 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 		return err
 	}
 
+	if cfg.Caching.IsEnabled() && cfg.Caching.Prefetching && len(cfg.Upstreams.Groups) > 1 {
+		logger.Warn("Prefetching is enabled but there is more than one upstream group. " +
+			"No answer is reloaded: a reload has no client, whose group it could ask.")
+	}
+
 	// DNS64 validation
 	if err := cfg.DNS64.validate(logger, &cfg.Filtering, &cfg.Caching); err != nil {
 		return err

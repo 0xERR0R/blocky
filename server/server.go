@@ -602,9 +602,9 @@ func createQueryResolver(
 
 	// cfg.DNSSEC gates the DO bit on prefetch reloads (they bypass the DNSSEC
 	// resolver above the cache).
-	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, decorator)
+	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, cfg.ECS, decorator)
 	// Pass upstreamTree to DNSSEC resolver so it can query for DNSKEY/DS records
-	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, upstreamTree)
+	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, cfg.ECS, upstreamTree)
 
 	multiErr := multierror.Append(
 		multierror.Prefix(utErr, "upstream tree resolver: "),
@@ -646,6 +646,9 @@ func createQueryResolver(
 		resolver.NewEDEResolver(cfg.EDE),
 		queryLogging,
 		resolver.NewMetricsResolver(cfg.Prometheus),
+		// below the query log and the metrics, which show what it refuses, and above every
+		// resolver that answers: a name that blocky answers itself is refused too
+		resolver.NewECSRefusalResolver(cfg.ECS),
 		customDNS,
 		hostsFile,
 		// above blocking and the cache: it inspects only RESOLVED/CACHED answers
@@ -1082,6 +1085,10 @@ func (s *Server) resolveQuery(
 		}
 	}
 
+	// the client as the resolver chain took it, which the scope of a subnet option depends on
+	query.client = resolver.ClientAddress(&s.cfg.ECS, query.subnet, request.ClientIP)
+	query.identity = resolver.OwnIdentityBlock(&s.cfg.ECS, query.subnet, request.ClientIP)
+
 	query.normalizeResponse(response.Res)
 
 	return response, nil
@@ -1090,7 +1097,7 @@ func (s *Server) resolveQuery(
 // OnHealthCheck Handler for docker health check. Just returns OK code without delegating to resolver chain
 func (s *Server) OnHealthCheck(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) {
 	// a query that blocky refuses for its OPT record is answered as for any name
-	if util.HasMultipleOptRecords(request) || util.HasUnsupportedEdns0Version(request) {
+	if _, refused := resolver.RefusalRcode(request); refused {
 		s.OnRequest(ctx, w, request)
 
 		return

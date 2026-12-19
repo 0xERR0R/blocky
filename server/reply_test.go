@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -288,7 +289,10 @@ var _ = Describe("The reply to a client", func() {
 			q.CheckingDisabled = true
 			q.SetEdns0(1232, true)
 			q.IsEdns0().SetVersion(1)
-			q.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_NSID{Code: dns.EDNS0NSID}}
+			q.IsEdns0().Option = []dns.EDNS0{
+				&dns.EDNS0_NSID{Code: dns.EDNS0NSID},
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.IPv4(192, 0, 2, 0).To4()},
+			}
 
 			return q
 		}
@@ -403,6 +407,9 @@ var _ = Describe("The reply to a client", func() {
 		twoOPT := func(name string) *dns.Msg {
 			q := util.NewMsgWithQuestion(name, dns.Type(dns.TypeA))
 			q.SetEdns0(1232, false)
+			q.IsEdns0().Option = []dns.EDNS0{
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.IPv4(192, 0, 2, 0).To4()},
+			}
 			q.Extra = append(q.Extra, dns.Copy(q.IsEdns0()))
 
 			return q
@@ -423,10 +430,177 @@ var _ = Describe("The reply to a client", func() {
 				Expect(r.Answer).Should(BeEmpty())
 				Expect(r.Extra).Should(HaveLen(1))
 				Expect(r.IsEdns0().Version()).Should(BeZero())
+				Expect(r.IsEdns0().Option).Should(BeEmpty())
 				Expect(upstream.GetCallCount()).Should(Equal(asked))
 			},
 			Entry("for a name that an upstream would be asked for", "www.example.net."),
 			Entry("for the name of the health check", "healthcheck.blocky."),
+		)
+	})
+
+	// The order of the options of an OPT record "is not defined" (RFC 6891 §6.1.2): of two client
+	// subnets neither is the one that the query is for. "If there is a problem with processing the
+	// OPT record itself [...] a FORMERR MUST be returned", with an OPT record (§7).
+	Describe("to a query with more than one client subnet option", func() {
+		subnet := func(address net.IP, prefix uint8) *dns.EDNS0_SUBNET {
+			return &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: prefix, Address: address.To4()}
+		}
+
+		one, other := subnet(net.IPv4(198, 51, 100, 7), 32), subnet(net.IPv4(203, 0, 113, 0), 24)
+
+		// forSubnets returns an upstream that answers a query with a client subnet with another
+		// address than a query without one
+		forSubnets := func() *resolver.MockUDPUpstreamServer {
+			return resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+				address := "192.0.2.1"
+				if util.GetEdns0Option[*dns.EDNS0_SUBNET](q) != nil {
+					address = "192.0.2.2"
+				}
+
+				r, err := util.NewMsgWithAnswer(q.Question[0].Name, 300, dns.Type(dns.TypeA), address)
+				Expect(err).Should(Succeed())
+
+				return r
+			})
+		}
+
+		DescribeTable("is FORMERR from blocky itself, with its own OPT record, and no upstream is asked",
+			func(ctx context.Context, ecs config.ECS, name string, options ...dns.EDNS0) {
+				upstream := forSubnets()
+
+				cfg := testConfig(upstream.Start())
+				cfg.ECS = ecs
+
+				send := serveUDP(ctx, cfg)
+				asked := upstream.GetCallCount()
+
+				q := util.NewMsgWithQuestion(name, dns.Type(dns.TypeA))
+				q.SetEdns0(1232, false)
+				q.IsEdns0().Option = options
+
+				r := send(q)
+
+				Expect(r.Rcode).Should(Equal(dns.RcodeFormatError))
+				Expect(r.Id).Should(Equal(q.Id))
+				Expect(r.Question).Should(Equal(q.Question))
+				Expect(r.Answer).Should(BeEmpty())
+				Expect(r.Extra).Should(HaveLen(1))
+				Expect(r.IsEdns0().Option).Should(BeEmpty())
+				Expect(upstream.GetCallCount()).Should(Equal(asked))
+
+				// nothing of it is in the cache: a query without the option gets the answer for all clients
+				if name != "healthcheck.blocky." {
+					plain := send(util.NewMsgWithQuestion(name, dns.Type(dns.TypeA)))
+
+					Expect(plain.Answer).Should(HaveLen(1))
+					Expect(plain.Answer[0].(*dns.A).A.String()).Should(Equal("192.0.2.1"))
+					Expect(upstream.GetCallCount()).Should(Equal(asked + 1))
+				}
+			},
+			Entry("with ecs.useAsClient, which removes a client's option", config.ECS{UseAsClient: true},
+				"www.example.net.", one, other),
+			Entry("with ecs.useAsClient, in the other order", config.ECS{UseAsClient: true}, "www.example.net.", other, one),
+			Entry("with a mask for the other address family", config.ECS{IPv6Mask: 56}, "www.example.net.", one, other),
+			Entry("with ecs.forward", config.ECS{Forward: true}, "www.example.net.", one, other),
+			Entry("without an ecs setting", config.ECS{}, "www.example.net.", one, other),
+			Entry("for the same subnet twice", config.ECS{}, "www.example.net.", other, other),
+			Entry("for the name of the health check", config.ECS{}, "healthcheck.blocky.", one, other),
+		)
+
+		// The DNS library answers a query without a question, or with two, before the server gets
+		// it. Where the server forms that reply itself, it reads no subnet option of such a query
+		// either: the query check, which is not asked then, would refuse it.
+		DescribeTable("gets none of them back in the server's own FORMERR for its question count",
+			func(ctx context.Context, questions int) {
+				s := &Server{
+					queryResolver: resolver.NewMockChainedResolver(GinkgoT()),
+					cfg:           &config.Config{Upstreams: config.Upstreams{Timeout: config.Duration(time.Second)}},
+				}
+
+				q := new(dns.Msg)
+				for range questions {
+					q.Question = append(q.Question, dns.Question{Name: "www.example.net.", Qtype: dns.TypeA, Qclass: dns.ClassINET})
+				}
+
+				q.SetEdns0(1232, false)
+				q.IsEdns0().Option = []dns.EDNS0{one, other}
+
+				w := new(recordingWriter)
+
+				ctx, request := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolUDP, q)
+				s.handleReq(ctx, request, w)
+
+				Expect(w.reply.Rcode).Should(Equal(dns.RcodeFormatError))
+				Expect(w.reply.Extra).Should(HaveLen(1))
+				Expect(w.reply.IsEdns0().Option).Should(BeEmpty())
+			},
+			Entry("without a question", 0),
+			Entry("with two questions", 2),
+		)
+	})
+
+	// Where an ECS setting keeps the client's option from the upstream, the query goes without
+	// one and no option of its reply is read: the client is told what the cache will tell it.
+	Describe("to a query whose client subnet option did not go to the upstream", func() {
+		subnet := func(address net.IP, scope uint8) *dns.EDNS0_SUBNET {
+			return &dns.EDNS0_SUBNET{
+				Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, SourceScope: scope, Address: address.To4(),
+			}
+		}
+
+		// told returns the client subnet options of a reply, each as address/prefix@scope
+		told := func(reply *dns.Msg) (options []string) {
+			for _, option := range reply.IsEdns0().Option {
+				if s, ok := option.(*dns.EDNS0_SUBNET); ok {
+					options = append(options, fmt.Sprintf("%s/%d@%d", s.Address, s.SourceNetmask, s.SourceScope))
+				}
+			}
+
+			return options
+		}
+
+		DescribeTable("has the client's option with the scope 0, from the upstream and from the cache alike",
+			func(ctx context.Context, ecs config.ECS, own net.IP, answered ...dns.EDNS0) {
+				upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+					r, err := util.NewMsgWithAnswer(q.Question[0].Name, 300, dns.Type(dns.TypeA), "192.0.2.1")
+					Expect(err).Should(Succeed())
+
+					r.SetEdns0(1232, false)
+					r.IsEdns0().Option = answered
+
+					return r
+				})
+
+				cfg := testConfig(upstream.Start())
+				cfg.ECS = ecs
+
+				send := serveUDP(ctx, cfg)
+				asked := upstream.GetCallCount()
+
+				for range 2 {
+					q := util.NewMsgWithQuestion("www.example.net.", dns.Type(dns.TypeA))
+					q.SetEdns0(1232, false)
+					q.IsEdns0().Option = []dns.EDNS0{subnet(own, 0)}
+
+					r := send(q)
+
+					Expect(r.Answer).Should(HaveLen(1))
+					Expect(told(r)).Should(Equal([]string{own.String() + "/24@0"}))
+				}
+
+				Expect(upstream.GetCallCount()).Should(Equal(asked + 1))
+			},
+			Entry("with ecs.useAsClient and one option in the upstream's reply",
+				config.ECS{UseAsClient: true}, net.IPv4zero, subnet(net.IPv4(198, 51, 100, 0), 24)),
+			Entry("with ecs.useAsClient and two options in the upstream's reply",
+				config.ECS{UseAsClient: true}, net.IPv4zero,
+				subnet(net.IPv4(198, 51, 100, 0), 24), subnet(net.IPv4(203, 0, 113, 0), 0)),
+			// the option of the client's own network: one of another network is refused here
+			Entry("with a mask for the other address family and one option in the upstream's reply",
+				config.ECS{IPv6Mask: 56}, net.IPv4(127, 0, 0, 0), subnet(net.IPv4(127, 0, 0, 0), 24)),
+			Entry("with a mask for the other address family and two options in the upstream's reply",
+				config.ECS{IPv6Mask: 56}, net.IPv4(127, 0, 0, 0),
+				subnet(net.IPv4(127, 0, 0, 0), 24), subnet(net.IPv4(203, 0, 113, 0), 0)),
 		)
 	})
 })

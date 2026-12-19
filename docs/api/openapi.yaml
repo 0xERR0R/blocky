@@ -292,8 +292,8 @@ components:
         filtered:
           type: integer
           description: >-
-            Query-type filtered (e.g. AAAA via filtering.queryTypes), NOTFQDN and REJECTED responses.
-            These are not blocks.
+            Query-type filtered (e.g. AAAA via filtering.queryTypes), NOTFQDN, REJECTED and ECSREFUSED
+            responses. These are not blocks.
         local:
           type: integer
         dropped:
@@ -343,7 +343,7 @@ components:
           description: Real blocks in this hour, same definition as summary.blocked.
         filtered:
           type: integer
-          description: Query-type filtered / NOTFQDN / REJECTED responses in this hour, same definition as summary.filtered.
+          description: Query-type filtered / NOTFQDN / REJECTED / ECSREFUSED responses in this hour, same definition as summary.filtered.
       required:
         - hour
         - queries

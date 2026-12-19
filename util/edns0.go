@@ -159,19 +159,12 @@ func removeEdns0Option[T EDNS0Option](msg *dns.Msg, dropEmptyRecord bool) bool {
 		return false
 	}
 
-	res := false
-
 	var t T
 
-	for i, o := range opt.Option {
-		if o.Option() == t.Option() {
-			opt.Option = slices.Delete(opt.Option, i, i+1)
-
-			res = true
-
-			break
-		}
-	}
+	// every option of the type: what is left of several would be the one that came later
+	before := len(opt.Option)
+	opt.Option = slices.DeleteFunc(opt.Option, func(o dns.EDNS0) bool { return o.Option() == t.Option() })
+	res := len(opt.Option) < before
 
 	if dropEmptyRecord && len(opt.Option) == 0 {
 		RemoveEdns0Record(msg)
@@ -219,6 +212,28 @@ func HasMultipleOptRecords(msg *dns.Msg) bool {
 
 	for _, rr := range msg.Extra {
 		if rr.Header().Rrtype == dns.TypeOPT {
+			count++
+		}
+	}
+
+	return count > 1
+}
+
+// HasMultipleEdns0Options reports whether the OPT record of msg has more than one option of the
+// type T. Which of them a reader takes would depend on their order, which "is not defined"
+// (RFC 6891 §6.1.2).
+func HasMultipleEdns0Options[T EDNS0Option](msg *dns.Msg) bool {
+	opt := msg.IsEdns0()
+	if opt == nil {
+		return false
+	}
+
+	var t T
+
+	count := 0
+
+	for _, o := range opt.Option {
+		if o.Option() == t.Option() {
 			count++
 		}
 	}

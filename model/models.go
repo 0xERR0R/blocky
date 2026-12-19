@@ -23,6 +23,7 @@ import (
 // REBIND // the answer was blocked by the DNS rebinding protection
 // BOGUS // the answer failed DNSSEC validation
 // REJECTED // the query was refused as one that blocky does not serve
+// ECSREFUSED // the query was refused as its client subnet option is not used
 // )
 type ResponseType int
 
@@ -52,6 +53,9 @@ func (t ResponseType) ToExtendedErrorCode() uint16 {
 	// that option in place. This is the code for a BOGUS response without one.
 	case ResponseTypeBOGUS:
 		return dns.ExtendedErrorCodeDNSBogus
+	// RFC 8914 §4.19: a query that is refused by local policy
+	case ResponseTypeECSREFUSED:
+		return dns.ExtendedErrorCodeProhibited
 	case ResponseTypeFILTERED:
 		return dns.ExtendedErrorCodeFiltered
 	case ResponseTypeSPECIAL:

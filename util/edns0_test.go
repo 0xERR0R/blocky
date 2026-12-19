@@ -137,6 +137,22 @@ var _ = Describe("EDNS0 utils", func() {
 			})
 		})
 
+		When("Option is present more than once", func() {
+			It("should remove every one of them, and no other option", func() {
+				baseMsg.SetEdns0(1232, false)
+				baseMsg.IsEdns0().Option = []dns.EDNS0{
+					&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1},
+					new(dns.EDNS0_EDE),
+					&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 2},
+				}
+
+				Expect(RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](baseMsg)).Should(BeTrue())
+
+				Expect(baseMsg).ShouldNot(HaveEdnsOption(dns.EDNS0SUBNET))
+				Expect(baseMsg.IsEdns0().Option).Should(HaveLen(1))
+			})
+		})
+
 		When("Option is not present", func() {
 			BeforeEach(func() {
 				opt := new(dns.OPT)
@@ -467,6 +483,25 @@ var _ = Describe("EDNS0 utils", func() {
 
 			msg.Extra = append(msg.Extra, dns.Copy(msg.IsEdns0()))
 			Expect(HasMultipleOptRecords(msg)).Should(BeTrue())
+		})
+	})
+
+	Describe("HasMultipleEdns0Options", func() {
+		It("should be true only for more than one option of the type in the OPT record", func() {
+			msg := new(dns.Msg)
+			Expect(HasMultipleEdns0Options[*dns.EDNS0_SUBNET](msg)).Should(BeFalse())
+
+			msg.SetEdns0(1232, false)
+			msg.IsEdns0().Option = []dns.EDNS0{
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.IPv4(192, 0, 2, 0).To4()},
+				&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeOther},
+				&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeFiltered},
+			}
+			Expect(HasMultipleEdns0Options[*dns.EDNS0_SUBNET](msg)).Should(BeFalse())
+			Expect(HasMultipleEdns0Options[*dns.EDNS0_EDE](msg)).Should(BeTrue())
+
+			msg.IsEdns0().Option = append(msg.IsEdns0().Option, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 2})
+			Expect(HasMultipleEdns0Options[*dns.EDNS0_SUBNET](msg)).Should(BeTrue())
 		})
 	})
 
