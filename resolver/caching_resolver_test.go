@@ -882,6 +882,25 @@ var _ = Describe("CachingResolver", func() {
 		})
 	})
 
+	Describe("Failure responses should not be cached", func() {
+		When("Some query returns a failure with an RCODE above 15", func() {
+			BeforeEach(func() {
+				mockAnswer.Rcode = dns.RcodeBadCookie
+			})
+			It("Should pass it on without an attempt to pack it", func() {
+				logger, hook := log.NewMockEntry()
+				logCtx, _ := log.NewCtx(ctx, logger)
+
+				Expect(sut.Resolve(logCtx, newRequest("example.com.", A))).
+					Should(SatisfyAll(
+						HaveResponseType(ResponseTypeRESOLVED),
+						HaveReturnCode(dns.RcodeBadCookie),
+					))
+				Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring("error on packing")))
+			})
+		})
+	})
+
 	Describe("Responses with CD flag should not be cached", func() {
 		When("Some query returns response with CD flag", func() {
 			BeforeEach(func() {
@@ -1207,6 +1226,33 @@ var _ = Describe("CachingResolver", func() {
 				msg := new(dns.Msg)
 				Expect(msg.Unpack(*packed)).Should(Succeed())
 				Expect(msg.Answer).Should(HaveLen(1))
+			})
+		})
+
+		When("the client of a query chooses its upstream group", func() {
+			It("reloads nothing: a reload has no client, and would bring the answer of the default group", func() {
+				byDefault := NewMockUDPUpstreamServer().WithAnswerRR("example.com. 123 IN A 192.0.2.1")
+				ofClient := NewMockUDPUpstreamServer().WithAnswerRR("example.com. 123 IN A 192.0.2.2")
+
+				upstreams := defaultUpstreamsConfig
+				upstreams.Groups = config.UpstreamGroups{
+					upstreamDefaultCfgName: {byDefault.Start()},
+					"192.0.2.77":           {ofClient.Start()},
+				}
+
+				tree, err := NewUpstreamTreeResolver(ctx, upstreams, systemResolverBootstrap)
+				Expect(err).Should(Succeed())
+				sut.Next(tree)
+
+				Expect(sut.Resolve(ctx, newRequestWithClient("example.com.", A, "192.0.2.77"))).
+					Should(BeDNSRecord("example.com.", A, "192.0.2.2"))
+
+				asked := byDefault.GetCallCount()
+
+				packed, ttl := sut.reloadCacheEntry(ctx, cacheKey)
+				Expect(packed).Should(BeNil())
+				Expect(ttl).Should(BeZero())
+				Expect(byDefault.GetCallCount()).Should(Equal(asked))
 			})
 		})
 
@@ -2004,6 +2050,61 @@ var _ = Describe("CachingResolver", func() {
 				Expect(m.Calls).Should(HaveLen(1))
 			})
 
+			// With ecs.forward a client names any subnet, also one that an upstream group is for:
+			// its address is not that of the client, whose group answered
+			It("does not ask the upstream group of the subnet's address in the place of the client's", func() {
+				group := func(address string) *MockUDPUpstreamServer {
+					return NewMockUDPUpstreamServer().WithAnswerFn(func(query *dns.Msg) *dns.Msg {
+						res, err := util.NewMsgWithAnswer(name, 300, A, address)
+						Expect(err).Should(Succeed())
+
+						if asked := util.GetEdns0Option[*dns.EDNS0_SUBNET](query); asked != nil {
+							util.SetEdns0Option(res, withScope(asked, asked.SourceNetmask))
+						}
+
+						return res
+					})
+				}
+
+				ofClient, ofSubnet := group("192.0.2.1"), group("192.0.2.2")
+
+				upstreams := defaultUpstreamsConfig
+				upstreams.Groups = config.UpstreamGroups{
+					upstreamDefaultCfgName: {ofClient.Start()},
+					"203.0.113.0/24":       {ofSubnet.Start()},
+				}
+
+				tree, err := NewUpstreamTreeResolver(ctx, upstreams, systemResolverBootstrap)
+				Expect(err).Should(Succeed())
+
+				ecs := config.ECS{Forward: true}
+				below := NewECSResolver(ecs)
+				below.Next(tree)
+
+				sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, ecs, nil)
+				sut.Next(below)
+
+				// a client of the default group, whose option names the network of the other group
+				request := func() *Request {
+					request := withSubnet("203.0.113.0", 24)
+					request.ClientIP = net.ParseIP("198.51.100.1")
+
+					return request
+				}
+
+				Expect(sut.Resolve(ctx, request())).Should(answered("192.0.2.1"))
+
+				asked := ofSubnet.GetCallCount()
+				forwarded := util.GetEdns0Option[*dns.EDNS0_SUBNET](request().Req)
+
+				val, ttl := sut.reloadCacheEntry(ctx, subnetKey(question, subnetName(forwarded)))
+				Expect(val).Should(BeNil())
+				Expect(ttl).Should(BeZero())
+				Expect(ofSubnet.GetCallCount()).Should(Equal(asked))
+
+				Expect(sut.Resolve(ctx, request())).Should(cached("192.0.2.1"))
+			})
+
 			DescribeTable("does not ask for what no query of a client asks for",
 				func(ecs config.ECS, key string) {
 					chain(ecs, 24, dns.RcodeSuccess)
@@ -2100,6 +2201,26 @@ var _ = Describe("CachingResolver", func() {
 				Expect(m.Calls).Should(HaveLen(1))
 				Expect(cacheMock.Calls).Should(HaveLen(2))
 			})
+		})
+	})
+
+	Describe("Flushing the cache", func() {
+		BeforeEach(func() {
+			mockAnswer, _ = util.NewMsgWithAnswer("example.com.", 600, A, "123.122.121.120")
+		})
+
+		It("should publish the new cache size", func() {
+			Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+				Should(HaveResponseType(ResponseTypeRESOLVED))
+
+			totalCacheCount := make(chan int, 1)
+			_ = Bus().SubscribeOnce(CachingResultCacheChanged, func(d int) {
+				totalCacheCount <- d
+			})
+
+			sut.FlushCaches(ctx)
+
+			Expect(totalCacheCount).Should(Receive(Equal(0)))
 		})
 	})
 

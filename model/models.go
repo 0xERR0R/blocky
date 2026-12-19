@@ -22,6 +22,7 @@ import (
 // SYNTHESIZED // the response was synthesized by DNS64
 // REBIND // the answer was blocked by the DNS rebinding protection
 // BOGUS // the answer failed DNSSEC validation
+// REJECTED // the query was refused as one that blocky does not serve
 // ECSREFUSED // the query was refused as its client subnet option is not used
 // )
 type ResponseType int
@@ -61,6 +62,9 @@ func (t ResponseType) ToExtendedErrorCode() uint16 {
 		return dns.ExtendedErrorCodeFiltered
 	case ResponseTypeSYNTHESIZED:
 		return dns.ExtendedErrorCodeForgedAnswer
+	// the RCODE of the refusal says why
+	case ResponseTypeREJECTED:
+		return dns.ExtendedErrorCodeOther
 	default:
 		return dns.ExtendedErrorCodeOther
 	}

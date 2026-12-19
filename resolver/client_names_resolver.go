@@ -96,8 +96,8 @@ func (r *ClientNamesResolver) getClientNames(ctx context.Context, request *model
 		return []string{}
 	}
 
-	c, _ := r.cache.Get(ip.String())
-	if c != nil {
+	c, remaining := r.cache.Get(ip.String())
+	if c != nil && remaining > 0 {
 		// return copy here, since we can't control all usages here
 		cpy := make([]string, len(*c))
 		copy(cpy, *c)
@@ -105,9 +105,14 @@ func (r *ClientNamesResolver) getClientNames(ctx context.Context, request *model
 		return cpy
 	}
 
-	names := r.resolveClientNames(ctx, ip)
+	names, err := r.resolveClientNames(ctx, ip)
+	ttl := time.Hour
+	if err != nil {
+		// Retry failed lookups soon without making every request wait on the upstream.
+		ttl = time.Minute
+	}
 
-	r.cache.Put(ip.String(), &names, time.Hour)
+	r.cache.Put(ip.String(), &names, ttl)
 
 	return names
 }
@@ -129,13 +134,13 @@ func extractClientNamesFromAnswer(answer []dns.RR, fallbackIP net.IP) (clientNam
 
 // tries to resolve client name from mapping, then from local in-memory sources,
 // and performs a reverse DNS lookup against the configured upstream otherwise
-func (r *ClientNamesResolver) resolveClientNames(ctx context.Context, ip net.IP) (result []string) {
+func (r *ClientNamesResolver) resolveClientNames(ctx context.Context, ip net.IP) ([]string, error) {
 	ctx, logger := r.log(ctx)
 
 	// try client mapping first
-	result = r.getNameFromIPMapping(ip, result)
+	result := r.getNameFromIPMapping(ip, nil)
 	if len(result) > 0 {
-		return result
+		return result, nil
 	}
 
 	// try local, in-memory reverse sources (hosts file, custom DNS) before any network lookup
@@ -145,11 +150,11 @@ func (r *ClientNamesResolver) resolveClientNames(ctx context.Context, ip net.IP)
 		logger.WithField("client_names", strings.Join(result, "; ")).
 			Debug("resolved client name(s) from local reverse lookup")
 
-		return result
+		return result, nil
 	}
 
 	if r.externalResolver == nil {
-		return []string{ip.String()}
+		return []string{ip.String()}, nil
 	}
 
 	reverse, _ := dns.ReverseAddr(ip.String())
@@ -166,7 +171,7 @@ func (r *ClientNamesResolver) resolveClientNames(ctx context.Context, ip net.IP)
 	if err != nil {
 		logger.Error("can't resolve client name: ", err)
 
-		return []string{ip.String()}
+		return []string{ip.String()}, err
 	}
 
 	clientNames := extractClientNamesFromAnswer(resp.Res.Answer, ip)
@@ -174,7 +179,7 @@ func (r *ClientNamesResolver) resolveClientNames(ctx context.Context, ip net.IP)
 
 	logger.WithField("client_names", strings.Join(result, "; ")).Debug("resolved client name(s) from external resolver")
 
-	return result
+	return result, nil
 }
 
 // lookupLocalReverse returns the first non-empty result from the configured local
