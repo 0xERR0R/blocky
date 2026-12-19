@@ -2196,10 +2196,10 @@ From any other address the name is a query like any other for the rate
 limit and the statistics: it takes a token, and is dropped when the
 bucket of its address is empty or the store is full. A reply to every
 address above the limiter would be a reply without a limit, and over
-UDP the source address of a query can be forged. The reply is no larger
-than the query, so nothing is amplified. A probe on another host, and
-one that asks another address of this host than a loopback one, belongs
-in `rateLimit.allowlist`.
+UDP the source address of a query can be forged. A reply over UDP is no
+larger than the query, so nothing is amplified. A probe on another
+host, and one that asks another address of this host than a loopback
+one, belongs in `rateLimit.allowlist`.
 
 !!! example
 
