@@ -153,9 +153,26 @@ func configureCaches(ctx context.Context, c *CachingResolver, cfg *config.Cachin
 	}
 }
 
+// upstreamByClient reports whether the client of a query chooses the upstreams that it goes to:
+// the chain below has the resolver of several upstream groups (see NewUpstreamTreeResolver)
+func (r *CachingResolver) upstreamByClient() (byClient bool) {
+	ForEach(r.next, func(below Resolver) {
+		_, tree := below.(*UpstreamTreeResolver)
+		byClient = byClient || tree
+	})
+
+	return byClient
+}
+
 func (r *CachingResolver) reloadCacheEntry(ctx context.Context, cacheKey string) (*[]byte, time.Duration) {
 	qType, domainName := util.ExtractCacheKey(cacheKey)
 	ctx, logger := r.log(ctx)
+
+	// A reload has no client, and the key of an answer does not name the upstream group that gave
+	// it: where the client of a query chooses the group, no answer is reloaded
+	if r.upstreamByClient() {
+		return nil, 0
+	}
 
 	// The key of an answer to a query with a client subnet names the subnet. The index of a name
 	// has no name of one: it is not reloaded, as every answer that is kept writes it anew.
@@ -179,7 +196,8 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, cacheKey string)
 		req.Req.SetEdns0(ednsUDPSize, true)
 	}
 
-	// A reload asks as a client of the subnet that the answer was asked for with
+	// A reload asks as a client of the subnet that the answer was asked for with. A mask alone
+	// reads the address of that client: no upstream group is chosen by it here (see above).
 	if subnet != nil && !asClientOf(&r.ecs, req, subnet) {
 		return nil, 0
 	}

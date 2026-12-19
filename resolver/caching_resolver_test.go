@@ -1229,6 +1229,33 @@ var _ = Describe("CachingResolver", func() {
 			})
 		})
 
+		When("the client of a query chooses its upstream group", func() {
+			It("reloads nothing: a reload has no client, and would bring the answer of the default group", func() {
+				byDefault := NewMockUDPUpstreamServer().WithAnswerRR("example.com. 123 IN A 192.0.2.1")
+				ofClient := NewMockUDPUpstreamServer().WithAnswerRR("example.com. 123 IN A 192.0.2.2")
+
+				upstreams := defaultUpstreamsConfig
+				upstreams.Groups = config.UpstreamGroups{
+					upstreamDefaultCfgName: {byDefault.Start()},
+					"192.0.2.77":           {ofClient.Start()},
+				}
+
+				tree, err := NewUpstreamTreeResolver(ctx, upstreams, systemResolverBootstrap)
+				Expect(err).Should(Succeed())
+				sut.Next(tree)
+
+				Expect(sut.Resolve(ctx, newRequestWithClient("example.com.", A, "192.0.2.77"))).
+					Should(BeDNSRecord("example.com.", A, "192.0.2.2"))
+
+				asked := byDefault.GetCallCount()
+
+				packed, ttl := sut.reloadCacheEntry(ctx, cacheKey)
+				Expect(packed).Should(BeNil())
+				Expect(ttl).Should(BeZero())
+				Expect(byDefault.GetCallCount()).Should(Equal(asked))
+			})
+		})
+
 		When("the upstream answers the reload with SERVFAIL", func() {
 			It("caches nothing and logs no error, as for a client's query that gets SERVFAIL", func() {
 				upstream := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeServerFailure).Start()
@@ -1952,6 +1979,61 @@ var _ = Describe("CachingResolver", func() {
 				Expect(val).Should(BeNil())
 				Expect(ttl).Should(BeZero())
 				Expect(m.Calls).Should(HaveLen(1))
+			})
+
+			// With ecs.forward a client names any subnet, also one that an upstream group is for:
+			// its address is not that of the client, whose group answered
+			It("does not ask the upstream group of the subnet's address in the place of the client's", func() {
+				group := func(address string) *MockUDPUpstreamServer {
+					return NewMockUDPUpstreamServer().WithAnswerFn(func(query *dns.Msg) *dns.Msg {
+						res, err := util.NewMsgWithAnswer(name, 300, A, address)
+						Expect(err).Should(Succeed())
+
+						if asked := util.GetEdns0Option[*dns.EDNS0_SUBNET](query); asked != nil {
+							util.SetEdns0Option(res, withScope(asked, asked.SourceNetmask))
+						}
+
+						return res
+					})
+				}
+
+				ofClient, ofSubnet := group("192.0.2.1"), group("192.0.2.2")
+
+				upstreams := defaultUpstreamsConfig
+				upstreams.Groups = config.UpstreamGroups{
+					upstreamDefaultCfgName: {ofClient.Start()},
+					"203.0.113.0/24":       {ofSubnet.Start()},
+				}
+
+				tree, err := NewUpstreamTreeResolver(ctx, upstreams, systemResolverBootstrap)
+				Expect(err).Should(Succeed())
+
+				ecs := config.ECS{Forward: true}
+				below := NewECSResolver(ecs)
+				below.Next(tree)
+
+				sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, ecs, nil)
+				sut.Next(below)
+
+				// a client of the default group, whose option names the network of the other group
+				request := func() *Request {
+					request := withSubnet("203.0.113.0", 24)
+					request.ClientIP = net.ParseIP("198.51.100.1")
+
+					return request
+				}
+
+				Expect(sut.Resolve(ctx, request())).Should(answered("192.0.2.1"))
+
+				asked := ofSubnet.GetCallCount()
+				forwarded := util.GetEdns0Option[*dns.EDNS0_SUBNET](request().Req)
+
+				val, ttl := sut.reloadCacheEntry(ctx, subnetKey(question, subnetName(forwarded)))
+				Expect(val).Should(BeNil())
+				Expect(ttl).Should(BeZero())
+				Expect(ofSubnet.GetCallCount()).Should(Equal(asked))
+
+				Expect(sut.Resolve(ctx, request())).Should(cached("192.0.2.1"))
 			})
 
 			DescribeTable("does not ask for what no query of a client asks for",
