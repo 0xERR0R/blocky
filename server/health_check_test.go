@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 
 	"github.com/0xERR0R/blocky/api"
 	"github.com/0xERR0R/blocky/config"
@@ -136,33 +137,60 @@ var _ = Describe("The health check name", func() {
 			Expect(ask(ctx, srv, thisHost, otherQuery())).Should(BeNil())
 		},
 		Entry("from this host, as before on a DNS listener", overDNS, thisHost),
-		Entry("from this host, over DoH", overDoH, thisHost),
 		Entry("from an address in the allowlist, as before on a DNS listener", overDNS, allowed),
-		Entry("from an address in the allowlist, as before over DoH", overDoH, allowed),
 	)
 
-	// The reply to any address above the limiter would be a reply without a limit.
-	DescribeTable("takes a token like any query from another address, and no upstream is asked for it",
-		func(ctx context.Context, ask asker) {
+	// The reply to any address above the limiter would be a reply without a limit. Over HTTP no
+	// query is a probe: a reverse proxy on this host asks from a loopback address for callers
+	// that are not this host.
+	DescribeTable("takes a token like any query, and no upstream is asked for it",
+		func(ctx context.Context, ask asker, from net.IP) {
 			srv := newServer(ctx, limited)
 
 			asked := upstream.GetCallCount()
 
-			r := ask(ctx, srv, otherHost, probe())
+			r := ask(ctx, srv, from, probe())
 			Expect(r).ShouldNot(BeNil())
 			Expect(r.Rcode).Should(Equal(dns.RcodeSuccess))
 			Expect(r.Answer).Should(BeEmpty())
 			Expect(upstream.GetCallCount()).Should(Equal(asked))
 
 			// the one token of the address is spent
-			Expect(ask(ctx, srv, otherHost, probe())).Should(BeNil())
-			Expect(ask(ctx, srv, otherHost, otherQuery())).Should(BeNil())
+			Expect(ask(ctx, srv, from, probe())).Should(BeNil())
+			Expect(ask(ctx, srv, from, otherQuery())).Should(BeNil())
 		},
-		Entry("on a DNS listener", overDNS),
-		Entry("over DoH", overDoH),
+		Entry("from another address, on a DNS listener", overDNS, otherHost),
+		Entry("from another address, over DoH", overDoH, otherHost),
+		Entry("from this host, over DoH", overDoH, thisHost),
 	)
 
-	It("is in the statistics from another address alone, with a rate limit", func(ctx context.Context) {
+	It("takes a token of this host from /api/query too", func(ctx context.Context) {
+		srv := newServer(ctx, limited)
+
+		impl, err := srv.createOpenAPIInterfaceImpl()
+		Expect(err).Should(Succeed())
+
+		router := createHTTPRouter(srv.cfg, impl)
+
+		ask := func() *httptest.ResponseRecorder {
+			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/query",
+				strings.NewReader(`{"query": "healthcheck.blocky", "type": "A"}`))
+			request.Header.Set("Content-Type", "application/json")
+			request.RemoteAddr = net.JoinHostPort(thisHost.String(), "40000")
+
+			answer := httptest.NewRecorder()
+			router.ServeHTTP(answer, request)
+
+			return answer
+		}
+
+		Expect(ask()).Should(HaveHTTPStatus(http.StatusOK))
+		Expect(ask()).Should(HaveHTTPStatus(http.StatusTooManyRequests))
+	})
+
+	// The allowlist exempts its addresses from the limit. Over DoH it does not make the name a
+	// probe's.
+	It("is in the statistics with a rate limit, unless it is a probe", func(ctx context.Context) {
 		srv := newServer(ctx, func(cfg *config.Config) {
 			limited(cfg)
 			cfg.Statistics.Enable = true
@@ -172,7 +200,8 @@ var _ = Describe("The health check name", func() {
 		Expect(err).Should(Succeed())
 
 		Expect(overDNS(ctx, srv, thisHost, probe())).ShouldNot(BeNil())
-		Expect(overDoH(ctx, srv, thisHost, probe())).ShouldNot(BeNil())
+		Expect(overDNS(ctx, srv, allowed, probe())).ShouldNot(BeNil())
+		Expect(overDoH(ctx, srv, allowed, probe())).ShouldNot(BeNil())
 		Expect(overDNS(ctx, srv, otherHost, probe())).ShouldNot(BeNil())
 		Expect(overDNS(ctx, srv, thisHost, otherQuery())).ShouldNot(BeNil())
 
@@ -180,14 +209,15 @@ var _ = Describe("The health check name", func() {
 		Eventually(func(g Gomega) {
 			result := statistics.Stats()
 			g.Expect(result.TopDomains).Should(ConsistOf(
-				stats.NameCount{Name: "healthcheck.blocky", Count: 1},
+				stats.NameCount{Name: "healthcheck.blocky", Count: 2},
 				stats.NameCount{Name: "example.com", Count: 1},
 			))
 			g.Expect(result.TopClients).Should(ConsistOf(
+				stats.NameCount{Name: allowed.String(), Count: 1},
 				stats.NameCount{Name: otherHost.String(), Count: 1},
 				stats.NameCount{Name: thisHost.String(), Count: 1},
 			))
-			g.Expect(result.Summary.Queries).Should(Equal(2))
+			g.Expect(result.Summary.Queries).Should(Equal(3))
 		}).Should(Succeed())
 	})
 

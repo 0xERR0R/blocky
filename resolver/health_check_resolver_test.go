@@ -115,6 +115,14 @@ var _ = Describe("HealthCheckResolver", func() {
 			Entry("for another IPv6 address", "2001:db8::54"),
 			Entry("for a client without an address", ""),
 		)
+
+		It("answers it over HTTP too", func() {
+			request := newRequestWithClient("healthcheck.blocky.", A, "198.51.100.7")
+			request.FromHTTP = true
+
+			Expect(sut.Resolve(ctx, request)).Should(HaveResponseType(ResponseTypeSPECIAL))
+			Expect(m.Calls).Should(BeZero())
+		})
 	})
 
 	Describe("for a probe alone", func() {
@@ -163,6 +171,21 @@ var _ = Describe("HealthCheckResolver", func() {
 			Entry("for another address", "198.51.100.7"),
 			Entry("for another IPv6 address", "2001:db8::54"),
 			Entry("for a client without an address", ""),
+		)
+
+		// A reverse proxy on this host asks from a loopback address for callers that are not this
+		// host.
+		DescribeTable("passes the name on over HTTP, whatever the address",
+			func(client string) {
+				request := newRequestWithClient("healthcheck.blocky.", A, client)
+				request.FromHTTP = true
+
+				Expect(sut.Resolve(ctx, request)).Should(HaveResponseType(ResponseTypeRESOLVED))
+				Expect(m.Calls).Should(HaveLen(1))
+			},
+			Entry("for this host", "127.0.0.1"),
+			Entry("for this host over IPv6", "::1"),
+			Entry("for an address in the allowlist of the rate limit", "192.0.2.53"),
 		)
 
 		It("passes another name on, also for this host", func() {
