@@ -33,11 +33,10 @@ var _ = Describe("Metrics functional tests", func() {
 			_, err = createDNSMokkaContainer(ctx, "moka1", e2eNet, `A google/NOERROR("A 1.2.3.4 123")`)
 			Expect(err).Should(Succeed())
 
-			_, err = createHTTPServerContainer(ctx, "httpserver1", e2eNet, "list1.txt", "domain1.com")
-			Expect(err).Should(Succeed())
-
-			_, err = createHTTPServerContainer(ctx, "httpserver2", e2eNet, "list2.txt",
-				"domain1.com", "domain2", "domain3")
+			_, err = createHTTPServerWithFiles(ctx, "lists", e2eNet, map[string][]string{
+				"list1.txt": {"domain1.com"},
+				"list2.txt": {"domain1.com", "domain2", "domain3"},
+			})
 			Expect(err).Should(Succeed())
 
 			blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
@@ -48,9 +47,9 @@ var _ = Describe("Metrics functional tests", func() {
 				blocking:
 				  denylists:
 				    group1:
-				      - http://httpserver1:8080/list1.txt
+				      - http://lists:8080/list1.txt
 				    group2:
-				      - http://httpserver2:8080/list2.txt
+				      - http://lists:8080/list2.txt
 				ports:
 				  http: 4000
 				prometheus:
@@ -147,13 +146,11 @@ var _ = Describe("Metrics functional tests", func() {
 			)
 			Expect(err).Should(Succeed())
 
-			_, err = createHTTPServerContainer(ctx, "denylist", e2eNet, "denylist.txt", "blocked.com", "ads.com")
-			Expect(err).Should(Succeed())
-
-			_, err = createHTTPServerContainer(ctx, "allowlist", e2eNet, "allowlist.txt", "allowed.com", "trusted.com")
-			Expect(err).Should(Succeed())
-
-			_, err = createHTTPServerContainer(ctx, "badlist", e2eNet, "badlist.txt", "bad.com")
+			_, err = createHTTPServerWithFiles(ctx, "lists", e2eNet, map[string][]string{
+				"denylist.txt":  {"blocked.com", "ads.com"},
+				"allowlist.txt": {"allowed.com", "trusted.com"},
+				"badlist.txt":   {"bad.com"},
+			})
 			Expect(err).Should(Succeed())
 
 			testBlocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
@@ -166,12 +163,12 @@ var _ = Describe("Metrics functional tests", func() {
 				blocking:
 				  denylists:
 				    ads:
-				      - http://denylist:8080/denylist.txt
+				      - http://lists:8080/denylist.txt
 				    malware:
-				      - http://badlist:8080/badlist.txt
+				      - http://lists:8080/badlist.txt
 				  allowlists:
 				    trusted:
-				      - http://allowlist:8080/allowlist.txt
+				      - http://lists:8080/allowlist.txt
 				  clientGroupsBlock:
 				    default:
 				      - ads
@@ -269,10 +266,10 @@ var _ = Describe("Metrics functional tests", func() {
 			_, err = createDNSMokkaContainer(ctx, "moka1", e2eNet, `A test.com/NOERROR("A 1.2.3.4 123")`)
 			Expect(err).Should(Succeed())
 
-			_, err = createHTTPServerContainer(ctx, "allowlist1", e2eNet, "allowlist1.txt", "allowed1.com")
-			Expect(err).Should(Succeed())
-
-			_, err = createHTTPServerContainer(ctx, "allowlist2", e2eNet, "allowlist2.txt", "allowed2.com", "allowed3.com")
+			_, err = createHTTPServerWithFiles(ctx, "lists", e2eNet, map[string][]string{
+				"allowlist1.txt": {"allowed1.com"},
+				"allowlist2.txt": {"allowed2.com", "allowed3.com"},
+			})
 			Expect(err).Should(Succeed())
 
 			testBlocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
@@ -283,9 +280,9 @@ var _ = Describe("Metrics functional tests", func() {
 				blocking:
 				  allowlists:
 				    group1:
-				      - http://allowlist1:8080/allowlist1.txt
+				      - http://lists:8080/allowlist1.txt
 				    group2:
-				      - http://allowlist2:8080/allowlist2.txt
+				      - http://lists:8080/allowlist2.txt
 				ports:
 				  http: 4000
 				prometheus:
