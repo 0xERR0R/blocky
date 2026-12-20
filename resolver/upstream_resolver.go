@@ -43,6 +43,14 @@ const (
 	// before an upstream is likely to have closed them.
 	connPoolIdleTimeout = 30 * time.Second
 
+	// dohPingInterval and dohPingTimeout have HTTP/2 ping a connection that received
+	// nothing for the interval, and close it when the ping gets no answer in time.
+	// Without that, a connection whose path went away without a close, as after a
+	// change of the WAN address, is used until TCP gives up on it, and every query
+	// sent on it times out.
+	dohPingInterval = 5 * time.Second
+	dohPingTimeout  = 2 * time.Second
+
 	// upstreamUDPBufferFloor is the minimum EDNS0 UDP buffer (bytes) blocky advertises to plain-DNS
 	// upstreams, independent of what the client requested. 1232 is the DNS-flag-day-2020 value: big
 	// enough to carry most answers without truncation, small enough to avoid IP fragmentation. A
@@ -201,6 +209,10 @@ func createUpstreamClient(cfg upstreamConfig) upstreamClient {
 	case config.NetProtocolHttps:
 		transport := util.DefaultHTTPTransport()
 		transport.TLSClientConfig = &tlsConfig
+		// set on http.DefaultTransport once that was used, and the copy of it would keep
+		// this transport on HTTP/1.1
+		transport.TLSNextProto = nil
+		transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: dohPingInterval, PingTimeout: dohPingTimeout}
 
 		return &httpUpstreamClient{
 			userAgent: cfg.UserAgent,
