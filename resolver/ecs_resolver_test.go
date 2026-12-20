@@ -19,13 +19,18 @@ import (
 
 var _ = Describe("EcsResolver", func() {
 	var (
-		sut        *ECSResolver
-		sutConfig  config.ECS
-		m          *mockResolver
-		mockAnswer *dns.Msg
-		err        error
-		origIP     net.IP
-		ecsIP      net.IP
+		sut            *ECSResolver
+		sutConfig      config.ECS
+		m              *mockResolver
+		mockAnswer     *dns.Msg
+		err            error
+		origIP         net.IP
+		origIPv6       net.IP
+		ecsIP          net.IP
+		ecsIPMasked    net.IP
+		ecsIPv6        net.IP
+		clientSubnet   *config.ECSSubnet
+		clientSubnetv6 *config.ECSSubnet
 	)
 
 	Describe("Type", func() {
@@ -40,7 +45,12 @@ var _ = Describe("EcsResolver", func() {
 
 		mockAnswer = new(dns.Msg)
 		origIP = net.ParseIP("1.2.3.4").To4()
+		origIPv6 = net.ParseIP("3fff::123").To16()
 		ecsIP = net.ParseIP("4.3.2.1").To4()
+		ecsIPMasked = net.ParseIP("4.3.2.0").To4()
+		ecsIPv6 = net.ParseIP("3fff::123:456").To16()
+		clientSubnet = config.MustParseECSSubnet("5.6.7.8/32")
+		clientSubnetv6 = config.MustParseECSSubnet("3fff::789/128")
 	})
 
 	JustBeforeEach(func() {
@@ -170,7 +180,7 @@ var _ = Describe("EcsResolver", func() {
 						Expect(req.Req).Should(HaveEdnsOption(dns.EDNS0SUBNET))
 
 						so := util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
-						Expect(so.Address).Should(Equal(net.ParseIP("4.3.2.0").To4()))
+						Expect(so.Address).Should(Equal(ecsIPMasked))
 
 						return respondWith(mockAnswer), nil
 					}
@@ -244,6 +254,217 @@ var _ = Describe("EcsResolver", func() {
 							HaveResponseType(ResponseTypeRESOLVED),
 							HaveReturnCode(dns.RcodeSuccess),
 							HaveReason("Test")))
+			})
+		})
+
+		When("Chosen ECS client subnet", func() {
+			BeforeEach(func() {
+				sutConfig.UseAsClient = false
+				sutConfig.Forward = false
+				sutConfig.IPv4Mask = 0
+				sutConfig.IPv6Mask = 0
+			})
+			Context("IPv4 ECS", func() {
+				BeforeEach(func() {
+					sutConfig.AddIPv4Subnet = clientSubnet
+				})
+
+				It("should set chosen IPv4 client subnet", func(ctx context.Context) {
+					request := newRequest("example.com.", A)
+					request.ClientIP = origIP
+
+					addEcsOption(request.Req, ecsIP, ecsMaskIPv4)
+
+					m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+						Expect(req.ClientIP).Should(Equal(origIP))
+						Expect(req.Req).Should(HaveEdnsOption(dns.EDNS0SUBNET))
+
+						so := util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+						Expect(so.Address).Should(Equal(clientSubnet.IP))
+
+						return respondWith(mockAnswer), nil
+					}
+
+					Expect(sut.Resolve(ctx, request)).
+						Should(
+							SatisfyAll(
+								HaveNoAnswer(),
+								HaveResponseType(ResponseTypeRESOLVED),
+								HaveReturnCode(dns.RcodeSuccess),
+								HaveReason("Test")))
+				})
+			})
+
+			Context("IPv6 ECS", func() {
+				BeforeEach(func() {
+					sutConfig.AddIPv6Subnet = clientSubnetv6
+				})
+				It("should set chosen IPv6 client subnet", func(ctx context.Context) {
+					request := newRequest("example.com.", AAAA)
+					request.ClientIP = origIPv6
+
+					addEcsOption(request.Req, ecsIPv6, 128)
+
+					m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+						Expect(req.ClientIP).Should(Equal(origIPv6))
+						Expect(req.Req).Should(HaveEdnsOption(dns.EDNS0SUBNET))
+
+						so := util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+						Expect(so.Address).Should(Equal(clientSubnetv6.IP))
+
+						return respondWith(mockAnswer), nil
+					}
+
+					Expect(sut.Resolve(ctx, request)).
+						Should(
+							SatisfyAll(
+								HaveNoAnswer(),
+								HaveResponseType(ResponseTypeRESOLVED),
+								HaveReturnCode(dns.RcodeSuccess),
+								HaveReason("Test")))
+				})
+			})
+			Context("IPv4 and IPv6 ECS", func() {
+				BeforeEach(func() {
+					sutConfig.AddIPv4Subnet = clientSubnet
+					sutConfig.AddIPv6Subnet = clientSubnetv6
+				})
+				It("should set chosen IPv4 subnet based on existing ECS", func(ctx context.Context) {
+					request := newRequest("example.com.", AAAA)
+					request.ClientIP = origIPv6
+
+					addEcsOption(request.Req, ecsIP, 32)
+
+					m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+						Expect(req.ClientIP).Should(Equal(origIPv6))
+						Expect(req.Req).Should(HaveEdnsOption(dns.EDNS0SUBNET))
+
+						so := util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+						Expect(so.Address).Should(Equal(clientSubnet.IP))
+
+						return respondWith(mockAnswer), nil
+					}
+
+					Expect(sut.Resolve(ctx, request)).
+						Should(
+							SatisfyAll(
+								HaveNoAnswer(),
+								HaveResponseType(ResponseTypeRESOLVED),
+								HaveReturnCode(dns.RcodeSuccess),
+								HaveReason("Test")))
+				})
+				It("should set chosen IPv6 subnet based on client IP", func(ctx context.Context) {
+					request := newRequest("example.com.", AAAA)
+					request.ClientIP = origIPv6
+
+					m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+						Expect(req.ClientIP).Should(Equal(origIPv6))
+						Expect(req.Req).Should(HaveEdnsOption(dns.EDNS0SUBNET))
+
+						so := util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+						Expect(so.Address).Should(Equal(clientSubnetv6.IP))
+
+						return respondWith(mockAnswer), nil
+					}
+
+					Expect(sut.Resolve(ctx, request)).
+						Should(
+							SatisfyAll(
+								HaveNoAnswer(),
+								HaveResponseType(ResponseTypeRESOLVED),
+								HaveReturnCode(dns.RcodeSuccess),
+								HaveReason("Test")))
+				})
+				It("should set chosen IPv4 subnet based on client IP", func(ctx context.Context) {
+					request := newRequest("example.com.", AAAA)
+					request.ClientIP = origIP
+
+					m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+						Expect(req.ClientIP).Should(Equal(origIP))
+						Expect(req.Req).Should(HaveEdnsOption(dns.EDNS0SUBNET))
+
+						so := util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+						Expect(so.Address).Should(Equal(clientSubnet.IP))
+
+						return respondWith(mockAnswer), nil
+					}
+
+					Expect(sut.Resolve(ctx, request)).
+						Should(
+							SatisfyAll(
+								HaveNoAnswer(),
+								HaveResponseType(ResponseTypeRESOLVED),
+								HaveReturnCode(dns.RcodeSuccess),
+								HaveReason("Test")))
+				})
+			})
+		})
+		When("Chosen ECS client subnet with forwarding preference", func() {
+			BeforeEach(func() {
+				sutConfig.UseAsClient = false
+				sutConfig.Forward = true
+				sutConfig.IPv4Mask = 32
+				sutConfig.IPv6Mask = 128
+			})
+			Context("IPv4 ECS", func() {
+				BeforeEach(func() {
+					sutConfig.AddIPv4Subnet = clientSubnet
+				})
+
+				It("should not overwrite existing ECS", func(ctx context.Context) {
+					request := newRequest("example.com.", A)
+					request.ClientIP = origIP
+
+					addEcsOption(request.Req, ecsIP, ecsMaskIPv4)
+
+					m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+						Expect(req.ClientIP).Should(Equal(origIP))
+						Expect(req.Req).Should(HaveEdnsOption(dns.EDNS0SUBNET))
+
+						so := util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+						Expect(so.Address).Should(Equal(ecsIP))
+
+						return respondWith(mockAnswer), nil
+					}
+
+					Expect(sut.Resolve(ctx, request)).
+						Should(
+							SatisfyAll(
+								HaveNoAnswer(),
+								HaveResponseType(ResponseTypeRESOLVED),
+								HaveReturnCode(dns.RcodeSuccess),
+								HaveReason("Test")))
+				})
+			})
+
+			Context("IPv6 ECS", func() {
+				BeforeEach(func() {
+					sutConfig.AddIPv6Subnet = clientSubnetv6
+				})
+				It("should not overwrite existing ECS", func(ctx context.Context) {
+					request := newRequest("example.com.", AAAA)
+					request.ClientIP = origIPv6
+
+					addEcsOption(request.Req, ecsIPv6, ecsMaskIPv6)
+
+					m.ResolveFn = func(ctx context.Context, req *Request) (*Response, error) {
+						Expect(req.ClientIP).Should(Equal(origIPv6))
+						Expect(req.Req).Should(HaveEdnsOption(dns.EDNS0SUBNET))
+
+						so := util.GetEdns0Option[*dns.EDNS0_SUBNET](req.Req)
+						Expect(so.Address).Should(Equal(ecsIPv6))
+
+						return respondWith(mockAnswer), nil
+					}
+
+					Expect(sut.Resolve(ctx, request)).
+						Should(
+							SatisfyAll(
+								HaveNoAnswer(),
+								HaveResponseType(ResponseTypeRESOLVED),
+								HaveReturnCode(dns.RcodeSuccess),
+								HaveReason("Test")))
+				})
 			})
 		})
 	})
