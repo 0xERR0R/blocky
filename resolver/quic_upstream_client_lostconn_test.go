@@ -325,11 +325,6 @@ const (
 	countingQueryQueue = 16
 	// closeTestWait bounds the waits in TestQUICNoReplayAfterClose.
 	closeTestWait = 3 * time.Second
-	// closeTestQueryTimeout is the timeout of the query that Close interrupts.
-	// It is far longer than closeTestWait, so that a query that ends at its
-	// own deadline instead of being interrupted can't pass, however slowly
-	// the test runs.
-	closeTestQueryTimeout = 30 * time.Second
 	// closeTestSettle is how long a redial after Close would get to show up.
 	closeTestSettle = 200 * time.Millisecond
 )
@@ -425,7 +420,15 @@ func TestQUICNoReplayAfterClose(t *testing.T) {
 
 	done := make(chan error, 1)
 
-	go func() { done <- lostConnQuery(c, addr, closeTestQueryTimeout) }()
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+
+	// The query has no deadline, so nothing but Close can end it while the
+	// test runs. t.Context() is cancelled when the test ends.
+	go func() {
+		_, _, err := c.callExternal(t.Context(), q, addr)
+		done <- err
+	}()
 
 	select {
 	case <-srv.gotQuery:
