@@ -4322,7 +4322,7 @@ prevented.</p>
 <li><code>burst</code> is the bucket capacity — how many queries an idle client may spend at once before being throttled to <code>rate</code>. Optional; defaults to <code>rate × 2</code> if omitted or set to 0.</li>
 <li><code>ipv6Prefix</code> defaults to <code>/64</code> because residential IPv6 typically allocates a <code>/64</code> per subscriber; aggregating by <code>/64</code> keeps an attacker from cheaply rotating source addresses within their own subnet.</li>
 </ul>
-<p>A query for the <a href="#healthcheck">health check name</a> from a loopback address is answered above the limiter: it takes no token and is never dropped, unless Blocky refuses it (see <a href="#queries-that-blocky-refuses">Queries that Blocky refuses</a>). A full bucket store, which a flood from source addresses that are not real can cause, must not make a Blocky that serves fail its own liveness probe and be restarted. An address in <code>allowlist</code> is exempt with all its queries, a probe's too: a probe on another host belongs there. From any other address the name is a query like any other for the limiter.</p>
+<p>With the limiter enabled, a query for the <a href="#healthcheck">health check name</a> is answered above it for a probe alone: a query to a <abbr title="Domain Name System">DNS</abbr> listener from a loopback address, which is this host's, or from an address in <code>allowlist</code>. It takes no token and is never dropped, unless Blocky refuses it (see <a href="#queries-that-blocky-refuses">Queries that Blocky refuses</a>). A full bucket store, which a flood from source addresses that are not real can cause, must not make a Blocky that serves fail its own liveness probe and be restarted. Every other query for the name, and so every one over <abbr title="Hypertext Transfer Protocol">HTTP</abbr> (<abbr title="DNS-over-HTTPS">DoH</abbr> and <code>/api/query</code>), is a query like any other: the limiter treats it like any query of its address, and it waits for the <a href="#client-name-lookup">client name lookup</a> where one is configured. With the limiter, a probe therefore asks a <abbr title="Domain Name System">DNS</abbr> listener, and one on another host belongs in <code>allowlist</code>. Without the limiter the name is answered first for every address, on every listener.</p>
 <p><strong>Example — <code>rate: 100, burst: 200</code>:</strong></p>
 <table>
 <thead>
@@ -6436,30 +6436,42 @@ above the query log and the metrics, like that of <code>filtering</code> and <co
 designed for container liveness probes. It is answered on every
 listener (<abbr title="User Datagram Protocol">UDP</abbr>, <abbr title="Transmission Control Protocol">TCP</abbr>, <abbr title="DNS-over-TLS">DoT</abbr>, <abbr title="DNS-over-HTTPS">DoH</abbr>) and for any query type with <code>NOERROR</code> and
 an empty answer section. No upstream is asked for it, and it is not in
-the query log or the metrics, so it stays cheap and is unaffected by
-upstream health. A query for it that Blocky
+the query log or the metrics. A query for it that Blocky
 <a href="#queries-that-blocky-refuses">refuses</a>, such as one in EDNS version 1,
 is refused like any other.</p>
-<p>A probe from a loopback address, which is one from this host, is
-answered at the head of the resolver chain, before anything else: it
-takes no token of the <a href="#rate-limiting-per-client-ip">rate limit</a> and is
-not in the statistics. With the rate limit enabled, so is one from an
-address in its <code>allowlist</code>. <code>blocky healthcheck</code> and the <code>HEALTHCHECK</code>
-of the container image ask from a loopback address, unless <code>ports.dns</code>
-names an address that is not one.</p>
+<p>Without a <a href="#rate-limiting-per-client-ip">rate limit</a>, which is the
+default, the name is answered at the head of the resolver chain, before
+anything else, for every address: it is not in the statistics and waits
+for no lookup, so it stays cheap and is unaffected by upstream health.</p>
+<p>With the rate limit enabled, that holds for a probe alone: a query to a
+<abbr title="Domain Name System">DNS</abbr> listener (<abbr title="User Datagram Protocol">UDP</abbr>, <abbr title="Transmission Control Protocol">TCP</abbr> or <abbr title="DNS-over-TLS">DoT</abbr>) from a loopback address, which is one
+from this host, or from an address in the limit's <code>allowlist</code>. It takes
+no token and is never dropped. <code>blocky healthcheck</code> and the
+<code>HEALTHCHECK</code> of the container image ask a <abbr title="Domain Name System">DNS</abbr> listener from a loopback
+address, unless <code>ports.dns</code> names an address that is not one.</p>
 <p>That is for a reason of security. The limiter keeps a bounded number of
 buckets, and a flood from source addresses that are not real can fill
 them; every address that is new is dropped then. Were the probe dropped
 too, such a flood would make a Blocky that serves fail its own liveness
 probe and be restarted.</p>
-<p>From any other address the name is a query like any other for the rate
-limit and the statistics: it takes a token, and is dropped when the
-bucket of its address is empty or the store is full. A reply to every
+<p>Every other query for the name is then a query like any other for the
+limit and the statistics: unless its address is in <code>allowlist</code>, it
+takes a token and is dropped when the bucket of its address is empty,
+or when the store is full and holds no bucket for it. A reply to every
 address above the limiter would be a reply without a limit, and over
 <abbr title="User Datagram Protocol">UDP</abbr> the source address of a query can be forged. A reply over <abbr title="User Datagram Protocol">UDP</abbr> is no
-larger than the query, so nothing is amplified. A probe on another
-host, and one that asks another address of this host than a loopback
-one, belongs in <code>rateLimit.allowlist</code>.</p>
+larger than the query, so nothing is amplified. Over <abbr title="Hypertext Transfer Protocol">HTTP</abbr> (<abbr title="DNS-over-HTTPS">DoH</abbr> and
+<code>/api/query</code>) the name is never a probe's then, because a reverse proxy
+on this host asks from a loopback address for callers that are not this
+host.</p>
+<p>Like every query, it is then answered below the
+<a href="#client-name-lookup">client name lookup</a>, so that the statistics have
+it under the name of its client: with <code>clientLookup.upstream</code> set, it
+waits for the reverse lookup of its address whenever Blocky does not
+hold that name, and a probe can fail while that upstream does not
+answer. With a rate limit, a probe therefore asks a <abbr title="Domain Name System">DNS</abbr> listener, and
+one on another host, or one that asks another address of this host than
+a loopback one, belongs in <code>rateLimit.allowlist</code>.</p>
 <div class="admonition example">
 <p class="admonition-title">Example</p>
 <div class="highlight"><pre><span></span><code>dig<span class="w"> </span>@&lt;blocky-host&gt;<span class="w"> </span>-p<span class="w"> </span>&lt;dns-port&gt;<span class="w"> </span>healthcheck.blocky<span class="w"> </span>A<span class="w"> </span>+short
