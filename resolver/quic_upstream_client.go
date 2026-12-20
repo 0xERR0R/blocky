@@ -28,7 +28,13 @@ type quicUpstreamClient struct {
 
 	mu   sync.Mutex
 	conn *quic.Conn
+	// closed is set by Close: the client dials no new connection and retries
+	// no query after that.
+	closed bool
 }
+
+// errQUICClientClosed is returned for queries after Close.
+var errQUICClientClosed = errors.New("QUIC upstream client closed")
 
 func newQuicUpstreamClient(tlsConfig *tls.Config, cfg config.QUICConfig) *quicUpstreamClient {
 	// Set ALPN for DoQ (RFC 9250 Section 4.3)
@@ -59,8 +65,10 @@ func (r *quicUpstreamClient) callExternal(
 
 	resp, err := r.exchange(ctx, msg, upstreamURL, false)
 
+	// A connection closed by Close isn't lost: its queries fail and aren't sent
+	// again.
 	var lost *quicConnLostError
-	if errors.As(err, &lost) && ctx.Err() == nil {
+	if errors.As(err, &lost) && ctx.Err() == nil && !r.isClosed() {
 		// The connection died under the query, for example because the server
 		// lost its state and answered with a stateless reset. The query got no
 		// answer, so send it once more on a new connection. DNS queries are
@@ -202,30 +210,15 @@ func (r *quicUpstreamClient) openStream(
 		return stream, conn, nil
 	}
 
-	if errors.Is(err, quic.Err0RTTRejected) {
-		// Server rejected 0-RTT, but the connection is transitioning to 1-RTT.
-		// NextConnection waits for handshake completion and re-enables streams.
-		// Do NOT reset the connection — it is still alive.
-		conn, err = conn.NextConnection(ctx)
-		if err != nil {
-			return nil, nil, fmt.Errorf("QUIC handshake after 0-RTT rejection failed: %w", err)
-		}
-	} else {
-		// Connection may be stale, reset and retry once.
-		// resetConnection is safe against races: it only closes the specific
-		// connection we got, so concurrent goroutines won't double-reset.
-		r.resetConnection(conn)
+	if ctx.Err() != nil {
+		// The caller gave up before a stream was open. That says nothing about
+		// the connection, which other queries may be using: keep it.
+		return nil, nil, fmt.Errorf("QUIC stream open to %s failed: %w", upstreamURL, err)
+	}
 
-		conn, err = r.getConnection(ctx, upstreamURL)
-		if err != nil {
-			return nil, nil, fmt.Errorf("QUIC reconnection to %s failed: %w", upstreamURL, err)
-		}
-
-		if afterHandshake {
-			if err := awaitHandshake(ctx, conn, upstreamURL); err != nil {
-				return nil, nil, err
-			}
-		}
+	conn, err = r.recoverConnection(ctx, conn, upstreamURL, afterHandshake, err)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	stream, err = conn.OpenStreamSync(ctx)
@@ -234,6 +227,42 @@ func (r *quicUpstreamClient) openStream(
 	}
 
 	return stream, conn, nil
+}
+
+// recoverConnection returns the connection to open the stream on after
+// opening one on conn failed with openErr.
+func (r *quicUpstreamClient) recoverConnection(
+	ctx context.Context, conn *quic.Conn, upstreamURL string, afterHandshake bool, openErr error,
+) (*quic.Conn, error) {
+	if errors.Is(openErr, quic.Err0RTTRejected) {
+		// Server rejected 0-RTT, but the connection is transitioning to 1-RTT.
+		// NextConnection waits for handshake completion and re-enables streams.
+		// Do NOT reset the connection — it is still alive.
+		next, err := conn.NextConnection(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("QUIC handshake after 0-RTT rejection failed: %w", err)
+		}
+
+		return next, nil
+	}
+
+	// Connection may be stale, reset and retry once.
+	// resetConnection is safe against races: it only closes the specific
+	// connection we got, so concurrent goroutines won't double-reset.
+	r.resetConnection(conn)
+
+	next, err := r.getConnection(ctx, upstreamURL)
+	if err != nil {
+		return nil, fmt.Errorf("QUIC reconnection to %s failed: %w", upstreamURL, err)
+	}
+
+	if afterHandshake {
+		if err := awaitHandshake(ctx, next, upstreamURL); err != nil {
+			return nil, err
+		}
+	}
+
+	return next, nil
 }
 
 // exchangeDoQ performs a single DNS-over-QUIC exchange on a QUIC stream.
@@ -297,6 +326,10 @@ func (r *quicUpstreamClient) getConnection(ctx context.Context, addr string) (*q
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.closed {
+		return nil, errQUICClientClosed
+	}
+
 	if r.conn != nil {
 		// connCtx is the QUIC connection's own lifecycle context, intentionally
 		// distinct from the request ctx — we're inspecting connection state, not
@@ -337,11 +370,22 @@ func (r *quicUpstreamClient) resetConnection(stale *quic.Conn) {
 	}
 }
 
-// Close closes the active QUIC connection gracefully.
+// isClosed reports whether Close was called.
+func (r *quicUpstreamClient) isClosed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.closed
+}
+
+// Close closes the active QUIC connection gracefully. Queries still on it fail
+// and are not sent again, and later queries fail without dialling.
 // Implements io.Closer.
 func (r *quicUpstreamClient) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	r.closed = true
 
 	if r.conn != nil {
 		err := r.conn.CloseWithError(0, "")

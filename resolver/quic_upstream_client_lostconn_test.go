@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,21 +65,31 @@ func startLostConnServer(t *testing.T, resetKey *quic.StatelessResetKey) *net.UD
 func answerLostConnStream(stream *quic.Stream) {
 	defer stream.Close()
 
+	if q, err := readLostConnQuery(stream); err == nil {
+		writeLostConnAnswer(stream, q)
+	}
+}
+
+func readLostConnQuery(stream *quic.Stream) (*dns.Msg, error) {
 	var lenBuf [2]byte
 	if _, err := io.ReadFull(stream, lenBuf[:]); err != nil {
-		return
+		return nil, err
 	}
 
 	b := make([]byte, binary.BigEndian.Uint16(lenBuf[:]))
 	if _, err := io.ReadFull(stream, b); err != nil {
-		return
+		return nil, err
 	}
 
 	q := new(dns.Msg)
 	if err := q.Unpack(b); err != nil {
-		return
+		return nil, err
 	}
 
+	return q, nil
+}
+
+func writeLostConnAnswer(stream *quic.Stream, q *dns.Msg) {
 	a := new(dns.Msg)
 	a.SetReply(q)
 
@@ -306,4 +317,181 @@ func TestQUICRetriesQueriesOnReplacedConnection(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+const (
+	// countingQueryQueue is how many query notifications countingServer buffers.
+	countingQueryQueue = 16
+	// closeTestWait bounds the waits in TestQUICNoReplayAfterClose.
+	closeTestWait = 3 * time.Second
+	// closeTestQueryTimeout is the timeout of the query that Close interrupts.
+	closeTestQueryTimeout = 5 * time.Second
+	// closeTestSettle is how long a redial after Close would get to show up.
+	closeTestSettle = 200 * time.Millisecond
+)
+
+// countingServer is a DoQ server that counts the connections and queries it
+// gets. With hold, it keeps every answer back until the test ends.
+type countingServer struct {
+	conns    atomic.Int32
+	queries  atomic.Int32
+	gotQuery chan struct{}
+}
+
+func startCountingServer(t *testing.T, hold bool) (*countingServer, string) {
+	t.Helper()
+
+	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tr := &quic.Transport{Conn: udpConn}
+
+	ln, err := tr.Listen(&tls.Config{
+		Certificates: []tls.Certificate{generateSelfSignedCert()},
+		NextProtos:   []string{"doq"},
+	}, &quic.Config{MaxIdleTimeout: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { ln.Close(); tr.Close(); udpConn.Close() })
+
+	// Registered after the listener's cleanup, so it runs first and lets held
+	// answers go before the listener closes.
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	s := &countingServer{gotQuery: make(chan struct{}, countingQueryQueue)}
+
+	go func() {
+		for {
+			conn, err := ln.Accept(context.Background())
+			if err != nil {
+				return
+			}
+
+			s.conns.Add(1)
+
+			go func() {
+				for {
+					stream, err := conn.AcceptStream(context.Background())
+					if err != nil {
+						return
+					}
+
+					go s.answer(stream, hold, release)
+				}
+			}()
+		}
+	}()
+
+	return s, udpConn.LocalAddr().String()
+}
+
+func (s *countingServer) answer(stream *quic.Stream, hold bool, release <-chan struct{}) {
+	defer stream.Close()
+
+	q, err := readLostConnQuery(stream)
+	if err != nil {
+		return
+	}
+
+	s.queries.Add(1)
+
+	select {
+	case s.gotQuery <- struct{}{}:
+	default:
+	}
+
+	if hold {
+		<-release
+	}
+
+	writeLostConnAnswer(stream, q)
+}
+
+// Close ends the client on purpose. A query waiting on the connection must
+// fail instead of being sent again on a new one, and no query after Close may
+// dial a new connection.
+func TestQUICNoReplayAfterClose(t *testing.T) {
+	srv, addr := startCountingServer(t, true)
+	c := newLostConnClient()
+
+	done := make(chan error, 1)
+
+	go func() { done <- lostConnQuery(c, addr, closeTestQueryTimeout) }()
+
+	select {
+	case <-srv.gotQuery:
+	case <-time.After(closeTestWait):
+		t.Fatal("the server got no query")
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the query on the closed client can't be answered, but it was")
+		}
+	case <-time.After(closeTestQueryTimeout + closeTestWait):
+		t.Fatal("the query did not return after Close")
+	}
+
+	if err := lostConnQuery(c, addr, time.Second); err == nil {
+		t.Fatal("a query after Close must fail")
+	}
+
+	time.Sleep(closeTestSettle)
+
+	if n := srv.conns.Load(); n != 1 {
+		t.Errorf("the server got %d connections, want 1: the client dialled again after Close", n)
+	}
+
+	if n := srv.queries.Load(); n != 1 {
+		t.Errorf("the server got the query %d times, want 1: it was sent again after Close", n)
+	}
+}
+
+// A query whose caller has already given up says nothing about the
+// connection. It must fail without closing the connection, and the next
+// query must use the same one.
+func TestQUICCancelledQueryKeepsConnection(t *testing.T) {
+	srv, addr := startCountingServer(t, false)
+	c := newLostConnClient()
+	t.Cleanup(func() { _ = c.Close() })
+
+	if err := lostConnQuery(c, addr, 2*time.Second); err != nil {
+		t.Fatalf("first query: %v", err)
+	}
+
+	c.mu.Lock()
+	first := c.conn
+	c.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+
+	if _, _, err := c.callExternal(ctx, q, addr); err == nil {
+		t.Fatal("a query with a cancelled context must fail")
+	}
+
+	if err := lostConnQuery(c, addr, 2*time.Second); err != nil {
+		t.Fatalf("the query after the cancelled one: %v", err)
+	}
+
+	c.mu.Lock()
+	same := c.conn == first
+	c.mu.Unlock()
+
+	if !same || srv.conns.Load() != 1 {
+		t.Fatalf("the cancelled query replaced the connection (%d connections)", srv.conns.Load())
+	}
 }
