@@ -66,26 +66,28 @@ func createDNSMokkaContainer(ctx context.Context, alias string, e2eNet *testcont
 		mokaRules[fmt.Sprintf("MOKKA_RULE_%d", i)] = rule
 	}
 
+	// Only the readiness probe needs a host port. Blocky uses the Docker network for DNS.
 	req := testcontainers.ContainerRequest{
 		Image:        mokaImage,
-		ExposedPorts: []string{"53/tcp", "53/udp"},
-		WaitingFor:   wait.ForExposedPort(),
+		ExposedPorts: []string{"53/tcp"},
+		WaitingFor:   wait.ForListeningPort("53/tcp"),
 		Env:          mokaRules,
 	}
 
 	return startContainerWithNetwork(ctx, req, alias, e2eNet)
 }
 
-// createHTTPServerContainer creates a static HTTP server container that serves one file with the given lines
-// and is attached to the test network under the given alias.
-// It is automatically terminated when the test is finished.
-//
-// The file is served via a bind-mounted host directory so that the host file's
-// modification time is visible inside the container. This allows Go's
-// http.FileServer (used by halverneus/static-file-server) to emit a valid
-// Last-Modified header and return 304 for conditional requests.
-func createHTTPServerContainer(ctx context.Context, alias string, e2eNet *testcontainers.DockerNetwork,
+// createHTTPServerContainer serves a single file at http://httpserver:8080 on the test network.
+func createHTTPServerContainer(ctx context.Context, e2eNet *testcontainers.DockerNetwork,
 	filename string, lines ...string,
+) (testcontainers.Container, error) {
+	return createHTTPServerWithFiles(ctx, "httpserver", e2eNet, map[string][]string{filename: lines})
+}
+
+// Bind-mount the files so http.FileServer sees their modification times and
+// can return Last-Modified and 304 responses for conditional requests.
+func createHTTPServerWithFiles(ctx context.Context, alias string, e2eNet *testcontainers.DockerNetwork,
+	files map[string][]string,
 ) (testcontainers.Container, error) {
 	dir, err := os.MkdirTemp("", "blocky_e2e_httpdir-")
 	Expect(err).Should(Succeed())
@@ -94,17 +96,10 @@ func createHTTPServerContainer(ctx context.Context, alias string, e2eNet *testco
 		return os.RemoveAll(dir)
 	})
 
-	f, err := os.OpenFile(filepath.Join(dir, filename), os.O_CREATE|os.O_WRONLY, modeWorldReadable)
-	Expect(err).Should(Succeed())
-	for i, l := range lines {
-		if i != 0 {
-			_, err = f.WriteString("\n")
-			Expect(err).Should(Succeed())
-		}
-		_, err = f.WriteString(l)
+	for filename, lines := range files {
+		err := os.WriteFile(filepath.Join(dir, filename), []byte(strings.Join(lines, "\n")), modeWorldReadable)
 		Expect(err).Should(Succeed())
 	}
-	Expect(f.Close()).Should(Succeed())
 
 	req := testcontainers.ContainerRequest{
 		Image:        staticServerImage,
