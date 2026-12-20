@@ -75,6 +75,10 @@ func TestDoHPing(t *testing.T) {
 	tlsServer := httptest.NewTLSServer(nil)
 	t.Cleanup(tlsServer.Close)
 
+	// initializes http.DefaultTransport, as its first use does: the client must speak
+	// HTTP/2 even when it copies a transport already in use
+	http.DefaultClient.CloseIdleConnections()
+
 	for _, tc := range []struct {
 		name          string
 		silence       bool
@@ -118,11 +122,9 @@ func TestDoHPing(t *testing.T) {
 				transport, ok := sut.client.Transport.(*http.Transport)
 				g.Expect(ok).Should(BeTrue())
 
+				transport.Proxy = nil
 				transport.DialContext = listener.dial
 				transport.TLSClientConfig.InsecureSkipVerify = true
-				// closing any httptest server sets this on http.DefaultTransport, and the copy
-				// would then not speak HTTP/2
-				transport.TLSNextProto = nil
 
 				query := func() error {
 					ctx, cancel := context.WithTimeout(t.Context(), defaultUpstreamsConfig.Timeout.ToDuration())

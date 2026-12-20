@@ -209,6 +209,9 @@ func createUpstreamClient(cfg upstreamConfig) upstreamClient {
 	case config.NetProtocolHttps:
 		transport := util.DefaultHTTPTransport()
 		transport.TLSClientConfig = &tlsConfig
+		// set on http.DefaultTransport once that was used, and the copy of it would keep
+		// this transport on HTTP/1.1
+		transport.TLSNextProto = nil
 		transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: dohPingInterval, PingTimeout: dohPingTimeout}
 
 		return &httpUpstreamClient{
