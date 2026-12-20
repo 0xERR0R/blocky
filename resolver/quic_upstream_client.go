@@ -212,8 +212,9 @@ func (r *quicUpstreamClient) openStream(
 
 	if ctx.Err() != nil {
 		// The caller gave up before a stream was open. That says nothing about
-		// the connection, which other queries may be using: keep it.
-		return nil, nil, fmt.Errorf("QUIC stream open to %s failed: %w", upstreamURL, err)
+		// the connection, which other queries may be using: keep it, and report
+		// the caller's error rather than whatever OpenStreamSync returned.
+		return nil, nil, fmt.Errorf("QUIC stream open to %s: %w", upstreamURL, ctx.Err())
 	}
 
 	conn, err = r.recoverConnection(ctx, conn, upstreamURL, afterHandshake, err)

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -429,6 +430,8 @@ func TestQUICNoReplayAfterClose(t *testing.T) {
 		t.Fatal("the server got no query")
 	}
 
+	closedAt := time.Now()
+
 	if err := c.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -437,6 +440,11 @@ func TestQUICNoReplayAfterClose(t *testing.T) {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("the query on the closed client can't be answered, but it was")
+		}
+
+		// Close must interrupt the query, not leave it to its timeout.
+		if elapsed := time.Since(closedAt); elapsed > closeTestWait {
+			t.Fatalf("the query returned %s after Close, want it interrupted: %v", elapsed, err)
 		}
 	case <-time.After(closeTestQueryTimeout + closeTestWait):
 		t.Fatal("the query did not return after Close")
@@ -479,8 +487,8 @@ func TestQUICCancelledQueryKeepsConnection(t *testing.T) {
 	q := new(dns.Msg)
 	q.SetQuestion("example.com.", dns.TypeA)
 
-	if _, _, err := c.callExternal(ctx, q, addr); err == nil {
-		t.Fatal("a query with a cancelled context must fail")
+	if _, _, err := c.callExternal(ctx, q, addr); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a query with a cancelled context must fail with context.Canceled, got: %v", err)
 	}
 
 	if err := lostConnQuery(c, addr, 2*time.Second); err != nil {
