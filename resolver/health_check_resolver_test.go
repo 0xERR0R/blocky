@@ -93,6 +93,38 @@ var _ = Describe("HealthCheckResolver", func() {
 		Entry("any name", "example.com."),
 	)
 
+	// There is no limit to keep, and the reply does not wait for what is below.
+	Describe("at the head of the chain without a rate limit", func() {
+		BeforeEach(func() {
+			sut = NewProbeResolver(config.RateLimit{})
+			sut.Next(m)
+		})
+
+		DescribeTable("answers the name itself for every client",
+			func(client string) {
+				Expect(sut.Resolve(ctx, newRequestWithClient("healthcheck.blocky.", A, client))).Should(
+					SatisfyAll(
+						HaveNoAnswer(),
+						HaveResponseType(ResponseTypeSPECIAL),
+						HaveReturnCode(dns.RcodeSuccess),
+					),
+				)
+				Expect(m.Calls).Should(BeZero())
+			},
+			Entry("for another address", "198.51.100.7"),
+			Entry("for another IPv6 address", "2001:db8::54"),
+			Entry("for a client without an address", ""),
+		)
+
+		It("answers it over HTTP too", func() {
+			request := newRequestWithClient("healthcheck.blocky.", A, "198.51.100.7")
+			request.FromHTTP = true
+
+			Expect(sut.Resolve(ctx, request)).Should(HaveResponseType(ResponseTypeSPECIAL))
+			Expect(m.Calls).Should(BeZero())
+		})
+	})
+
 	Describe("for a probe alone", func() {
 		BeforeEach(func() {
 			limit := config.RateLimit{Enable: true, Rate: 1, Allowlist: []string{"192.0.2.0/24", "2001:db8::53"}}
@@ -139,6 +171,21 @@ var _ = Describe("HealthCheckResolver", func() {
 			Entry("for another address", "198.51.100.7"),
 			Entry("for another IPv6 address", "2001:db8::54"),
 			Entry("for a client without an address", ""),
+		)
+
+		// A reverse proxy on this host asks from a loopback address for callers that are not this
+		// host.
+		DescribeTable("passes the name on over HTTP, whatever the address",
+			func(client string) {
+				request := newRequestWithClient("healthcheck.blocky.", A, client)
+				request.FromHTTP = true
+
+				Expect(sut.Resolve(ctx, request)).Should(HaveResponseType(ResponseTypeRESOLVED))
+				Expect(m.Calls).Should(HaveLen(1))
+			},
+			Entry("for this host", "127.0.0.1"),
+			Entry("for this host over IPv6", "::1"),
+			Entry("for an address in the allowlist of the rate limit", "192.0.2.53"),
 		)
 
 		It("passes another name on, also for this host", func() {
