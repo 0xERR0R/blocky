@@ -2249,6 +2249,9 @@ DNS64 adds overhead to DNS resolution:
 
 A query that Blocky does not serve is refused, on every listener, with the RCODE that says why:
 
+- NOTIMP for a NOTIFY, which Blocky does not implement
+  ([RFC 1996 §3.12](https://www.rfc-editor.org/rfc/rfc1996#section-3.12))
+- FORMERR for a query without a question
 - FORMERR for a query with more than one OPT record
   ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1))
 - BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
@@ -2258,9 +2261,12 @@ A query that Blocky does not serve is refused, on every listener, with the RCODE
   ([RFC 6891 §6.1.2](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.2),
   [§7](https://www.rfc-editor.org/rfc/rfc6891#section-7))
 
-Such a query is not resolved, and no upstream is asked for it. It takes a token of the
-[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given
-above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+Such a query is not resolved: no upstream is asked for its name. It takes a token of the
+[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. It is refused below
+the [client name lookup](#client-name-lookup), so that the statistics have it under the name of its client: with
+`clientLookup.upstream` set, it waits for the reverse lookup of its address whenever Blocky does not hold that name,
+unless the rate limit drops it. Its reply has the question of the query, where it has one, and Blocky's own OPT record
+for a query with one. It is given above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
 
 ## Healthcheck
 
