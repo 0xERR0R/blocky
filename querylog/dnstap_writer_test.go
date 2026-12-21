@@ -231,19 +231,11 @@ var _ = Describe("DnstapWriter", func() {
 
 				listener, err := net.Listen("unix", sockPath)
 				Expect(err).Should(Succeed())
-
-				received := make(chan []byte, 1)
-				input := dnstap.NewFrameStreamSockInput(listener)
-
-				go input.ReadInto(received)
+				DeferCleanup(listener.Close)
 
 				writer, err := NewDnstapWriter("unix:"+sockPath, time.Millisecond, "test-instance")
 				Expect(err).Should(Succeed())
-
-				DeferCleanup(func() {
-					Expect(writer.Close()).Should(Succeed())
-					_ = listener.Close()
-				})
+				DeferCleanup(func() { Expect(writer.Close()).Should(Succeed()) })
 
 				writer.Write(&LogEntry{
 					ClientIP:       "192.168.1.1",
@@ -254,11 +246,21 @@ var _ = Describe("DnstapWriter", func() {
 					ResponseTime:   time.Unix(1_700_000_000, 0),
 				})
 
-				var raw []byte
-				Eventually(received, "5s").Should(Receive(&raw))
+				conn, err := listener.Accept()
+				Expect(err).Should(Succeed())
+				DeferCleanup(conn.Close)
+
+				Expect(conn.SetReadDeadline(time.Now().Add(5 * time.Second))).Should(Succeed())
+
+				reader, err := dnstap.NewReader(conn, &dnstap.ReaderOptions{Bidirectional: true})
+				Expect(err).Should(Succeed())
+
+				buf := make([]byte, dnstap.MaxPayloadSize)
+				n, err := reader.ReadFrame(buf)
+				Expect(err).Should(Succeed())
 
 				var dt dnstap.Dnstap
-				Expect(proto.Unmarshal(raw, &dt)).Should(Succeed())
+				Expect(proto.Unmarshal(buf[:n], &dt)).Should(Succeed())
 				Expect(dt.GetMessage().GetType()).Should(Equal(dnstap.Message_CLIENT_RESPONSE))
 				Expect(dt.GetMessage().GetQueryMessage()).Should(Equal(queryWire))
 				Expect(dt.GetMessage().GetSocketProtocol()).Should(Equal(expectedSocketProtocol))
