@@ -1,7 +1,9 @@
 package resolver
 
 import (
+	"maps"
 	"net"
+	"slices"
 
 	"github.com/0xERR0R/blocky/log"
 
@@ -372,3 +374,42 @@ var _ = Describe("RewriteHelper", func() {
 		})
 	})
 })
+
+var _ = DescribeTable("addRewrittenArpaAncestors",
+	func(rewrite map[string]string, mapped, expected []string) {
+		names := map[string]struct{}{}
+		addRewrittenArpaAncestors(names, rewrite, slices.Values(mapped))
+		Expect(slices.Collect(maps.Keys(names))).Should(ConsistOf(expected))
+	},
+	Entry("a mapped name below the target",
+		map[string]string{"lab.home.arpa": "internal.example"}, []string{"nas.floor.internal.example"},
+		[]string{"floor.lab.home.arpa", "lab.home.arpa", "home.arpa"}),
+	Entry("a key and target in other spellings",
+		map[string]string{"Lab.Home.Arpa.": "Internal.Example."}, []string{"nas.floor.internal.example"},
+		[]string{"floor.lab.home.arpa", "lab.home.arpa", "home.arpa"}),
+	Entry("the target itself, which the rewrite doesn't answer below the key",
+		map[string]string{"lab.home.arpa": "internal.example"}, []string{"internal.example"}, []string{}),
+	Entry("mapped names outside the target",
+		map[string]string{"lab.home.arpa": "internal.example"}, []string{"nas.other.example", "xinternal.example"},
+		[]string{}),
+	Entry("the key arpa itself",
+		map[string]string{"arpa": "internal.example"}, []string{"nas.floor.home.internal.example"},
+		[]string{"floor.home.arpa", "home.arpa"}),
+	Entry("the key arpa itself, in another spelling",
+		map[string]string{"ARPA.": "internal.example"}, []string{"nas.floor.home.internal.example"},
+		[]string{"floor.home.arpa", "home.arpa"}),
+	Entry("a key outside arpa",
+		map[string]string{"lab.home.lan": "internal.example"}, []string{"nas.floor.internal.example"}, []string{}),
+	Entry("a key that only ends in arpa",
+		map[string]string{"xarpa": "internal.example"}, []string{"nas.floor.internal.example"}, []string{}),
+	Entry("a key with an escaped dot in front of arpa, which is one label",
+		map[string]string{`home\.arpa`: "internal.example"}, []string{"nas.floor.internal.example"}, []string{}),
+	Entry("a cut at an escaped dot, as rewriteDomain makes it",
+		map[string]string{"lab.home.arpa": "internal.example"}, []string{`a.nas\.internal.example`},
+		[]string{`nas\.lab.home.arpa`, "home.arpa"}),
+	Entry("an empty target, which answers every mapped name below the key",
+		map[string]string{"lab.home.arpa": ""}, []string{"nas.floor", "nas"},
+		[]string{"floor.lab.home.arpa", "lab.home.arpa", "home.arpa"}),
+	Entry("an empty target and the root mapping of conditional",
+		map[string]string{"home.arpa": ""}, []string{"."}, []string{}),
+)

@@ -90,11 +90,11 @@ var _ = Describe("HostsFileResolver", func() {
 			})
 			It("should not parse any hosts", func() {
 				Expect(sut.cfg.Sources).ShouldNot(BeEmpty())
-				Expect(sut.hosts.v4.hosts).Should(BeEmpty())
-				Expect(sut.hosts.v6.hosts).Should(BeEmpty())
-				Expect(sut.hosts.v4.aliases).Should(BeEmpty())
-				Expect(sut.hosts.v6.aliases).Should(BeEmpty())
-				Expect(sut.hosts.isEmpty()).Should(BeTrue())
+				Expect(sut.hosts.Load().v4.hosts).Should(BeEmpty())
+				Expect(sut.hosts.Load().v6.hosts).Should(BeEmpty())
+				Expect(sut.hosts.Load().v4.aliases).Should(BeEmpty())
+				Expect(sut.hosts.Load().v6.aliases).Should(BeEmpty())
+				Expect(sut.hosts.Load().isEmpty()).Should(BeTrue())
 			})
 			It("should go to next resolver on query", func() {
 				Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
@@ -130,10 +130,10 @@ var _ = Describe("HostsFileResolver", func() {
 		When("Hosts file can be located", func() {
 			It("should parse it successfully", func() {
 				Expect(sut).ShouldNot(BeNil())
-				Expect(sut.hosts.v4.hosts).Should(HaveLen(5))
-				Expect(sut.hosts.v6.hosts).Should(HaveLen(2))
-				Expect(sut.hosts.v4.aliases).Should(HaveLen(4))
-				Expect(sut.hosts.v6.aliases).Should(HaveLen(2))
+				Expect(sut.hosts.Load().v4.hosts).Should(HaveLen(5))
+				Expect(sut.hosts.Load().v6.hosts).Should(HaveLen(2))
+				Expect(sut.hosts.Load().v4.aliases).Should(HaveLen(4))
+				Expect(sut.hosts.Load().v6.aliases).Should(HaveLen(2))
 			})
 
 			When("filterLoopback is false", func() {
@@ -143,10 +143,10 @@ var _ = Describe("HostsFileResolver", func() {
 
 				It("should parse it successfully", func() {
 					Expect(sut).ShouldNot(BeNil())
-					Expect(sut.hosts.v4.hosts).Should(HaveLen(7))
-					Expect(sut.hosts.v6.hosts).Should(HaveLen(3))
-					Expect(sut.hosts.v4.aliases).Should(HaveLen(5))
-					Expect(sut.hosts.v6.aliases).Should(HaveLen(2))
+					Expect(sut.hosts.Load().v4.hosts).Should(HaveLen(7))
+					Expect(sut.hosts.Load().v6.hosts).Should(HaveLen(3))
+					Expect(sut.hosts.Load().v4.aliases).Should(HaveLen(5))
+					Expect(sut.hosts.Load().v6.aliases).Should(HaveLen(2))
 				})
 			})
 		})
@@ -173,6 +173,41 @@ var _ = Describe("HostsFileResolver", func() {
 			})
 		})
 
+		When("names in arpa have ancestors without records of their own", func() {
+			BeforeEach(func() {
+				tmpFile = tmpDir.CreateStringFile("hosts-arpa.txt",
+					"192.168.178.5 NAS.Floor.Home.Arpa",
+					"fe80::5 printer.lan",
+					"fc00::6 ula.lan",
+					"8.8.4.5 public.lan",
+					"192.168.179.5 a.home.arpa b.room.home.arpa",
+					"192.168.179.6 a.home.arpa",
+				)
+
+				sutConfig.Sources = config.NewBytesSources(tmpFile.Path)
+			})
+
+			DescribeTable("marks a query for an ancestor as one for a name with local records",
+				func(qName string, hasLocalRecords bool) {
+					resp, err = sut.Resolve(ctx, newRequest(qName, dns.Type(dns.TypeSOA)))
+					Expect(err).Should(Succeed())
+					Expect(resp).ShouldNot(HaveResponseType(ResponseTypeHOSTSFILE))
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(Equal(hasLocalRecords))
+				},
+				Entry("of a name in home.arpa.", "floor.home.arpa.", true),
+				Entry("of a name in home.arpa., in upper case", "FLOOR.HOME.ARPA.", true),
+				Entry("of a reverse name", "178.168.192.in-addr.arpa.", true),
+				Entry("of an IPv6 reverse name", "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f.ip6.arpa.", true),
+				Entry("of a reverse name outside the special-use zones (fc00::/8)", "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.c.f.ip6.arpa.", false),
+				Entry("the reverse name of an address outside the special-use zones", "5.4.8.8.in-addr.arpa.", false),
+				Entry("the reverse name itself", "5.178.168.192.in-addr.arpa.", true),
+				Entry("of no name", "other.home.arpa.", false),
+				Entry("of no address", "177.168.192.in-addr.arpa.", false),
+				Entry("of an alias whose host a later entry replaced", "room.home.arpa.", true),
+				Entry("the reverse name of that alias's address", "5.179.168.192.in-addr.arpa.", true),
+			)
+		})
+
 		When("names are written with upper case letters", func() {
 			BeforeEach(func() {
 				tmpFile = tmpDir.CreateStringFile("hosts-mixed-case.txt",
@@ -196,8 +231,8 @@ var _ = Describe("HostsFileResolver", func() {
 			})
 
 			It("still filters the loopback name", func() {
-				Expect(sut.hosts.v4.hosts).ShouldNot(HaveKey("localhost"))
-				Expect(sut.hosts.v4.hosts).ShouldNot(HaveKey("LocalHost"))
+				Expect(sut.hosts.Load().v4.hosts).ShouldNot(HaveKey("localhost"))
+				Expect(sut.hosts.Load().v4.hosts).ShouldNot(HaveKey("LocalHost"))
 			})
 		})
 
@@ -219,11 +254,47 @@ var _ = Describe("HostsFileResolver", func() {
 			It("should not be used", func() {
 				Expect(sut).ShouldNot(BeNil())
 				Expect(sut.cfg.Sources).ShouldNot(BeEmpty())
-				Expect(sut.hosts.v4.hosts).Should(BeEmpty())
-				Expect(sut.hosts.v6.hosts).Should(BeEmpty())
-				Expect(sut.hosts.v4.aliases).Should(BeEmpty())
-				Expect(sut.hosts.v6.aliases).Should(BeEmpty())
+				Expect(sut.hosts.Load().v4.hosts).Should(BeEmpty())
+				Expect(sut.hosts.Load().v6.hosts).Should(BeEmpty())
+				Expect(sut.hosts.Load().v4.aliases).Should(BeEmpty())
+				Expect(sut.hosts.Load().v6.aliases).Should(BeEmpty())
 			})
+		})
+
+		It("can be reloaded while it answers queries", func() {
+			done := make(chan struct{})
+
+			go func() {
+				defer GinkgoRecover()
+				defer close(done)
+
+				for range 20 {
+					Expect(sut.loadSources(ctx)).Should(Succeed())
+				}
+			}()
+
+			lookups := make(chan struct{})
+
+			go func() {
+				defer GinkgoRecover()
+				defer close(lookups)
+
+				for range 200 {
+					Expect(sut.LookupReverse(net.ParseIP("10.0.0.2"))).Should(ConsistOf("router3"))
+				}
+			}()
+
+			for range 200 {
+				Expect(sut.Resolve(ctx, newRequest("ipv4host.", A))).
+					Should(BeDNSRecord("ipv4host.", A, "192.168.2.1"))
+				Expect(sut.Resolve(ctx, newRequest("2.0.0.10.in-addr.arpa.", PTR))).
+					Should(BeDNSRecord("2.0.0.10.in-addr.arpa.", PTR, "router3."))
+				_, err := sut.Resolve(ctx, newRequest("2.0.0.10.in-addr.arpa.", dns.Type(dns.TypeSOA)))
+				Expect(err).Should(Succeed())
+			}
+
+			<-done
+			<-lookups
 		})
 
 		When("IPv4 mapping is defined for a host", func() {
@@ -296,6 +367,28 @@ var _ = Describe("HostsFileResolver", func() {
 				Expect(resp).ShouldNot(HaveResponseType(ResponseTypeHOSTSFILE))
 				m.AssertExpectations(GinkgoT())
 			})
+		})
+
+		When("a known name is asked for a type the hosts file has no record of", func() {
+			DescribeTable("calls the next resolver, marking the name as one with local records",
+				func(qName string, qType dns.Type, hasLocalRecords bool) {
+					resp, err = sut.Resolve(ctx, newRequest(qName, qType))
+					Expect(err).Should(Succeed())
+					Expect(resp).ShouldNot(HaveResponseType(ResponseTypeHOSTSFILE))
+					m.AssertExpectations(GinkgoT())
+
+					request := m.Calls[0].Arguments.Get(0).(*Request)
+					Expect(request.HasLocalRecords).Should(Equal(hasLocalRecords))
+				},
+				Entry("AAAA for an IPv4-only host", "ipv4host.", AAAA, true),
+				Entry("AAAA for an alias in upper case", "ROUTER2.", AAAA, true),
+				Entry("A for an IPv6-only host", "ipv6host.", A, true),
+				Entry("MX for a known host", "ipv4host.", MX, true),
+				Entry("SOA for the reverse name of a known address", "1.0.0.10.in-addr.arpa.", dns.Type(dns.TypeSOA), true),
+				Entry("AAAA for an unknown name", "does.not.exist.", AAAA, false),
+				Entry("SOA for the reverse name of an unknown address", "9.9.9.10.in-addr.arpa.",
+					dns.Type(dns.TypeSOA), false),
+			)
 		})
 
 		When("Reverse DNS request is received", func() {

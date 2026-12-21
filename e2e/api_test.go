@@ -157,9 +157,6 @@ var _ = Describe("API endpoints", func() {
 				)
 				Expect(err).Should(Succeed())
 
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blocked.com")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					upstreams:
 					  groups:
@@ -170,7 +167,8 @@ var _ = Describe("API endpoints", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blocked.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -223,12 +221,6 @@ var _ = Describe("API endpoints", func() {
 				)
 				Expect(err).Should(Succeed())
 
-				_, err = createHTTPServerContainer(ctx, "httpserver-ads", e2eNet, "ads-list.txt", "ads-domain.com")
-				Expect(err).Should(Succeed())
-
-				_, err = createHTTPServerContainer(ctx, "httpserver-malware", e2eNet, "malware-list.txt", "malware-domain.com")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					upstreams:
 					  groups:
@@ -239,9 +231,11 @@ var _ = Describe("API endpoints", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver-ads:8080/ads-list.txt
+					      - |
+					        ads-domain.com
 					    malware:
-					      - http://httpserver-malware:8080/malware-list.txt
+					      - |
+					        malware-domain.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
