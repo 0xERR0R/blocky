@@ -12,6 +12,15 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// briefFailures makes cfg keep a failed query for a millisecond (caching.cacheTimeFailure), for a
+// spec that asks a query again once its upstream answers. What it returns waits until a failed
+// query is asked again, also one whose failure followed another.
+func briefFailures(cfg *config.Config) (wait func()) {
+	cfg.Caching.CacheTimeFailure = config.Duration(time.Millisecond)
+
+	return func() { time.Sleep(10 * time.Millisecond) }
+}
+
 var _ = Describe("Server with an upstream that cannot resolve a query", func() {
 	why := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited}
 

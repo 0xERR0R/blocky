@@ -3,6 +3,9 @@ package resolver
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/0xERR0R/blocky/config"
 	. "github.com/0xERR0R/blocky/helpertest"
@@ -150,6 +153,8 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			entry(PTR, "1.0.0.127.in-addr.arpa.", dns.RcodeSuccess, BeDNSRecord("1.0.0.127.in-addr.arpa.", PTR, "localhost.")),
 			entry(PTR, "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.", dns.RcodeSuccess,
 				BeDNSRecord("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.", PTR, "localhost.")),
+			entry(dns.Type(dns.TypeANY), "1.0.0.127.in-addr.arpa.", dns.RcodeSuccess,
+				BeDNSRecord("1.0.0.127.in-addr.arpa.", PTR, "localhost.")),
 			entry(PTR, "2.0.0.127.in-addr.arpa.", dns.RcodeNameError),
 			entry(A, "something.invalid.", dns.RcodeNameError),
 			entry(A, "something.local.", dns.RcodeNameError),
@@ -210,8 +215,40 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 					))
 		})
 
-		DescribeTable("locally-served zone apex (NODATA)",
-			func(qType dns.Type, qName string) {
+		DescribeTable("locally-served zones: NXDOMAIN below the apex, with the zone's SOA",
+			func(qType dns.Type, qName, zone string) {
+				resp, err := sut.Resolve(ctx, newRequest(qName, qType))
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeSPECIAL),
+					HaveReturnCode(dns.RcodeNameError),
+					HaveNoAnswer(),
+					HaveSOARecord(sudnNegativeTTL, sudnNegativeTTL),
+					haveSOAOwners(zone),
+				))
+			},
+			Entry("PTR for 10.0.0.1", PTR, "1.0.0.10.in-addr.arpa.", "10.in-addr.arpa."),
+			Entry("PTR for 172.31.255.254", PTR, "254.255.31.172.in-addr.arpa.", "31.172.in-addr.arpa."),
+			Entry("PTR for 192.168.1.1", PTR, "1.1.168.192.in-addr.arpa.", "168.192.in-addr.arpa."),
+			Entry("PTR for 100.64.0.1", PTR, "1.0.64.100.in-addr.arpa.", "64.100.in-addr.arpa."),
+			Entry("PTR for 169.254.0.1", PTR, "1.0.254.169.in-addr.arpa.", "254.169.in-addr.arpa."),
+			Entry("PTR for fe80::1", PTR,
+				"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f.ip6.arpa.", "8.e.f.ip6.arpa."),
+			Entry("PTR for fd12:3456:789a:1::1", PTR,
+				"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.a.9.8.7.6.5.4.3.2.1.d.f.ip6.arpa.", "d.f.ip6.arpa."),
+			Entry("PTR for 192.0.2.1", PTR, "1.2.0.192.in-addr.arpa.", "2.0.192.in-addr.arpa."),
+			Entry("PTR for 0.0.0.1", PTR, "1.0.0.0.in-addr.arpa.", "0.in-addr.arpa."),
+			Entry("PTR for 127.0.0.2", PTR, "2.0.0.127.in-addr.arpa.", "127.in-addr.arpa."),
+			Entry("PTR for 127.1.0.1", PTR, "1.0.1.127.in-addr.arpa.", "127.in-addr.arpa."),
+			Entry("A below the reverse name of ::1", A, "x."+loopbackV6ReverseName, loopbackV6ReverseName),
+			Entry("DS below the apex of 10.in-addr.arpa.", DS, "0.10.in-addr.arpa.", "10.in-addr.arpa."),
+			Entry("A under home.arpa.", A, "something.home.arpa.", "home.arpa."),
+			Entry("PTR under service.arpa. in mixed case", PTR,
+				"_Matter._TCP.Default.Service.Arpa.", "service.arpa."),
+		)
+
+		DescribeTable("locally-served zones: NODATA at the apex, with the zone's SOA",
+			func(qType dns.Type, qName, zone string) {
 				resp, err := sut.Resolve(ctx, newRequest(qName, qType))
 				Expect(err).Should(Succeed())
 				Expect(resp).Should(SatisfyAll(
@@ -219,12 +256,92 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 					HaveReason("Special-Use Domain Name"),
 					HaveReturnCode(dns.RcodeSuccess),
 					HaveNoAnswer(),
+					HaveSOARecord(sudnNegativeTTL, sudnNegativeTTL),
+					haveSOAOwners(zone),
 				))
 			},
-			Entry("A for home.arpa.", A, "home.arpa."),
-			Entry("NS for service.arpa.", dns.Type(dns.TypeNS), "service.arpa."),
-			Entry("SOA for service.arpa.", dns.Type(dns.TypeSOA), "service.arpa."),
+			Entry("A for home.arpa.", A, "home.arpa.", "home.arpa."),
+			Entry("NS for service.arpa.", dns.Type(dns.TypeNS), "service.arpa.", "service.arpa."),
+			Entry("PTR for 10.in-addr.arpa.", PTR, "10.in-addr.arpa.", "10.in-addr.arpa."),
+			Entry("PTR for 64.100.in-addr.arpa.", PTR, "64.100.in-addr.arpa.", "64.100.in-addr.arpa."),
+			Entry("PTR for 255.255.255.255", PTR, "255.255.255.255.in-addr.arpa.", "255.255.255.255.in-addr.arpa."),
 		)
+
+		DescribeTable("locally-served reverse zones: NODATA without SOA for DS at the apex (no forwarding)",
+			func(qName string) {
+				resp, err := sut.Resolve(ctx, newRequest(qName, DS))
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeSPECIAL),
+					HaveReturnCode(dns.RcodeSuccess),
+					HaveNoAnswer(),
+					WithTransform(ToAuthority, BeEmpty()),
+				))
+			},
+			Entry("10.in-addr.arpa.", "10.in-addr.arpa."),
+			Entry("168.192.in-addr.arpa. in mixed case", "168.192.In-Addr.Arpa."),
+			Entry("8.e.f.ip6.arpa.", "8.e.f.ip6.arpa."),
+			Entry("d.f.ip6.arpa.", "d.f.ip6.arpa."),
+		)
+
+		DescribeTable("locally-served zones: NODATA with the zone's SOA for a name with local records",
+			func(qType dns.Type, qName, zone string) {
+				request := newRequest(qName, qType)
+				request.HasLocalRecords = true
+
+				resp, err := sut.Resolve(ctx, request)
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeSPECIAL),
+					HaveReturnCode(dns.RcodeSuccess),
+					HaveNoAnswer(),
+					HaveSOARecord(sudnNegativeTTL, sudnNegativeTTL),
+					haveSOAOwners(zone),
+				))
+			},
+			Entry("AAAA under home.arpa.", AAAA, "nas.home.arpa.", "home.arpa."),
+			Entry("SOA for 192.168.1.1", dns.Type(dns.TypeSOA), "1.1.168.192.in-addr.arpa.", "168.192.in-addr.arpa."),
+			Entry("A for 10.0.0.1", A, "1.0.0.10.in-addr.arpa.", "10.in-addr.arpa."),
+			Entry("A for fd00::5", A,
+				"5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa.", "d.f.ip6.arpa."),
+			Entry("A for 127.0.1.1, a name of the hosts file", A, "1.1.0.127.in-addr.arpa.", "127.in-addr.arpa."),
+		)
+
+		DescribeTable("locally-served zones: SOA at the apex",
+			func(qType dns.Type, qName, zone string) {
+				resp, err := sut.Resolve(ctx, newRequest(qName, qType))
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeSPECIAL),
+					HaveReturnCode(dns.RcodeSuccess),
+					WithTransform(ToAuthority, BeEmpty()),
+				))
+				Expect(resp.Res.Answer).Should(HaveLen(1))
+				Expect(resp.Res.Answer[0]).Should(BeAssignableToTypeOf(&dns.SOA{}))
+
+				soa := resp.Res.Answer[0].(*dns.SOA)
+				Expect(soa.Hdr.Name).Should(Equal(qName))
+				Expect(soa.Hdr.Ttl).Should(BeEquivalentTo(sudnNegativeTTL))
+				Expect(soa.Minttl).Should(BeEquivalentTo(sudnNegativeTTL))
+				Expect(strings.EqualFold(soa.Hdr.Name, zone)).Should(BeTrue())
+			},
+			Entry("service.arpa.", dns.Type(dns.TypeSOA), "service.arpa.", "service.arpa."),
+			Entry("168.192.in-addr.arpa. in mixed case", dns.Type(dns.TypeSOA),
+				"168.192.In-Addr.Arpa.", "168.192.in-addr.arpa."),
+			Entry("ANY for service.arpa.", dns.Type(dns.TypeANY), "service.arpa.", "service.arpa."),
+			Entry("127.in-addr.arpa.", dns.Type(dns.TypeSOA), "127.in-addr.arpa.", "127.in-addr.arpa."),
+			Entry("the zone of ::1", dns.Type(dns.TypeSOA), loopbackV6ReverseName, loopbackV6ReverseName),
+			Entry("ANY for 168.192.in-addr.arpa.", dns.Type(dns.TypeANY), "168.192.in-addr.arpa.", "168.192.in-addr.arpa."),
+		)
+
+		It("should not add an SOA to other special-use NXDOMAIN answers", func() {
+			resp, err := sut.Resolve(ctx, newRequest("something.test.", A))
+			Expect(err).Should(Succeed())
+			Expect(resp).Should(SatisfyAll(
+				HaveReturnCode(dns.RcodeNameError),
+				WithTransform(ToAuthority, BeEmpty()),
+			))
+		})
 
 		DescribeTable("should forward DS queries for the apex of locally-served zones",
 			func(qName string) {
@@ -291,7 +408,7 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 		)
 
 		DescribeTable("should answer NODATA for the other types of a loopback reverse name and for the names above it",
-			func(qType dns.Type, qName string) {
+			func(qType dns.Type, qName, zone string) {
 				resp, err := sut.Resolve(ctx, newRequest(qName, qType))
 				Expect(err).Should(Succeed())
 				Expect(resp).Should(SatisfyAll(
@@ -299,10 +416,14 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 					HaveReason("Special-Use Domain Name"),
 					HaveReturnCode(dns.RcodeSuccess),
 					HaveNoAnswer(),
+					HaveSOARecord(sudnNegativeTTL, sudnNegativeTTL),
+					haveSOAOwners(zone),
 				))
 			},
-			Entry("AAAA for 127.0.0.1", AAAA, "1.0.0.127.in-addr.arpa."),
-			Entry("PTR for 0.0.127.in-addr.arpa.", PTR, "0.0.127.in-addr.arpa."),
+			Entry("AAAA for 127.0.0.1", AAAA, "1.0.0.127.in-addr.arpa.", "127.in-addr.arpa."),
+			Entry("PTR for 0.0.127.in-addr.arpa.", PTR, "0.0.127.in-addr.arpa.", "127.in-addr.arpa."),
+			Entry("PTR for 0.127.in-addr.arpa. in upper case", PTR, "0.127.IN-ADDR.ARPA.", "127.in-addr.arpa."),
+			Entry("AAAA for ::1", AAAA, loopbackV6ReverseName, loopbackV6ReverseName),
 		)
 
 		// RFC 9462: Discovery of Designated Resolvers (DDR).
@@ -329,3 +450,37 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 		)
 	})
 })
+
+var _ = DescribeTable("addArpaAncestors",
+	func(name string, expected []string) {
+		names := map[string]struct{}{}
+		addArpaAncestors(names, name)
+		Expect(slices.Collect(maps.Keys(names))).Should(ConsistOf(expected))
+	},
+	Entry("name in home.arpa", "nas.floor.home.arpa", []string{"floor.home.arpa", "home.arpa"}),
+	Entry("reverse name", "5.178.168.192.in-addr.arpa",
+		[]string{"178.168.192.in-addr.arpa", "168.192.in-addr.arpa", "192.in-addr.arpa", "in-addr.arpa"}),
+	Entry("child of arpa", "home.arpa", []string{}),
+	Entry("arpa itself", "arpa", []string{}),
+	Entry("name outside arpa", "nas.home.lan", []string{}),
+	Entry("name ending in arpa without a dot", "nas.notarpa", []string{}),
+	Entry("escaped dot in a label", `nas\.floor.home.arpa`, []string{"home.arpa"}),
+	Entry("escaped backslash before a dot", `nas\\.floor.home.arpa`, []string{"floor.home.arpa", "home.arpa"}),
+	Entry("escaped dot before arpa", `nas.home\.arpa`, []string{}),
+)
+
+// haveSOAOwners matches a response whose authority section holds SOA records
+// owned by exactly the given names.
+func haveSOAOwners(owners ...string) types.GomegaMatcher {
+	return WithTransform(func(resp *Response) []string {
+		var names []string
+
+		for _, rr := range resp.Res.Ns {
+			if soa, ok := rr.(*dns.SOA); ok {
+				names = append(names, soa.Hdr.Name)
+			}
+		}
+
+		return names
+	}, ConsistOf(owners))
+}

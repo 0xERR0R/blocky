@@ -271,11 +271,13 @@ func answersSubnetOf(query, reply *dns.Msg) bool {
 		(ClientSubnet(sent).Addr().IsUnspecified() || ClientSubnet(answered) == ClientSubnet(sent))
 }
 
-// takenFor returns reply, which answersSubnetOf took for the reply to query, as it is passed on:
-// without its ECS options if query had none. Of such a reply no ECS option is read, by the cache,
-// by a resolver above or by the server.
+// takenFor returns reply, which isReplyTo took for the reply to query, as it is passed on: without
+// its OPT record if query had none (RFC 6891 §7: the padding or the UDP buffer floor added one for
+// the upstream), and without its ECS options if query had none, which nothing above then reads.
 func takenFor(query, reply *dns.Msg) *dns.Msg {
-	if util.GetEdns0Option[*dns.EDNS0_SUBNET](query) == nil {
+	if query.IsEdns0() == nil {
+		util.RemoveEdns0Record(reply)
+	} else if util.GetEdns0Option[*dns.EDNS0_SUBNET](query) == nil {
 		util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](reply)
 	}
 
