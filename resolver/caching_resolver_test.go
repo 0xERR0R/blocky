@@ -1561,7 +1561,8 @@ var _ = Describe("CachingResolver", func() {
 				Expect(err).Should(Succeed())
 				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
 					HaveField("Address", WithTransform(net.IP.String, Equal("192.0.2.0"))),
-					HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(24))))
+					HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(24)),
+				))
 			}
 
 			Expect(m.Calls).Should(HaveLen(1))
@@ -1578,7 +1579,8 @@ var _ = Describe("CachingResolver", func() {
 				Expect(err).Should(Succeed())
 				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
 					HaveField("Address", WithTransform(net.IP.String, Equal("192.0.2.0"))),
-					HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(0))))
+					HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(0)),
+				))
 			}
 		})
 
@@ -1594,7 +1596,8 @@ var _ = Describe("CachingResolver", func() {
 			Expect(response).Should(cached("0.0.0.0"))
 			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
 				HaveField("Address", WithTransform(net.IP.String, Equal("192.0.0.0"))),
-				HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(16))))
+				HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(16)),
+			))
 		})
 
 		It("tells such a query no address with the answer for every network that another subnet's query got", func() {
@@ -1607,7 +1610,8 @@ var _ = Describe("CachingResolver", func() {
 			Expect(response).Should(cached("198.51.100.0"))
 			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
 				HaveField("Address", WithTransform(net.IP.String, Equal("0.0.0.0"))),
-				HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(0))))
+				HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(0)),
+			))
 		})
 
 		// RFC 7871 §7.1.2: an option with a prefix of 0 goes to the upstream in the address family of
@@ -1624,7 +1628,8 @@ var _ = Describe("CachingResolver", func() {
 				Expect(err).Should(Succeed())
 				Expect(response).Should(HaveResponseType(ResponseTypeCACHED))
 				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
-					HaveField("Family", family), HaveField("SourceNetmask", uint8(0)), HaveField("SourceScope", uint8(0))))
+					HaveField("Family", family), HaveField("SourceNetmask", uint8(0)), HaveField("SourceScope", uint8(0)),
+				))
 
 				Expect(m.Calls).Should(HaveLen(1))
 			},
@@ -1644,7 +1649,8 @@ var _ = Describe("CachingResolver", func() {
 			Expect(err).Should(Succeed())
 			Expect(response).Should(HaveResponseType(ResponseTypeCACHED))
 			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(SatisfyAll(
-				HaveField("Family", uint16(2)), HaveField("SourceNetmask", uint8(56)), HaveField("SourceScope", uint8(0))))
+				HaveField("Family", uint16(2)), HaveField("SourceNetmask", uint8(56)), HaveField("SourceScope", uint8(0)),
+			))
 		})
 
 		// the index says when an answer ends as exactly as the cache below does
@@ -1761,7 +1767,8 @@ var _ = Describe("CachingResolver", func() {
 					}
 
 					Expect(option).Should(HaveValue(SatisfyAll(
-						HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(0)))), address)
+						HaveField("SourceNetmask", uint8(24)), HaveField("SourceScope", uint8(0)),
+					)), address)
 				}
 
 				Expect(m.Calls).Should(HaveLen(1))

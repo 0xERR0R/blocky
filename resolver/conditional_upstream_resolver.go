@@ -3,11 +3,13 @@ package resolver
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
+	"github.com/miekg/dns"
 
 	"github.com/sirupsen/logrus"
 )
@@ -19,6 +21,10 @@ type ConditionalUpstreamResolver struct {
 	typed
 
 	mapping map[string]Resolver
+	// arpaAncestors holds the ancestors in `arpa` of the mapped domains and of the names that
+	// a rewrite answers from them, and the rewrite keys in `arpa` with their ancestors: names
+	// that exist because a mapped or rewritten zone lies below them
+	arpaAncestors map[string]struct{}
 }
 
 // NewConditionalUpstreamResolver returns new resolver instance
@@ -45,11 +51,21 @@ func NewConditionalUpstreamResolver(
 		m[strings.ToLower(domain)] = r
 	}
 
+	// from the same keys that the mapping is searched with
+	arpaAncestors := make(map[string]struct{})
+	for domain := range m {
+		addArpaAncestors(arpaAncestors, domain)
+	}
+
+	addRewriteArpaNames(arpaAncestors, cfg.Rewrite)
+	addRewrittenArpaAncestors(arpaAncestors, cfg.Rewrite, maps.Keys(m))
+
 	r := ConditionalUpstreamResolver{
 		configurable: withConfig(&cfg),
 		typed:        withType("conditional_upstream"),
 
-		mapping: m,
+		mapping:       m,
+		arpaAncestors: arpaAncestors,
 	}
 
 	return &r, nil
@@ -79,6 +95,11 @@ func (r *ConditionalUpstreamResolver) processRequest(
 // Resolve uses the conditional resolver to resolve the query
 func (r *ConditionalUpstreamResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	ctx, logger := r.log(ctx)
+
+	// An ancestor of a mapped domain exists, so the next resolver must not deny it.
+	if _, ok := r.arpaAncestors[util.ExtractDomain(request.Req.Question[0])]; ok {
+		request.HasLocalRecords = true
+	}
 
 	// Apply domain rewrites if configured
 	original := request.Req
@@ -114,7 +135,16 @@ func (r *ConditionalUpstreamResolver) Resolve(ctx context.Context, request *mode
 	if shouldFallbackUpstream(&r.cfg.RewriterConfig, response, err) {
 		logger.WithField("next_resolver", Name(r.next)).Trace("fallback to next resolver")
 
-		return r.next.Resolve(ctx, request)
+		if err == nil {
+			// NODATA: the name exists for the mapped upstream, so the rest of the chain must not deny it
+			if response.Res.Rcode == dns.RcodeSuccess {
+				request.HasLocalRecords = true
+			}
+
+			revertRewritesInResponse(response.Res, originalNames)
+		}
+
+		return fallbackToNext(ctx, r.next, request, response, err)
 	}
 
 	if err != nil {

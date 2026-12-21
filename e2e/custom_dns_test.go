@@ -18,14 +18,15 @@ var _ = Describe("Custom DNS tests", func() {
 		err    error
 	)
 
-	BeforeEach(func(ctx context.Context) {
-		e2eNet = getRandomNetwork(ctx)
-	})
+	Describe("Custom DNS configuration", Ordered, ContinueOnFailure, func() {
+		// Share the static upstreams, but start Blocky with each spec's own mapping.
+		BeforeAll(func(ctx context.Context) {
+			e2eNet = getRandomNetwork(ctx)
 
-	Describe("Custom DNS configuration", func() {
-		BeforeEach(func(ctx context.Context) {
-			// Create a mokka container for upstream DNS
 			_, err = createDNSMokkaContainer(ctx, "moka1", e2eNet, `A google/NOERROR("A 1.2.3.4 123")`)
+			Expect(err).Should(Succeed())
+
+			_, err = createDNSMokkaContainer(ctx, "moka2", e2eNet, `AAAA printer.lan/NOERROR("AAAA 2001:db8::1 123")`)
 			Expect(err).Should(Succeed())
 		})
 
@@ -142,8 +143,6 @@ var _ = Describe("Custom DNS tests", func() {
 
 		When("Zone file is configured", func() {
 			BeforeEach(func(ctx context.Context) {
-				Expect(err).Should(Succeed())
-
 				// Create a container with the zone file
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					upstreams:
@@ -185,11 +184,6 @@ var _ = Describe("Custom DNS tests", func() {
 
 		When("filterUnmappedTypes is disabled", func() {
 			BeforeEach(func(ctx context.Context) {
-				// Create mokka container with AAAA response
-				_, err = createDNSMokkaContainer(ctx, "moka2", e2eNet,
-					`AAAA printer.lan/NOERROR("AAAA 2001:db8::1 123")`)
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					upstreams:
 					  groups:
@@ -233,10 +227,6 @@ var _ = Describe("Custom DNS tests", func() {
 
 		When("filterUnmappedTypes is enabled (default)", func() {
 			BeforeEach(func(ctx context.Context) {
-				// Create mokka container with AAAA response
-				_, err = createDNSMokkaContainer(ctx, "moka2", e2eNet,
-					`AAAA printer.lan/NOERROR("AAAA 2001:db8::1 123")`)
-				Expect(err).Should(Succeed())
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					upstreams:
 					  groups:

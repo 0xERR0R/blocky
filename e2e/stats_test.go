@@ -33,9 +33,6 @@ var _ = Describe("Statistics functional tests", func() {
 					`A google.com/NOERROR("A 1.2.3.4 300")`)
 				Expect(err).Should(Succeed())
 
-				_, err = createHTTPServerContainer(ctx, "httpserver1", e2eNet, "list1.txt", "ads.example.com")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					upstreams:
 					  groups:
@@ -44,7 +41,8 @@ var _ = Describe("Statistics functional tests", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver1:8080/list1.txt
+					      - |
+					        ads.example.com
 					  clientGroupsBlock:
 					    default:
 					      - ads

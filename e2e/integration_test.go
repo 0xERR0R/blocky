@@ -45,7 +45,7 @@ var _ = Describe("Integration tests", func() {
 				Expect(err).Should(Succeed())
 
 				// Create HTTP server with blocklist
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "blocklist.txt",
+				_, err = createHTTPServerContainer(ctx, e2eNet, "blocklist.txt",
 					"ads.example.com",
 					"tracker.analytics.com",
 					"*.malware.com",
