@@ -125,3 +125,73 @@ var _ = Describe("A query without a question", func() {
 		Expect(overDoH()).Should(HaveHTTPStatus(http.StatusTooManyRequests))
 	})
 })
+
+// The DNS library lets a NOTIFY through, for servers that keep zones. Blocky keeps none: "If a
+// NOTIFY request is received by a slave who does not implement the NOTIFY opcode, it will respond
+// with a NOTIMP (unimplemented feature error) message" (RFC 1996 §3.12).
+var _ = Describe("A NOTIFY", func() {
+	notify := func() *dns.Msg {
+		q := util.NewMsgWithQuestion("example.net.", dns.Type(dns.TypeSOA))
+		q.Opcode = dns.OpcodeNotify
+
+		return q
+	}
+
+	It("is NOTIMP over a DNS listener, with its opcode and its question", func(ctx context.Context) {
+		upstream := resolver.NewMockUDPUpstreamServer().WithAnswerRR("example.net. 300 IN SOA ns. host. 1 2 3 4 5")
+		send := serveUDP(ctx, testConfig(upstream.Start()))
+		asked := upstream.GetCallCount()
+
+		q := notify()
+		r := send(q)
+
+		Expect(r.Rcode).Should(Equal(dns.RcodeNotImplemented))
+		Expect(r.Opcode).Should(Equal(dns.OpcodeNotify))
+		Expect(r.Id).Should(Equal(q.Id))
+		Expect(r.Question).Should(Equal(q.Question))
+		Expect(r.Answer).Should(BeEmpty())
+		Expect(upstream.GetCallCount()).Should(Equal(asked))
+	})
+
+	It("takes a token of the rate limit, on a DNS listener and over DoH", func(ctx context.Context) {
+		cfg := testConfig(resolver.NewMockUDPUpstreamServer().WithAnswerRR("example.net. 300 IN A 192.0.2.1").Start())
+		cfg.RateLimit.Enable = true
+		cfg.RateLimit.Rate = 1
+		cfg.RateLimit.Burst = 1
+
+		srv, err := NewServer(ctx, cfg)
+		Expect(err).Should(Succeed())
+		DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
+
+		overDNS := func() *dns.Msg {
+			w := &benchResponseWriter{client: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 53), Port: 40000}}
+			srv.dnsServers[0].Handler.ServeDNS(w, notify())
+
+			return w.response
+		}
+
+		Expect(overDNS().Rcode).Should(Equal(dns.RcodeNotImplemented))
+		Expect(overDNS()).Should(BeNil())
+
+		raw, err := notify().Pack()
+		Expect(err).Should(Succeed())
+
+		overDoH := func() *httptest.ResponseRecorder {
+			post := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", bytes.NewReader(raw))
+			post.Header.Set(contentTypeHeader, dnsContentType)
+			post.RemoteAddr = "192.0.2.54:40000"
+
+			answer := httptest.NewRecorder()
+			srv.dohPostRequestHandler(answer, post)
+
+			return answer
+		}
+
+		r := new(dns.Msg)
+		Expect(r.Unpack(overDoH().Body.Bytes())).Should(Succeed())
+		Expect(r.Rcode).Should(Equal(dns.RcodeNotImplemented))
+		Expect(r.Opcode).Should(Equal(dns.OpcodeNotify))
+
+		Expect(overDoH()).Should(HaveHTTPStatus(http.StatusTooManyRequests))
+	})
+})

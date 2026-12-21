@@ -27,6 +27,7 @@ func (*QueryCheckResolver) IsEnabled() bool {
 
 // LogConfig implements `config.Configurable`.
 func (*QueryCheckResolver) LogConfig(logger *logrus.Entry) {
+	logger.Info("opcode = QUERY")
 	logger.Info("questions per query = 1")
 	logger.Info("EDNS version = 0")
 	logger.Info("OPT records per query = 1")
@@ -44,6 +45,9 @@ func (r *QueryCheckResolver) Resolve(ctx context.Context, request *model.Request
 // RefusalRcode returns the RCODE that query is refused with, if blocky does not serve it.
 func RefusalRcode(query *dns.Msg) (rcode int, refused bool) {
 	switch {
+	// a NOTIFY, which the DNS library lets through and blocky does not implement (RFC 1996 §3.12)
+	case query.Opcode != dns.OpcodeQuery:
+		return dns.RcodeNotImplemented, true
 	// no question (RFC 7873 §5.4), which a listener lets through, or more than one (RFC 9619 §4),
 	// or more than one OPT record (RFC 6891 §6.1.1)
 	case len(query.Question) != 1, util.HasMultipleOptRecords(query):

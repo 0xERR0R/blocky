@@ -72,6 +72,13 @@ var _ = Describe("QueryCheckResolver", func() {
 
 			Expect(m.Calls).Should(BeZero())
 		},
+		Entry("NOTIMP for a NOTIFY, which blocky does not implement (RFC 1996 §3.12)", func(query *dns.Msg) {
+			query.Opcode = dns.OpcodeNotify
+		}, dns.RcodeNotImplemented),
+		Entry("NOTIMP for a NOTIFY, whatever its question count", func(query *dns.Msg) {
+			query.Opcode = dns.OpcodeNotify
+			query.Question = nil
+		}, dns.RcodeNotImplemented),
 		Entry("FORMERR for more than one question (RFC 9619 §4)", func(query *dns.Msg) {
 			query.Question = append(query.Question, query.Question[0])
 		}, dns.RcodeFormatError),
