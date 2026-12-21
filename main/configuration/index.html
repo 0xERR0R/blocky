@@ -4979,7 +4979,7 @@ blocky can serve the result immediately from the cache.</p>
 <td>bool</td>
 <td>no</td>
 <td>false</td>
-<td>if true, blocky will preload <abbr title="Domain Name System">DNS</abbr> results for often used queries (default: names queried more than 5 times in a 2 hour time window). Results in cache will be loaded again on their expire (<abbr title="Time-To-Live">TTL</abbr>). This improves the response time for often used queries, but significantly increases external traffic. It is recommended to increase "minTime" to reduce the number of prefetch queries to external resolvers.</td>
+<td>if true, blocky will preload <abbr title="Domain Name System">DNS</abbr> results for often used queries (default: names queried more than 5 times in a 2 hour time window). Results in cache will be loaded again on their expire (<abbr title="Time-To-Live">TTL</abbr>). This improves the response time for often used queries, but significantly increases external traffic. It is recommended to increase "minTime" to reduce the number of prefetch queries to external resolvers. With more than the <code>default</code> <a href="#upstream-groups">upstream group</a> nothing is preloaded: a preload has no client, and the cache does not keep which group gave an answer. Blocky warns of it at start; <code>blocky_prefetches_total</code> and <code>blocky_prefetch_hits_total</code> stay at 0, and the names are still counted (<code>blocky_prefetch_domain_name_cache_entries</code>).</td>
 </tr>
 <tr>
 <td>caching.prefetchExpires</td>
@@ -5679,6 +5679,69 @@ the block.</p>
 </tr>
 </tbody>
 </table>
+<p>If <code>ecs.useAsClient</code> or a mask is set and <code>ecs.forward</code> is not, the ECS option of a client's own query is not sent on
+to the upstream. It is removed, and a mask for the address family of the client sets the subnet of the client's
+address in its place. An option with a prefix length of 0 names no subnet and asks that none be added: it is sent on
+with every setting, with the address family of the upstream's address
+(<a href="https://www.rfc-editor.org/rfc/rfc7871#section-7.1.2">RFC 7871 §7.1.2</a>). An option that is sent on has a scope of 0,
+whatever scope the client gave it (<a href="https://www.rfc-editor.org/rfc/rfc7871#section-6">RFC 7871 §6</a>).</p>
+<p>The address family of an option is the one that its FAMILY field names
+(<a href="https://www.rfc-editor.org/rfc/rfc7871#section-6">RFC 7871 §6</a>). An IPv4-mapped address in an option of the IPv6
+family is an IPv6 address: <code>ecs.ipv6Mask</code> sets its subnet, also when <code>ecs.useAsClient</code> took it for the client's.</p>
+<p>The option of a client is sent on with <code>ecs.forward</code>, and when no <code>ecs</code> option is set at all. A query that goes to the
+upstream with an ECS option, the client's own or the one that a mask sets, gets an answer that the upstream may give
+for that subnet only. The <a href="#caching">cache</a> keeps an answer for the network that it is for, which the scope of its
+reply says (<a href="https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1">RFC 7871 §7.3.1</a>):</p>
+<ul>
+<li>With a scope above 0 it is for the network of that many bits of the subnet. A scope that is longer than the prefix of
+  the subnet makes it an answer for the queries with that very subnet.</li>
+<li>With a scope of 0 it is for every subnet of the address family, and without an ECS option in the reply for all
+  clients, also for those whose query goes without the option
+  (<a href="https://www.rfc-editor.org/rfc/rfc7871#section-7.3">RFC 7871 §7.3</a>).</li>
+<li>A reply that has no record in its answer section (<abbr title="Non-Existence Domain">NXDOMAIN</abbr>, or no data of the type) is tied to no network, whatever
+  scope it has: it is for all clients too (<a href="https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1">RFC 7871 §7.3.1</a>,
+  <a href="https://www.rfc-editor.org/rfc/rfc7871#section-7.4">§7.4</a>).</li>
+<li>The answer to a query with a prefix length of 0 is one for such queries only, and so is the answer to a query
+  without the option, or with one that is not sent on, for the queries without it.</li>
+<li>A subnet that has a prefix and no address bits names no network: the upstream answers such a query for one that it
+  chose (<a href="https://www.rfc-editor.org/rfc/rfc7871#section-7.3">RFC 7871 §7.3</a>). With a scope above 0 its answer is one
+  for such queries only, and such a query gets no answer that a subnet with address bits got with a scope above 0.</li>
+</ul>
+<p>A query gets the answer to a query with its own subnet, or else the one for the longest network that holds its
+subnet (<a href="https://www.rfc-editor.org/rfc/rfc7871#section-7.3.2">RFC 7871 §7.3.2</a>), and asks the upstream if there is
+none. For one name and type the answers of 100 subnets of each address family are kept
+(<a href="https://www.rfc-editor.org/rfc/rfc7871#section-11.3">RFC 7871 §11.3</a>): the answer for a further subnet is not kept
+until one of them has expired. Each is an entry of the cache (<code>caching.maxItemsCount</code>), and so is the list of them
+that a name has: when a full cache drops that list before the answers, the name can keep more for a time, and the
+cache never more than its limit. Prefetching renews an answer with the subnet that it was asked for with, and
+counts the queries that each subnet's answer is given to on their own (<code>caching.prefetchThreshold</code>).</p>
+<p>A reply of an upstream whose ECS option names another subnet than its query had is not taken
+(<a href="https://www.rfc-editor.org/rfc/rfc7871#section-7.3">RFC 7871 §7.3</a>), and neither is one with more than one ECS
+option to a query that has the option, or one to any query with more than one OPT record or with an OPT record
+outside its additional section (<a href="https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1">RFC 6891 §6.1.1</a>): that
+upstream has given no reply to the query. Of a reply to a query without the option no ECS option is read.</p>
+<p>The reply to a query without an ECS option has none, and the reply to a query with an ECS option has that option
+(<a href="https://www.rfc-editor.org/rfc/rfc7871#section-7.2.2">RFC 7871 §7.2.2</a>). A query that Blocky
+<a href="#queries-that-blocky-refuses">refuses</a> for its OPT record gets Blocky's own OPT record, without the option. The scope
+of the option is never wider than the network within which blocky gives the same answer to another client
+(<a href="https://www.rfc-editor.org/rfc/rfc7871#section-7.2.1">RFC 7871 §7.2.1</a>):</p>
+<ul>
+<li>the whole prefix, when the option names, with a full prefix, the address of the client that blocky answered: the
+  address that the query came from, or the one that <code>ecs.useAsClient</code> took from the option. What blocky does by
+  client, such as blocking, is for that address alone;</li>
+<li>0, which says every address of the family, only where the answer is tied to no network: no subnet went to the
+  upstream, the upstream's answer has a scope of 0, or the reply has no answer, as a failure to any other client;</li>
+<li>that of the upstream's answer, when that was made for the network of the option, a part of it or one around it:
+  with <code>ecs.forward</code>, or with a mask and an option for the client's own network, also when the answer comes from
+  the cache;</li>
+<li>the prefix of the subnet that went to the upstream, and no more than the option's own, when the answer was made
+  for another network than the option names: a mask's subnet in the place of the client's, or a subnet that has
+  none of the option's address bits left, and for an option of the other address family its whole prefix.</li>
+</ul>
+<p>An option that names a prefix and no address is told the address that its answer was made for, within its prefix,
+with the scope of that answer, or scope 0 for a reply without an answer
+(<a href="https://www.rfc-editor.org/rfc/rfc7871#section-7.3">RFC 7871 §7.3</a>): the subnet that a mask sent, or with
+<code>ecs.forward</code> the address in the upstream's reply.</p>
 <div class="admonition example">
 <p class="admonition-title">Example</p>
 <div class="highlight"><pre><span></span><code><span class="nt">ecs</span><span class="p">:</span>
@@ -6222,7 +6285,8 @@ by response type shows <code>BLOCKED</code> and <code>BOGUS</code> side by side 
 <p>When DNS64 is enabled, Blocky will:</p>
 <ul>
 <li>Intercept AAAA queries and check if native IPv6 records exist</li>
-<li>If no native AAAA records are found, query for A records</li>
+<li>If no native AAAA records are found, query for A records, with the client's own query: its flags and its EDNS
+  options, such as an <a href="#edns-client-subnet-options">ECS option</a>, go to the upstream as they do with the AAAA query</li>
 <li>Synthesize AAAA records by embedding IPv4 addresses into configured IPv6 prefixes</li>
 <li>Return synthesized AAAA records with proper <abbr title="Time-To-Live">TTL</abbr> and <abbr title="Domain Name System Security Extensions">DNSSEC</abbr> handling</li>
 <li>Preserve <abbr title="Canonical Name">CNAME</abbr>/DNAME chains in synthesized responses</li>
@@ -6427,6 +6491,10 @@ The DNS64 prefix must match your NAT64 gateway's configuration.</p>
   (<a href="https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1">RFC 6891 §6.1.1</a>)</li>
 <li>BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
   (<a href="https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3">RFC 6891 §6.1.3</a>)</li>
+<li>FORMERR for a query with more than one <a href="#edns-client-subnet-options">ECS option</a>: the order of options has no
+  meaning, so none of them is the subnet that the query is for
+  (<a href="https://www.rfc-editor.org/rfc/rfc6891#section-6.1.2">RFC 6891 §6.1.2</a>,
+  <a href="https://www.rfc-editor.org/rfc/rfc6891#section-7">§7</a>)</li>
 </ul>
 <p>Such a query is not resolved, and no upstream is asked for it. It takes a token of the
 <a href="#rate-limiting-per-client-ip">rate limit</a> and is in the <a href="#statistics">statistics</a> as <code>REJECTED</code>. Its reply is given
