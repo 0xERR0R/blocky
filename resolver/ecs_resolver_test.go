@@ -641,7 +641,8 @@ var _ = Describe("EcsResolver", func() {
 		var sent []*dns.EDNS0_SUBNET
 
 		sut = NewECSResolver(
-			config.ECS{UseAsClient: true, IPv4Mask: 24, IPv6Mask: 120, SendUnroutable: true}).(*ECSResolver)
+			config.ECS{UseAsClient: true, IPv4Mask: 24, IPv6Mask: 120, SendUnroutable: true},
+		).(*ECSResolver)
 		sut.Next(m)
 
 		// what ecs.useAsClient made of the request: the client's address is that of its option

@@ -287,6 +287,18 @@ var _ = Describe("CustomDNSResolver", func() {
 					// delegate was executed
 					m.AssertExpectations(GinkgoT())
 				})
+				It("marks a query for an unmapped type as one for a name with local records", func() {
+					_, err := sut.Resolve(ctx, newRequest("sub.custom.domain.", AAAA))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
+				})
+				It("doesn't mark a query for an unknown name", func() {
+					_, err := sut.Resolve(ctx, newRequest("unknown.domain.", AAAA))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeFalse())
+				})
 			})
 		})
 		When("Ip 6 mapping is defined for custom domain ", func() {
@@ -879,6 +891,254 @@ var _ = Describe("CustomDNSResolver", func() {
 				})
 			})
 		})
+		When("a query for another type than PTR is received for a reverse name", func() {
+			It("calls the next resolver, marking the name as one with local records", func() {
+				_, err := sut.Resolve(ctx, newRequest("123.143.168.192.IN-ADDR.ARPA.", dns.Type(dns.TypeSOA)))
+				Expect(err).Should(Succeed())
+				m.AssertExpectations(GinkgoT())
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
+			})
+			It("doesn't mark the reverse name of an unmapped address", func() {
+				_, err := sut.Resolve(ctx, newRequest("9.9.9.10.in-addr.arpa.", dns.Type(dns.TypeSOA)))
+				Expect(err).Should(Succeed())
+				m.AssertExpectations(GinkgoT())
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeFalse())
+			})
+		})
+		When("a query is received for an ancestor in arpa of a mapped name", func() {
+			BeforeEach(func() {
+				cfg.Mapping["nas.floor.home.arpa"] = []dns.RR{&dns.A{A: net.ParseIP("192.168.178.5")}}
+				cfg.Mapping["public.home.arpa"] = []dns.RR{&dns.A{A: net.ParseIP("8.8.4.5")}}
+				cfg.Rewrite = map[string]string{"custom.lan.home.arpa": "custom.domain"}
+			})
+
+			DescribeTable("calls the next resolver, marking the name as one with local records",
+				func(qName string, hasLocalRecords bool) {
+					_, err := sut.Resolve(ctx, newRequest(qName, dns.Type(dns.TypeSOA)))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(Equal(hasLocalRecords))
+				},
+				Entry("of the mapped name", "Floor.Home.Arpa.", true),
+				Entry("of its reverse name", "178.168.192.in-addr.arpa.", true),
+				Entry("of an unmapped address", "177.168.192.in-addr.arpa.", false),
+				Entry("of the reverse name of another mapped private address", "143.168.192.in-addr.arpa.", true),
+				Entry("of a public address", "4.8.8.in-addr.arpa.", false),
+				Entry("of no name", "other.home.arpa.", false),
+				Entry("a rewrite key", "custom.lan.home.arpa.", true),
+				Entry("of a rewrite key", "lan.home.arpa.", true),
+			)
+		})
+		When("a rewrite answers a name in arpa from a mapped name below its target", func() {
+			BeforeEach(func() {
+				cfg.Mapping["nas.floor.internal.example"] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.5")}}
+				// the rewrite cuts at the escaped dot too: it answers a.nas\.lab.home.arpa with this
+				cfg.Mapping[`a.nas\.internal.example`] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.7")}}
+				cfg.Rewrite = map[string]string{"lab.home.arpa": "internal.example"}
+			})
+
+			DescribeTable("calls the next resolver, marking a name above that name as one with local records",
+				func(qName string, hasLocalRecords bool) {
+					_, err := sut.Resolve(ctx, newRequest(qName, dns.Type(dns.TypeSOA)))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(Equal(hasLocalRecords))
+				},
+				Entry("between the rewrite key and that name", "floor.lab.home.arpa.", true),
+				Entry("between the rewrite key and that name, in upper case", "FLOOR.LAB.HOME.ARPA.", true),
+				Entry("below the rewrite key, above no mapped name", "other.lab.home.arpa.", false),
+				Entry("above a name that the rewrite answers across an escaped dot", `nas\.lab.home.arpa.`, true),
+			)
+
+			It("answers the name across the escaped dot, as the index has it", func() {
+				Expect(sut.Resolve(ctx, newRequest(`a.nas\.lab.home.arpa.`, A))).
+					Should(BeDNSRecord(`a.nas\.lab.home.arpa.`, A, "10.0.0.7"))
+			})
+
+			It("answers the name above it with NODATA, and then the name itself, in front of the locally-served zone",
+				func() {
+					sudn := NewSpecialUseDomainNamesResolver(config.SUDN{Enable: true})
+					sudn.Next(m)
+					sut.Next(sudn)
+
+					Expect(sut.Resolve(ctx, newRequest("floor.lab.home.arpa.", A))).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeSPECIAL),
+						HaveReturnCode(dns.RcodeSuccess),
+						HaveNoAnswer(),
+						HaveSOARecord(sudnNegativeTTL, sudnNegativeTTL),
+					))
+
+					Expect(sut.Resolve(ctx, newRequest("nas.floor.lab.home.arpa.", A))).
+						Should(BeDNSRecord("nas.floor.lab.home.arpa.", A, "10.0.0.5"))
+				})
+		})
+		When("a rewrite with an empty target answers a name in arpa from a mapped name", func() {
+			BeforeEach(func() {
+				cfg.Mapping["nas.floor"] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.8")}}
+				cfg.Rewrite = map[string]string{"lab.home.arpa": ""}
+			})
+
+			It("answers that name, and marks a name above it as one with local records", func() {
+				Expect(sut.Resolve(ctx, newRequest("nas.floor.lab.home.arpa.", A))).
+					Should(BeDNSRecord("nas.floor.lab.home.arpa.", A, "10.0.0.8"))
+				m.AssertNotCalled(GinkgoT(), "Resolve", mock.Anything)
+
+				_, err := sut.Resolve(ctx, newRequest("floor.lab.home.arpa.", dns.Type(dns.TypeSOA)))
+				Expect(err).Should(Succeed())
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
+			})
+		})
+		When("a CNAME target is resolved by the next resolver", func() {
+			BeforeEach(func() {
+				cfg.Mapping["nas.floor.home.arpa"] = []dns.RR{&dns.A{A: net.ParseIP("192.168.178.5")}}
+				cfg.Mapping["to-ancestor.example"] = []dns.RR{&dns.CNAME{Target: "floor.home.arpa."}}
+				cfg.Mapping["to-reverse.example"] = []dns.RR{&dns.CNAME{Target: "5.178.168.192.in-addr.arpa."}}
+				cfg.Mapping["to-absent.example"] = []dns.RR{&dns.CNAME{Target: "other.home.arpa."}}
+			})
+
+			DescribeTable("marks the target request as one for a name with local records if the target exists",
+				func(alias, target string, hasLocalRecords bool) {
+					_, err := sut.Resolve(ctx, newRequest(alias, A))
+					Expect(err).Should(Succeed())
+					m.AssertExpectations(GinkgoT())
+
+					targetRequest := m.Calls[0].Arguments.Get(0).(*Request)
+					Expect(targetRequest.Req.Question[0].Name).Should(Equal(target))
+					Expect(targetRequest.HasLocalRecords).Should(Equal(hasLocalRecords))
+				},
+				Entry("an ancestor of a mapped name", "to-ancestor.example.", "floor.home.arpa.", true),
+				Entry("the reverse name of a mapped address", "to-reverse.example.", "5.178.168.192.in-addr.arpa.", true),
+				Entry("a name without records", "to-absent.example.", "other.home.arpa.", false),
+			)
+		})
+		When("an alias points at a name that the mapping answers without records of that name", func() {
+			BeforeEach(func() {
+				cfg.Mapping["nas.lan"] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.5")}}
+				cfg.Mapping["ptr-alias.example"] = []dns.RR{&dns.CNAME{Target: "5.0.0.10.in-addr.arpa."}}
+				cfg.Mapping["nas.internal.example"] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.6")}}
+				cfg.Mapping["rewritten-alias.example"] = []dns.RR{&dns.CNAME{Target: "nas.lab.home.arpa."}}
+				cfg.Rewrite = map[string]string{"lab.home.arpa": "internal.example"}
+			})
+
+			DescribeTable("ends in the answer that a query for the target gets",
+				func(qType dns.Type, alias, target string) {
+					direct, err := sut.Resolve(ctx, newRequest(target, qType))
+					Expect(err).Should(Succeed())
+					Expect(direct).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCUSTOMDNS),
+						WithTransform(ToAnswer, HaveLen(1)),
+					))
+
+					Expect(sut.Resolve(ctx, newRequest(alias, qType))).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCUSTOMDNS),
+						HaveReturnCode(dns.RcodeSuccess),
+						WithTransform(ToAnswer, HaveExactElements(
+							BeDNSRecord(alias, CNAME, target),
+							Equal(direct.Res.Answer[0]),
+						)),
+					))
+
+					// neither query left the mapping
+					m.AssertNotCalled(GinkgoT(), "Resolve", mock.Anything)
+				},
+				Entry("PTR at the reverse name of a mapped address", PTR, "ptr-alias.example.", "5.0.0.10.in-addr.arpa."),
+				Entry("A at a name that a rewrite answers", A, "rewritten-alias.example.", "nas.lab.home.arpa."),
+			)
+
+			It("ends in NODATA for a type that a name a rewrite answers lacks, with the SOA of the CNAME's target",
+				func() {
+					// the SOA names what the client sees, not the name that the rewrite looks up
+					beSOAOf := func(name string) OmegaMatcher {
+						return SatisfyAll(
+							BeAssignableToTypeOf(&dns.SOA{}),
+							WithTransform(func(rr dns.RR) string { return rr.Header().Name }, Equal(name)),
+						)
+					}
+
+					Expect(sut.Resolve(ctx, newRequest("nas.lab.home.arpa.", AAAA))).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCUSTOMDNS),
+						HaveReturnCode(dns.RcodeSuccess),
+						HaveNoAnswer(),
+						WithTransform(ToAuthority, HaveExactElements(beSOAOf("nas.lab.home.arpa."))),
+					))
+
+					Expect(sut.Resolve(ctx, newRequest("rewritten-alias.example.", AAAA))).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCUSTOMDNS),
+						HaveReturnCode(dns.RcodeSuccess),
+						WithTransform(ToAnswer, HaveExactElements(
+							BeDNSRecord("rewritten-alias.example.", CNAME, "nas.lab.home.arpa."),
+						)),
+						WithTransform(ToAuthority, HaveExactElements(beSOAOf("nas.lab.home.arpa."))),
+					))
+
+					m.AssertNotCalled(GinkgoT(), "Resolve", mock.Anything)
+				})
+		})
+		When("an alias points at a name the mapping holds and fallbackUpstream is set", func() {
+			BeforeEach(func() {
+				cfg.FallbackUpstream = true
+				cfg.Rewrite = map[string]string{"lab.home.arpa": "internal.example"}
+				cfg.Mapping["host.example"] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.5")}}
+				cfg.Mapping["www.example"] = []dns.RR{&dns.CNAME{Target: "host.example."}}
+				cfg.Mapping["nas.internal.example"] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.6")}}
+				cfg.Mapping["rewritten-alias.example"] = []dns.RR{&dns.CNAME{Target: "nas.lab.home.arpa."}}
+			})
+
+			It("ends in the mapping's answer for a target that no rewrite changed", func() {
+				Expect(sut.Resolve(ctx, newRequest("www.example.", AAAA))).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeCUSTOMDNS),
+					HaveReturnCode(dns.RcodeSuccess),
+					WithTransform(ToAnswer, HaveExactElements(BeDNSRecord("www.example.", CNAME, "host.example."))),
+				))
+
+				m.AssertNotCalled(GinkgoT(), "Resolve", mock.Anything)
+			})
+
+			It("asks the next resolver for a target that a rewrite changed, as for a query for it", func() {
+				var seen *string
+
+				m, seen = newRecordingResolver(AAAA, "2001:db8::6")
+				sut.Next(m)
+
+				Expect(sut.Resolve(ctx, newRequest("rewritten-alias.example.", AAAA))).Should(
+					WithTransform(ToAnswer, HaveExactElements(
+						BeDNSRecord("rewritten-alias.example.", CNAME, "nas.lab.home.arpa."),
+						BeDNSRecord("nas.lab.home.arpa.", AAAA, "2001:db8::6"),
+					)))
+				Expect(*seen).Should(Equal("nas.lab.home.arpa."))
+			})
+		})
+		When("an alias loops through a rewrite", func() {
+			BeforeEach(func() {
+				cfg.Mapping["start.example"] = []dns.RR{&dns.CNAME{Target: "loop.lab.home.arpa."}}
+				cfg.Mapping["loop.internal.example"] = []dns.RR{&dns.CNAME{Target: "start.example."}}
+				cfg.Rewrite = map[string]string{"lab.home.arpa": "internal.example"}
+			})
+
+			It("ends in an error", func() {
+				_, err := sut.Resolve(ctx, newRequest("start.example.", A))
+				Expect(err).Should(MatchError(ContainSubstring("CNAME loop")))
+				m.AssertNotCalled(GinkgoT(), "Resolve", mock.Anything)
+			})
+
+			When("fallbackUpstream is set", func() {
+				BeforeEach(func() {
+					cfg.FallbackUpstream = true
+				})
+
+				It("asks the next resolver for the client's query only", func() {
+					var seen *string
+
+					m, seen = newRecordingResolver(A, "192.192.192.192")
+					sut.Next(m)
+
+					Expect(sut.Resolve(ctx, newRequest("start.example.", A))).
+						Should(BeDNSRecord("start.example.", A, "192.192.192.192"))
+					Expect(*seen).Should(Equal("start.example."))
+					Expect(m.Calls).Should(HaveLen(1))
+				})
+			})
+		})
 		When("Reverse DNS request uses a different case", func() {
 			It("should resolve the defined domain name", func() {
 				By("ipv4", func() {
@@ -1006,6 +1266,7 @@ var _ = Describe("CustomDNSResolver", func() {
 						))
 
 				Expect(*seen).Should(Equal("www.source.test."))
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
 			})
 		})
 

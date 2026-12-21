@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -601,6 +602,170 @@ var _ = Describe("The reply to a client", func() {
 			Entry("with a mask for the other address family and two options in the upstream's reply",
 				config.ECS{IPv6Mask: 56}, net.IPv4(127, 0, 0, 0),
 				subnet(net.IPv4(127, 0, 0, 0), 24), subnet(net.IPv4(203, 0, 113, 0), 0)),
+		)
+	})
+
+	// "When an OPT RR is included within any DNS message, it MUST be the only OPT RR in that
+	// message" (RFC 6891 §6.1.1): a message of an upstream with two is no reply to the query,
+	// whichever of them a reader would take, and the client gets the server's SERVFAIL.
+	Describe("to a query that an upstream answers with more than one OPT record", func() {
+		It("is SERVFAIL for conflicting ECS options in separate OPT records, one of them the query's, "+
+			"and nothing of that reply is in the cache", func(ctx context.Context) {
+			own, other := net.IPv4(198, 51, 100, 0).To4(), net.IPv4(203, 0, 113, 0).To4()
+
+			record := func(address net.IP) *dns.OPT {
+				opt := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}}
+				opt.SetUDPSize(1232)
+				opt.Option = []dns.EDNS0{&dns.EDNS0_SUBNET{
+					Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, SourceScope: 24, Address: address,
+				}}
+
+				return opt
+			}
+
+			// which of its replies the upstream sends: the one with one OPT record, or one with two
+			var sends atomic.Int32
+
+			upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+				records := [][]dns.RR{
+					{record(own)}, {record(own), record(other)}, {record(other), record(own)},
+				}[sends.Load()]
+
+				// a reply with two records has an answer of its own, which no client may get
+				address := "192.0.2.1"
+				if len(records) > 1 {
+					address = "192.0.2.66"
+				}
+
+				r, err := util.NewMsgWithAnswer(q.Question[0].Name, 300, dns.Type(dns.TypeA), address)
+				Expect(err).Should(Succeed())
+
+				r.Extra = records
+
+				return r
+			})
+
+			cfg := testConfig(upstream.Start())
+			cfg.ECS = config.ECS{Forward: true}
+
+			send := serveUDP(ctx, cfg)
+
+			query := func() *dns.Msg {
+				q := util.NewMsgWithQuestion("www.example.net.", dns.Type(dns.TypeA))
+				q.SetEdns0(1232, false)
+				q.IsEdns0().Option = []dns.EDNS0{
+					&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: own},
+				}
+
+				return q
+			}
+
+			for _, twoRecords := range []int32{1, 2} {
+				sends.Store(twoRecords)
+
+				r := send(query())
+
+				Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(r.Answer).Should(BeEmpty())
+				Expect(r.Extra).Should(HaveLen(1))
+			}
+
+			// nothing of them is in the cache: the upstream is asked, and its reply with one record is kept
+			sends.Store(0)
+
+			asked := upstream.GetCallCount()
+
+			for range 2 {
+				r := send(query())
+
+				Expect(r.Answer).Should(HaveLen(1))
+				Expect(r.Answer[0].(*dns.A).A.String()).Should(Equal("192.0.2.1"))
+			}
+
+			Expect(upstream.GetCallCount()).Should(Equal(asked + 1))
+		})
+	})
+
+	// "The OPT RR MAY be placed anywhere within the additional data section", and "OPT RRs MUST NOT
+	// be cached, forwarded" (RFC 6891 §6.1.1): a message of an upstream with a record of that type
+	// in another section is no reply either, and nothing of it reaches the cache or a client.
+	Describe("to a query that an upstream answers with an OPT record outside the additional section", func() {
+		DescribeTable("is the answer of the next upstream, and nothing of that reply is passed on or kept",
+			func(ctx context.Context, inAnswer, beside bool) {
+				const name = "www.example.net."
+
+				// answering returns an upstream that answers with address and the OPT record of a
+				// reply; its reply for the name is what change makes of that
+				answering := func(address string, change func(r *dns.Msg)) *resolver.MockUDPUpstreamServer {
+					return resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+						r, err := util.NewMsgWithAnswer(q.Question[0].Name, 300, dns.Type(dns.TypeA), address)
+						Expect(err).Should(Succeed())
+
+						r.SetEdns0(1232, false)
+
+						if option := util.GetEdns0Option[*dns.EDNS0_SUBNET](q); option != nil {
+							echo := *option
+							echo.SourceScope = option.SourceNetmask
+							util.SetEdns0Option(r, &echo)
+						}
+
+						if q.Question[0].Name == name {
+							change(r)
+						}
+
+						return r
+					})
+				}
+
+				stray := answering("192.0.2.66", func(r *dns.Msg) {
+					record := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}}
+					record.Option = []dns.EDNS0{&dns.EDNS0_SUBNET{
+						Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, SourceScope: 24, Address: net.IPv4(203, 0, 113, 0).To4(),
+					}}
+
+					if !beside {
+						r.Extra = nil
+					}
+
+					if inAnswer {
+						r.Answer = append(r.Answer, record)
+					} else {
+						r.Ns = append(r.Ns, record)
+					}
+				})
+				next := answering("192.0.2.1", func(*dns.Msg) {})
+
+				cfg := testConfig(stray.Start(), next.Start())
+				cfg.Upstreams.Strategy = config.UpstreamStrategyStrict
+				cfg.ECS = config.ECS{Forward: true}
+
+				send := serveUDP(ctx, cfg)
+				asked, askedNext := stray.GetCallCount(), next.GetCallCount()
+
+				// the second time from the cache, which has the answer of the next upstream
+				for range 2 {
+					q := util.NewMsgWithQuestion(name, dns.Type(dns.TypeA))
+					q.SetEdns0(1232, false)
+					q.IsEdns0().Option = []dns.EDNS0{
+						&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.IPv4(198, 51, 100, 0).To4()},
+					}
+
+					r := send(q)
+
+					Expect(r.Rcode).Should(Equal(dns.RcodeSuccess))
+					Expect(r.Answer).Should(HaveLen(1))
+					Expect(r.Answer[0].(*dns.A).A.String()).Should(Equal("192.0.2.1"))
+					Expect(r.Ns).Should(BeEmpty())
+					Expect(r.Extra).Should(HaveLen(1))
+				}
+
+				Expect(stray.GetCallCount()).Should(Equal(asked + 1))
+				Expect(next.GetCallCount()).Should(Equal(askedNext + 1))
+			},
+			Entry("in the answer section, beside the OPT record of the reply", true, true),
+			Entry("in the answer section, without an OPT record", true, false),
+			Entry("in the authority section, beside the OPT record of the reply", false, true),
+			Entry("in the authority section, without an OPT record", false, false),
 		)
 	})
 })

@@ -30,8 +30,9 @@ type busSubscription struct {
 }
 
 // StatsResolver collects in-memory query statistics over a 24h window and
-// exposes them via the stats.Result snapshot. It sits at the top of the chain
-// so it observes every query's final disposition (including drops/filtered).
+// exposes them via the stats.Result snapshot. It sits at the top of the chain,
+// below the health check probe alone, so it observes every query's final disposition
+// (including drops/filtered).
 type StatsResolver struct {
 	configurable[*config.Statistics]
 	NextResolver
