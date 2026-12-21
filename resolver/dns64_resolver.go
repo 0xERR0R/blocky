@@ -112,16 +112,21 @@ func (r *DNS64Resolver) Resolve(ctx context.Context, request *model.Request) (*m
 
 	// Pass query to next resolver
 	response, err := r.next.Resolve(ctx, request)
-	// RFC 6147 §5.1.2: return a name error and treat any other RCODE as an
-	// empty answer, also one above 15. SERVFAIL is returned as well, on purpose:
-	// it may be a validation failure (§5.5), blocky's or the upstream's.
-	if err != nil || response.Res.Rcode == dns.RcodeNameError || response.Res.Rcode == dns.RcodeServerFailure {
+	if err != nil {
 		return response, err
 	}
 
 	// RFC 6147 §5.1.4: an AAAA record in the exclusion set is never returned,
-	// whatever the RCODE: the fallbacks below may return this response.
+	// whatever the RCODE: this response may be returned below as it is, or by
+	// the fallbacks of the synthesis.
 	response = r.withoutExcludedAAAA(response, logger)
+
+	// RFC 6147 §5.1.2: return a name error and treat any other RCODE as an
+	// empty answer, also one above 15. SERVFAIL is returned as well, on purpose:
+	// it may be a validation failure (§5.5), blocky's or the upstream's.
+	if response.Res.Rcode == dns.RcodeNameError || response.Res.Rcode == dns.RcodeServerFailure {
+		return response, nil
+	}
 
 	// Only for NOERROR: the answer section of any other RCODE counts as empty.
 	// If no AAAA record is left, the answer counts as empty too.
