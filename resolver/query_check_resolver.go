@@ -27,6 +27,7 @@ func (*QueryCheckResolver) IsEnabled() bool {
 
 // LogConfig implements `config.Configurable`.
 func (*QueryCheckResolver) LogConfig(logger *logrus.Entry) {
+	logger.Info("questions per query = 1")
 	logger.Info("EDNS version = 0")
 	logger.Info("OPT records per query = 1")
 	logger.Info("client subnet options per query = 1")
@@ -43,8 +44,9 @@ func (r *QueryCheckResolver) Resolve(ctx context.Context, request *model.Request
 // RefusalRcode returns the RCODE that query is refused with, if blocky does not serve it.
 func RefusalRcode(query *dns.Msg) (rcode int, refused bool) {
 	switch {
-	// more than one OPT record (RFC 6891 §6.1.1)
-	case util.HasMultipleOptRecords(query):
+	// no question (RFC 7873 §5.4), which a listener lets through, or more than one (RFC 9619 §4),
+	// or more than one OPT record (RFC 6891 §6.1.1)
+	case len(query.Question) != 1, util.HasMultipleOptRecords(query):
 		return dns.RcodeFormatError, true
 	// an EDNS version that blocky does not implement (RFC 6891 §6.1.3)
 	case util.HasUnsupportedEdns0Version(query):

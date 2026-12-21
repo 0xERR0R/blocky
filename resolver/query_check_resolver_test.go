@@ -72,6 +72,10 @@ var _ = Describe("QueryCheckResolver", func() {
 
 			Expect(m.Calls).Should(BeZero())
 		},
+		Entry("FORMERR for more than one question (RFC 9619 §4)", func(query *dns.Msg) {
+			query.Question = append(query.Question, query.Question[0])
+		}, dns.RcodeFormatError),
+		Entry("FORMERR for no question", func(query *dns.Msg) { query.Question = nil }, dns.RcodeFormatError),
 		Entry("BADVERS for an EDNS version above 0 (RFC 6891 §6.1.3)", func(query *dns.Msg) {
 			query.SetEdns0(1232, true)
 			query.IsEdns0().SetVersion(1)

@@ -630,9 +630,6 @@ var _ = Describe("Running DNS server", func() {
 						msg.Question = append(msg.Question,
 							dns.Question{Name: "second.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET})
 					}, dns.RcodeFormatError),
-					Entry("no question", func(msg *dns.Msg) {
-						msg.Question = nil
-					}, dns.RcodeFormatError),
 					Entry("opcode UPDATE", func(msg *dns.Msg) {
 						msg.Opcode = dns.OpcodeUpdate
 					}, dns.RcodeNotImplemented),
@@ -646,6 +643,34 @@ var _ = Describe("Running DNS server", func() {
 						msg.Extra = records(3)
 					}, dns.RcodeFormatError),
 				)
+
+				// The resolver chain refuses this one, on every listener, with a reply that is
+				// formed like every other.
+				It("should return what the DNS listener returns for a query without a question", func() {
+					msg = util.NewMsgWithQuestion("refused.example.", A)
+					msg.Question = nil
+					rawDNSMessage, err := msg.Pack()
+					Expect(err).Should(Succeed())
+
+					viaDNS := requestServer(ctx, msg)
+					Expect(viaDNS.Rcode).Should(Equal(dns.RcodeFormatError))
+
+					resp, err = http.Post(queryURL,
+						"application/dns-message", bytes.NewReader(rawDNSMessage))
+					Expect(err).Should(Succeed())
+					DeferCleanup(resp.Body.Close)
+
+					Expect(resp).Should(HaveHTTPStatus(http.StatusOK))
+
+					rawMsg, err := io.ReadAll(resp.Body)
+					Expect(err).Should(Succeed())
+
+					msg = new(dns.Msg)
+					Expect(msg.Unpack(rawMsg)).Should(Succeed())
+					Expect(msg.MsgHdr).Should(Equal(viaDNS.MsgHdr))
+					Expect(msg.Question).Should(BeEmpty())
+					Expect(msg.Answer).Should(BeEmpty())
+				})
 			})
 			When("DOH post request has the QR flag", func() {
 				It("should return 'Bad Request'", func() {
@@ -704,29 +729,25 @@ var _ = Describe("Running DNS server", func() {
 				})
 			})
 			When("Internal error occurs", func() {
-				BeforeEach(func() {
-					bak := sut.queryResolver
-					sut.queryResolver = nil // trigger a panic
-					DeferCleanup(func() { sut.queryResolver = bak })
-				})
-
 				It("should return 'ServFail'", func() {
+					// A server of its own, which panics without a resolver chain: the running
+					// one is not written to while its listeners serve.
+					broken := &Server{cfg: sut.cfg}
+
 					msg = util.NewMsgWithQuestion("error.", A)
 					rawDNSMessage, err := msg.Pack()
 					Expect(err).Should(Succeed())
 
-					resp, err = http.Post(queryURL,
-						"application/dns-message", bytes.NewReader(rawDNSMessage))
-					Expect(err).Should(Succeed())
-					DeferCleanup(resp.Body.Close)
+					post := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", bytes.NewReader(rawDNSMessage))
+					post.Header.Set(contentTypeHeader, dnsContentType)
 
-					Expect(resp).Should(HaveHTTPStatus(http.StatusOK))
+					answer := httptest.NewRecorder()
+					broken.dohPostRequestHandler(answer, post)
 
-					body, err := io.ReadAll(resp.Body)
-					Expect(err).Should(Succeed())
+					Expect(answer).Should(HaveHTTPStatus(http.StatusOK))
 
 					msg := new(dns.Msg)
-					Expect(msg.Unpack(body)).Should(Succeed())
+					Expect(msg.Unpack(answer.Body.Bytes())).Should(Succeed())
 					Expect(msg.Rcode).Should(Equal(dns.RcodeServerFailure))
 				})
 			})
@@ -1414,18 +1435,6 @@ var _ = Describe("Running DNS server", func() {
 			Expect(err).Should(Succeed())
 			Expect(resp.Res.Rcode).Should(Equal(dns.RcodeFormatError))
 		})
-	})
-
-	It("rejects multiple questions before calling the resolver chain", func() {
-		chain := resolver.NewMockChainedResolver(GinkgoT()) // No calls expected.
-		s := &Server{cfg: sut.cfg, queryResolver: chain}
-		msg := util.NewMsgWithQuestion("example.invalid.", A)
-		msg.Question = append(msg.Question, msg.Question[0])
-		ctx, req := newRequest(ctx, net.IPv4(127, 0, 0, 1), "", model.RequestProtocolTCP, msg)
-
-		resp, err := s.resolve(ctx, req)
-		Expect(err).Should(Succeed())
-		Expect(resp.Res.Rcode).Should(Equal(dns.RcodeFormatError))
 	})
 
 	Describe("client response normalization", func() {
