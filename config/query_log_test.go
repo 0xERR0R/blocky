@@ -226,6 +226,16 @@ var _ = Describe("QueryLogConfig", func() {
 				"blocky:secret@tcp(db:3306)/blocky?connectionAttributes=program_name:secret&loc=Asia/Kolkata",
 				"blocky:"+secretObfuscator+"@tcp(db:3306)/blocky?connectionAttributes=program_name:"+
 					secretObfuscator+"&loc=Asia/Kolkata"),
+			Entry("percent-encoded copy of the MySQL password in a parameter value",
+				QueryLogTypeMysql,
+				"blocky:p@ss@tcp(db:3306)/blocky?connectionAttributes=program_name:p%40ss&parseTime=true",
+				"blocky:"+secretObfuscator+"@tcp(db:3306)/blocky?connectionAttributes="+secretObfuscator+
+					"&parseTime=true"),
+			Entry("copy of the password in a query parameter, percent-encoded in another way",
+				QueryLogTypePostgresql,
+				"postgres://blocky:p%40ss@db/blocky?application_name=app-p%40s%73&sslmode=disable",
+				"postgres://blocky:"+secretObfuscator+"@db/blocky?application_name="+secretObfuscator+
+					"&sslmode=disable"),
 		)
 	})
 

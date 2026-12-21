@@ -187,6 +187,26 @@ func censorUserInfoPassword(rawURL, password string) (censored, rawPassword stri
 	return rawURL[:authStart] + user + ":" + secretObfuscator + rawURL[passEnd:], rawPassword
 }
 
+// censorValue replaces the copies of a secret in the value of a parameter. The drivers unescape
+// the value, so a copy can also be written percent-encoded. Such a copy can't be cut out of the
+// value as it is written, and the whole value is replaced.
+func censorValue(value string, copies []string) string {
+	censored := censorCopies(value, copies...)
+
+	unescaped, err := url.QueryUnescape(censored)
+	if err != nil {
+		return censored
+	}
+
+	for _, secret := range copies {
+		if secret != "" && strings.Contains(unescaped, secret) {
+			return secretObfuscator
+		}
+	}
+
+	return censored
+}
+
 // censorCopies replaces every copy of the given secrets in s.
 func censorCopies(s string, secrets ...string) string {
 	for _, secret := range secrets {
@@ -225,7 +245,7 @@ func censorQuery(rawURL string, copies []string) string {
 		if err != nil || name == "password" || name == "sslpassword" {
 			params[i] = key + "=" + secretObfuscator
 		} else {
-			params[i] = key + "=" + censorCopies(value, copies...)
+			params[i] = key + "=" + censorValue(value, copies)
 		}
 	}
 
