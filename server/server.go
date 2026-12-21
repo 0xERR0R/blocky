@@ -621,9 +621,9 @@ func createQueryResolver(
 	}
 
 	r := resolver.Chain(
-		// above the statistics and the rate limiter, for a probe from this host or the allowlist:
-		// unreal source addresses can fill the limiter's bucket store, and that must not make a
-		// Blocky that serves fail its own liveness probe.
+		// The health check name: without a rate limit for every query, with one for a probe alone,
+		// a query to a DNS listener from this host or the allowlist. Unreal source addresses can
+		// fill the limiter's bucket store, and a Blocky that serves must not fail its probe then.
 		resolver.NewProbeResolver(cfg.RateLimit),
 		resolver.NewStatsResolver(ctx, cfg.Statistics),
 		// stays above the ECS and client-name lookups: its bucket key must remain the
@@ -645,7 +645,8 @@ func createQueryResolver(
 		// with filtering and fqdnOnly, which answer on their own as it does: a refusal takes a
 		// token of the rate limit and is recorded under the client's name
 		resolver.NewQueryCheckResolver(),
-		// the health check name for every other address: counted and limited like any query
+		// with a rate limit, the health check name for every query that is no probe: counted and
+		// limited like any query
 		resolver.NewHealthCheckResolver(),
 		resolver.NewFilteringResolver(cfg.Filtering),
 		resolver.NewFQDNOnlyResolver(cfg.FQDNOnly),
@@ -950,7 +951,6 @@ func newRequestFromDNS(ctx context.Context, rw dns.ResponseWriter, msg *dns.Msg)
 func newRequestFromHTTP(
 	ctx context.Context, req *http.Request, msg *dns.Msg, trusted ...*net.IPNet,
 ) (context.Context, *model.Request) {
-	protocol := model.RequestProtocolTCP
 	clientIP := util.HTTPClientIP(req, trusted...)
 
 	clientID := strings.ToValidUTF8(chi.URLParam(req, "clientID"), "")
@@ -958,7 +958,17 @@ func newRequestFromHTTP(
 		clientID = extractClientIDFromHost(req.Host)
 	}
 
-	return newRequest(ctx, clientIP, clientID, protocol, msg)
+	return newHTTPRequest(ctx, clientIP, clientID, msg)
+}
+
+// newHTTPRequest returns the request of a query that came over HTTP: by DoH or the API.
+func newHTTPRequest(
+	ctx context.Context, clientIP net.IP, clientID string, msg *dns.Msg,
+) (context.Context, *model.Request) {
+	ctx, request := newRequest(ctx, clientIP, clientID, model.RequestProtocolTCP, msg)
+	request.FromHTTP = true
+
+	return ctx, request
 }
 
 // OnRequest will be executed if a new DNS request is received

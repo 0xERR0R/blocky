@@ -105,4 +105,6 @@ type Request struct {
 	// not of the queried type, or of a name below it, or a zone below it is mapped. A resolver
 	// that answers the zone locally answers NODATA rather than NXDOMAIN
 	HasLocalRecords bool
+	// FromHTTP says that the query came over HTTP, by DoH or the API, and not to a DNS listener
+	FromHTTP bool
 }

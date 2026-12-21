@@ -41,7 +41,7 @@ var _ = Describe("Download cache", func() {
 
 	Context("with cachePath configured", func() {
 		BeforeEach(func(ctx context.Context) {
-			_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blockeddomain.com")
+			_, err = createHTTPServerContainer(ctx, e2eNet, "list.txt", "blockeddomain.com")
 			Expect(err).Should(Succeed())
 
 			blocky, err = createBlockyContainerWithBinds(ctx, e2eNet, []string{cacheDir + ":/cache"},
@@ -104,7 +104,7 @@ var _ = Describe("Download cache", func() {
 		var httpserver testcontainers.Container
 
 		BeforeEach(func(ctx context.Context) {
-			httpserver, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blockeddomain.com")
+			httpserver, err = createHTTPServerContainer(ctx, e2eNet, "list.txt", "blockeddomain.com")
 			Expect(err).Should(Succeed())
 
 			blocky, err = createBlockyContainerWithBinds(ctx, e2eNet, []string{cacheDir + ":/cache"},
@@ -157,7 +157,7 @@ var _ = Describe("Download cache", func() {
 
 	Context("without cachePath configured", func() {
 		BeforeEach(func(ctx context.Context) {
-			_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blockeddomain.com")
+			_, err = createHTTPServerContainer(ctx, e2eNet, "list.txt", "blockeddomain.com")
 			Expect(err).Should(Succeed())
 
 			blocky, err = createBlockyContainerWithBinds(ctx, e2eNet, []string{cacheDir + ":/cache"},
@@ -210,7 +210,7 @@ var _ = Describe("Download cache", func() {
 			// The server serves a different file, so GET /list.txt returns 404: the source
 			// is reachable but errors. A 404 is not served from the cache (only unreachable
 			// hosts are), so the domain can only be blocked if seedFromDisk loaded it.
-			_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "other.txt", "ignored.com")
+			_, err = createHTTPServerContainer(ctx, e2eNet, "other.txt", "ignored.com")
 			Expect(err).Should(Succeed())
 
 			// Pre-seed the on-disk cache copy for the source URL.
