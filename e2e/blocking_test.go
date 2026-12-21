@@ -110,7 +110,7 @@ var _ = Describe("Domain blocking functionality", func() {
 		Context("with available external blocklists", func() {
 			BeforeEach(func(ctx context.Context) {
 				// Create HTTP server with blocklist
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blockeddomain.com")
+				_, err = createHTTPServerContainer(ctx, e2eNet, "list.txt", "blockeddomain.com")
 				Expect(err).Should(Succeed())
 
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
@@ -154,13 +154,6 @@ var _ = Describe("Domain blocking functionality", func() {
 	Describe("Wildcard blocking", func() {
 		Context("with wildcard patterns in blocklist", func() {
 			BeforeEach(func(ctx context.Context) {
-				// Create HTTP server with wildcard blocklist
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt",
-					"*.blocked.com",
-					"*.ads.example.com",
-				)
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -171,7 +164,9 @@ var _ = Describe("Domain blocking functionality", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        *.blocked.com
+					        *.ads.example.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -241,15 +236,6 @@ var _ = Describe("Domain blocking functionality", func() {
 				)
 				Expect(err).Should(Succeed())
 
-				// Create HTTP server with regex blocklist
-				// Note: Single backslash in regex patterns for blocky
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt",
-					"/^ad[sx]?./",
-					"/^tracker[0-9]+.example.com$/",
-					"/^apple.(de|com)$/",
-				)
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -260,7 +246,10 @@ var _ = Describe("Domain blocking functionality", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        /^ad[sx]?./
+					        /^tracker[0-9]+.example.com$/
+					        /^apple.(de|com)$/
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -348,9 +337,6 @@ var _ = Describe("Domain blocking functionality", func() {
 	Describe("Block types", func() {
 		Context("with blockType: zeroIP (default)", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blocked.com")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -362,7 +348,8 @@ var _ = Describe("Domain blocking functionality", func() {
 					  blockType: zeroIP
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blocked.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -389,9 +376,6 @@ var _ = Describe("Domain blocking functionality", func() {
 
 		Context("with blockType: nxDomain", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blocked.com")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -403,7 +387,8 @@ var _ = Describe("Domain blocking functionality", func() {
 					  blockType: nxDomain
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blocked.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -443,9 +428,6 @@ var _ = Describe("Domain blocking functionality", func() {
 
 		Context("with blockType: refused", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blocked.com")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -457,7 +439,8 @@ var _ = Describe("Domain blocking functionality", func() {
 					  blockType: refused
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blocked.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -494,9 +477,6 @@ var _ = Describe("Domain blocking functionality", func() {
 
 		Context("with blockType: custom IPs", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blocked.com")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -508,7 +488,8 @@ var _ = Describe("Domain blocking functionality", func() {
 					  blockType: 192.168.1.1,2001:db8::1
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blocked.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -535,9 +516,6 @@ var _ = Describe("Domain blocking functionality", func() {
 	Describe("Block TTL", func() {
 		Context("with custom blockTTL and zeroIP", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blocked.com")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -549,7 +527,8 @@ var _ = Describe("Domain blocking functionality", func() {
 					  blockTTL: 1m
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blocked.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -570,9 +549,6 @@ var _ = Describe("Domain blocking functionality", func() {
 
 		Context("with custom blockTTL and nxDomain", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blocked.com")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -585,7 +561,8 @@ var _ = Describe("Domain blocking functionality", func() {
 					  blockTTL: 2m
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blocked.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -620,10 +597,6 @@ var _ = Describe("Domain blocking functionality", func() {
 				)
 				Expect(err).Should(Succeed())
 
-				// Create HTTP server with IP blocklist
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "192.168.100.50")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -634,7 +607,8 @@ var _ = Describe("Domain blocking functionality", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        192.168.100.50
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -668,10 +642,6 @@ var _ = Describe("Domain blocking functionality", func() {
 				)
 				Expect(err).Should(Succeed())
 
-				// Create HTTP server with CNAME target blocklist
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "tracker.ads.com")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -682,7 +652,8 @@ var _ = Describe("Domain blocking functionality", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        tracker.ads.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -710,9 +681,6 @@ var _ = Describe("Domain blocking functionality", func() {
 				)
 				Expect(err).Should(Succeed())
 
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blocked.com")
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					log:
 					  level: warn
@@ -725,7 +693,8 @@ var _ = Describe("Domain blocking functionality", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blocked.com
 					  clientGroupsBlock:
 					    default:
 					      - ads
@@ -781,7 +750,7 @@ var _ = Describe("Domain blocking functionality", func() {
 	Describe("List refresh via API", func() {
 		Context("with HTTP API enabled", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blocked.com")
+				_, err = createHTTPServerContainer(ctx, e2eNet, "list.txt", "blocked.com")
 				Expect(err).Should(Succeed())
 
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
@@ -837,9 +806,6 @@ var _ = Describe("Domain blocking functionality", func() {
 				`A blockeddomain.com/NOERROR("A 5.6.7.8 300")`,
 			)
 			Expect(err).Should(Succeed())
-
-			_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "list.txt", "blockeddomain.com")
-			Expect(err).Should(Succeed())
 		})
 
 		Context("when the schedule is active right now", func() {
@@ -861,7 +827,8 @@ var _ = Describe("Domain blocking functionality", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blockeddomain.com
 					  schedules:
 					    now:
 					      weekdays: [%s, %s]
@@ -898,7 +865,8 @@ var _ = Describe("Domain blocking functionality", func() {
 					blocking:
 					  denylists:
 					    ads:
-					      - http://httpserver:8080/list.txt
+					      - |
+					        blockeddomain.com
 					  schedules:
 					    not-now:
 					      weekdays: [%s]
@@ -932,14 +900,6 @@ var _ = Describe("Domain blocking functionality", func() {
 			)
 			Expect(err).Should(Succeed())
 
-			_, err = createHTTPServerContainer(ctx, "httpserver1", e2eNet, "deny.txt",
-				"blockeddomain.com", "social.example.com")
-			Expect(err).Should(Succeed())
-
-			_, err = createHTTPServerContainer(ctx, "httpserver2", e2eNet, "allow.txt",
-				"social.example.com")
-			Expect(err).Should(Succeed())
-
 			blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 				log:
 				  level: warn
@@ -950,10 +910,13 @@ var _ = Describe("Domain blocking functionality", func() {
 				blocking:
 				  denylists:
 				    ads:
-				      - http://httpserver1:8080/deny.txt
+				      - |
+				        blockeddomain.com
+				        social.example.com
 				  allowlists:
 				    exceptions:
-				      - http://httpserver2:8080/allow.txt
+				      - |
+				        social.example.com
 				  clientGroupsBlock:
 				    default:
 				      - ads

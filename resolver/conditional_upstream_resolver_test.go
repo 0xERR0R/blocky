@@ -218,6 +218,49 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 		})
 	})
 
+	Describe("Ancestors of mapped domains in arpa", func() {
+		BeforeEach(func() {
+			sutConfig.Mapping.Upstreams["0.0.10.In-Addr.Arpa"] = sutConfig.Mapping.Upstreams["other.box"]
+			sutConfig.Mapping.Upstreams[`nas\.floor.home.arpa`] = sutConfig.Mapping.Upstreams["other.box"]
+			sutConfig.Mapping.Upstreams["nas.floor.internal.box"] = sutConfig.Mapping.Upstreams["other.box"]
+			sutConfig.Rewrite = map[string]string{
+				"fritz.lan.home.arpa": "fritz.box",
+				"lab.home.arpa":       "internal.box",
+			}
+		})
+
+		DescribeTable("marks a query passed on to the next resolver for an ancestor as one for an existing name",
+			func(qName string, hasLocalRecords bool) {
+				_, err := sut.Resolve(ctx, newRequest(qName, PTR))
+				Expect(err).Should(Succeed())
+				m.AssertExpectations(GinkgoT())
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(Equal(hasLocalRecords))
+			},
+			Entry("an ancestor", "0.10.in-addr.arpa.", true),
+			Entry("an ancestor in upper case", "0.10.IN-ADDR.ARPA.", true),
+			Entry("a sibling of an ancestor", "1.10.in-addr.arpa.", false),
+			Entry("a rewrite key", "fritz.lan.home.arpa.", true),
+			Entry("an ancestor of a rewrite key", "lan.home.arpa.", true),
+			Entry("a sibling of a rewrite key", "other.lan.home.arpa.", false),
+			Entry("the parent of a domain with an escaped dot", "home.arpa.", true),
+			Entry("a name split at an escaped dot", "floor.home.arpa.", false),
+			Entry("between a rewrite key and a mapped domain below its target", "floor.lab.home.arpa.", true),
+			Entry("below a rewrite key, above no mapped domain", "other.lab.home.arpa.", false),
+		)
+
+		It("sends a query for a mapped domain below a rewrite target, asked for below the key, to its upstream", func() {
+			Expect(sut.Resolve(ctx, newRequest("nas.floor.lab.home.arpa.", A))).
+				Should(BeDNSRecord("nas.floor.lab.home.arpa.", A, "192.192.192.192"))
+			Expect(m.Calls).Should(BeEmpty())
+		})
+
+		It("still sends a query for the mapped domain to its upstream", func() {
+			Expect(sut.Resolve(ctx, newRequest("1.0.0.10.in-addr.arpa.", A))).
+				Should(BeDNSRecord("1.0.0.10.in-addr.arpa.", A, "192.192.192.192"))
+			Expect(m.Calls).Should(BeEmpty())
+		})
+	})
+
 	When("upstream is invalid", func() {
 		It("succeeds with bootstrap resolver during construction", func() {
 			b := newTestBootstrap(ctx, &dns.Msg{Rcode: dns.RcodeServerFailure})
@@ -312,6 +355,8 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 						))
 
 				Expect(*seen).Should(Equal("www.source.test."))
+				// the name is in a mapped zone: the rest of the chain must not deny it
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeTrue())
 			})
 		})
 
@@ -322,16 +367,150 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 				sutConfig.Rewrite = map[string]string{"source.test": "broken.box"}
 			})
 
-			It("should ask the next resolver with the original name", func() {
+			It("should ask the next resolver with the original name, and return its answer", func() {
 				var seen *string
 
 				m, seen = newRecordingResolver(A, "192.192.192.192")
 				sut.Next(m)
 
 				Expect(sut.Resolve(ctx, newRequest("www.source.test.", A))).
-					Should(HaveResponseType(ResponseTypeRESOLVED))
+					Should(SatisfyAll(
+						BeDNSRecord("www.source.test.", A, "192.192.192.192"),
+						HaveResponseType(ResponseTypeRESOLVED),
+					))
 
 				Expect(*seen).Should(Equal("www.source.test."))
+				// a failure doesn't say whether the name exists
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeFalse())
+			})
+		})
+
+		When("the mapped upstream of a locally-served zone fails and fallbackUpstream is set", func() {
+			var answer atomic.Pointer[func(*dns.Msg) *dns.Msg]
+
+			// answerWith makes the mapped upstream answer every query with what fn returns for it
+			answerWith := func(fn func(*dns.Msg) *dns.Msg) { answer.Store(&fn) }
+
+			// rcode returns what the mapped upstream answers every query with: a reply with rcode and nothing else
+			rcode := func(rcode int) func(*dns.Msg) *dns.Msg {
+				return func(*dns.Msg) *dns.Msg {
+					m := new(dns.Msg)
+					m.Rcode = rcode
+
+					return m
+				}
+			}
+
+			BeforeEach(func() {
+				answerWith(rcode(dns.RcodeServerFailure))
+
+				upstream := NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+					return (*answer.Load())(request)
+				})
+
+				started := upstream.Start()
+
+				sutConfig.FallbackUpstream = true
+				sutConfig.Mapping.Upstreams["lan"] = []config.Upstream{started}
+				sutConfig.Mapping.Upstreams["test"] = []config.Upstream{started}
+				sutConfig.Rewrite = map[string]string{"home.arpa": "lan"}
+			})
+
+			JustBeforeEach(func() {
+				sudn := NewSpecialUseDomainNamesResolver(config.SUDN{Enable: true})
+				sudn.Next(m)
+				sut.Next(sudn)
+			})
+
+			DescribeTable("passes the failure on rather than the zone's negative answer, and the answer once it recovers",
+				func(failure func(*dns.Msg) *dns.Msg, expectFailure func(*Response, error)) {
+					answerWith(failure)
+
+					expectFailure(sut.Resolve(ctx, newRequest("nas.home.arpa.", A)))
+
+					answerWith(func(request *dns.Msg) *dns.Msg {
+						response, _ := util.NewMsgWithAnswer(request.Question[0].Name, 300, A, "192.168.178.5")
+
+						return response
+					})
+
+					Expect(sut.Resolve(ctx, newRequest("nas.home.arpa.", A))).Should(SatisfyAll(
+						BeDNSRecord("nas.home.arpa.", A, "192.168.178.5"),
+						HaveResponseType(ResponseTypeCONDITIONAL),
+					))
+
+					// the zone's negative answer was made, but never left the resolver
+					Expect(m.Calls).Should(BeEmpty())
+				},
+				Entry("SERVFAIL", rcode(dns.RcodeServerFailure), func(resp *Response, err error) {
+					Expect(err).Should(Succeed())
+					Expect(resp).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCONDITIONAL),
+						HaveReturnCode(dns.RcodeServerFailure),
+						HaveNoAnswer(),
+						WithTransform(ToAuthority, BeEmpty()),
+					))
+					Expect(resp.Res.Question[0].Name).Should(Equal("nas.home.arpa."))
+				}),
+				Entry("REFUSED", rcode(dns.RcodeRefused), func(resp *Response, err error) {
+					Expect(err).Should(Succeed())
+					Expect(resp).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeCONDITIONAL),
+						HaveReturnCode(dns.RcodeRefused),
+						WithTransform(ToAuthority, BeEmpty()),
+					))
+				}),
+				Entry("no reply", func(*dns.Msg) *dns.Msg { return nil }, func(_ *Response, err error) {
+					Expect(err).Should(HaveOccurred())
+				}),
+			)
+
+			It("passes on the negative answer without SOA of a special-use name outside those zones", func() {
+				answerWith(rcode(dns.RcodeServerFailure))
+
+				Expect(sut.Resolve(ctx, newRequest("nas.test.", A))).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeSPECIAL),
+					HaveReturnCode(dns.RcodeNameError),
+					WithTransform(ToAuthority, BeEmpty()),
+				))
+			})
+
+			It("passes on the zone's negative answer when the mapped upstream says the name doesn't exist", func() {
+				answerWith(rcode(dns.RcodeNameError))
+
+				Expect(sut.Resolve(ctx, newRequest("nas.home.arpa.", A))).Should(SatisfyAll(
+					HaveResponseType(ResponseTypeSPECIAL),
+					HaveReturnCode(dns.RcodeNameError),
+					HaveSOARecord(sudnNegativeTTL, sudnNegativeTTL),
+				))
+			})
+		})
+
+		When("the mapped upstream answers NXDOMAIN and fallbackUpstream is set", func() {
+			BeforeEach(func() {
+				nxUpstream := NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) (response *dns.Msg) {
+					response = new(dns.Msg)
+					response.SetRcode(request, dns.RcodeNameError)
+
+					return response
+				})
+
+				sutConfig.FallbackUpstream = true
+				sutConfig.Mapping.Upstreams["nx.box"] = []config.Upstream{nxUpstream.Start()}
+				sutConfig.Rewrite = map[string]string{"source.test": "nx.box"}
+			})
+
+			It("asks the next resolver without marking the name as one with local records", func() {
+				var seen *string
+
+				m, seen = newRecordingResolver(A, "192.192.192.192")
+				sut.Next(m)
+
+				_, err := sut.Resolve(ctx, newRequest("www.source.test.", A))
+				Expect(err).Should(Succeed())
+
+				Expect(*seen).Should(Equal("www.source.test."))
+				Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(BeFalse())
 			})
 		})
 

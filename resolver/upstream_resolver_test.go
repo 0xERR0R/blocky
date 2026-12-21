@@ -794,6 +794,126 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 			)
 		})
 
+		// "When an OPT RR is included within any DNS message, it MUST be the only OPT RR in that
+		// message" (RFC 6891 §6.1.1). A reader takes one of two by their order: such a message is no
+		// reply, before a client subnet is read in it and before a record is taken out of it.
+		Describe("by its OPT records", func() {
+			record := func(address string) *dns.OPT {
+				opt := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}}
+				opt.SetUDPSize(1232)
+				opt.Option = []dns.EDNS0{&dns.EDNS0_SUBNET{
+					Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, SourceScope: 24, Address: net.ParseIP(address).To4(),
+				}}
+
+				return opt
+			}
+
+			// over returns the resolver of an upstream that sends what reply returns over transport
+			over := func(transport string, reply func(request *dns.Msg) *dns.Msg) *UpstreamResolver {
+				switch transport {
+				case "DoT":
+					sutConfig.Upstream = NewMockDoTUpstreamServer().WithAnswerFn(reply).Start()
+					sut := newUpstreamResolverUnchecked(sutConfig, nil)
+					sut.upstreamClient.(*dnsUpstreamClient).tcpClient.TLSConfig.InsecureSkipVerify = true
+					DeferCleanup(sut.upstreamClient.Close)
+
+					return sut
+				case "DoH":
+					sutConfig.Upstream = newTestDOHUpstreamReplying(reply)
+					sut := newUpstreamResolverUnchecked(sutConfig, nil)
+					sut.upstreamClient.(*httpUpstreamClient).client.Transport.(*http.Transport).
+						TLSClientConfig.InsecureSkipVerify = true
+
+					return sut
+				case "DoQ":
+					sutConfig.Upstream = NewMockDoQUpstreamServer().WithReply(reply).Start()
+					sut := newUpstreamResolverUnchecked(sutConfig, nil)
+					sut.upstreamClient.(*quicUpstreamClient).tlsConfig.InsecureSkipVerify = true
+
+					return sut
+				}
+
+				// over UDP, and over TCP then: a message over UDP that is no reply is asked for again
+				sutConfig.Upstream = newMockTCPUDPUpstreamServer(reply, reply).Start()
+
+				return newUpstreamResolverUnchecked(sutConfig, nil)
+			}
+
+			DescribeTable("a message with two is no reply, whichever of them has the client subnet of the query",
+				func(transport string, withOPT, withSubnet bool) {
+					for _, subnets := range [][]string{{"192.0.2.0", "198.51.100.0"}, {"198.51.100.0", "192.0.2.0"}} {
+						sut := over(transport, replyWith(func(reply *dns.Msg) {
+							reply.Extra = []dns.RR{record(subnets[0]), record(subnets[1])}
+						}))
+
+						request := newRequest("example.com.", A)
+						if withOPT {
+							request.Req.SetEdns0(1232, false)
+						}
+
+						if withSubnet {
+							util.SetEdns0Option(request.Req, &dns.EDNS0_SUBNET{
+								Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP("192.0.2.0").To4(),
+							})
+						}
+
+						_, err := sut.Resolve(ctx, request)
+						Expect(err).Should(notTheReply)
+					}
+				},
+				Entry("over UDP and TCP, to a query with the client subnet of one of them", "UDP", true, true),
+				Entry("over UDP and TCP, to a query with an OPT record and no client subnet", "UDP", true, false),
+				Entry("over UDP and TCP, to a query without an OPT record", "UDP", false, false),
+				Entry("over DoT, to a query with the client subnet of one of them", "DoT", true, true),
+				Entry("over DoT, to a query with an OPT record and no client subnet", "DoT", true, false),
+				Entry("over DoT, to a query without an OPT record", "DoT", false, false),
+				Entry("over DoH, to a query with the client subnet of one of them", "DoH", true, true),
+				Entry("over DoH, to a query with an OPT record and no client subnet", "DoH", true, false),
+				Entry("over DoH, to a query without an OPT record", "DoH", false, false),
+				Entry("over DoQ, to a query with the client subnet of one of them", "DoQ", true, true),
+				Entry("over DoQ, to a query with an OPT record and no client subnet", "DoQ", true, false),
+				Entry("over DoQ, to a query without an OPT record", "DoQ", false, false),
+			)
+
+			// "The OPT RR MAY be placed anywhere within the additional data section", and in no other:
+			// there it is no OPT record of the message to any reader, and it would be kept and passed
+			// on with the answer ("OPT RRs MUST NOT be cached, forwarded")
+			DescribeTable("a message with one outside its additional section is no reply, with one in it or without",
+				func(transport string, inAnswer bool) {
+					for _, beside := range []bool{true, false} {
+						sut := over(transport, replyWith(func(reply *dns.Msg) {
+							if inAnswer {
+								reply.Answer = append(reply.Answer, record("198.51.100.0"))
+							} else {
+								reply.Ns = append(reply.Ns, record("198.51.100.0"))
+							}
+
+							if beside {
+								reply.Extra = []dns.RR{record("192.0.2.0")}
+							}
+						}))
+
+						request := newRequest("example.com.", A)
+						request.Req.SetEdns0(1232, false)
+						util.SetEdns0Option(request.Req, &dns.EDNS0_SUBNET{
+							Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP("192.0.2.0").To4(),
+						})
+
+						_, err := sut.Resolve(ctx, request)
+						Expect(err).Should(notTheReply)
+					}
+				},
+				Entry("over UDP and TCP, in the answer section", "UDP", true),
+				Entry("over UDP and TCP, in the authority section", "UDP", false),
+				Entry("over DoT, in the answer section", "DoT", true),
+				Entry("over DoT, in the authority section", "DoT", false),
+				Entry("over DoH, in the answer section", "DoH", true),
+				Entry("over DoH, in the authority section", "DoH", false),
+				Entry("over DoQ, in the answer section", "DoQ", true),
+				Entry("over DoQ, in the authority section", "DoQ", false),
+			)
+		})
+
 		DescribeTable("over DoQ, a message that does not fit the query is no reply",
 			func(change func(reply *dns.Msg)) {
 				mockUpstream := NewMockDoQUpstreamServer().WithReply(replyWith(change))
@@ -959,9 +1079,11 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 			util.SetEdns0Option(query, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, Address: net.IPv4zero.To4()})
 
 			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](sentTo(query, net.ParseIP("2001:db8::53")))).Should(Equal(
-				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 2, Address: net.IPv6zero}))
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 2, Address: net.IPv6zero},
+			))
 			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](sentTo(query, net.ParseIP("192.0.2.53")))).Should(Equal(
-				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, Address: net.IPv4zero.To4()}))
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, Address: net.IPv4zero.To4()},
+			))
 
 			util.SetEdns0Option(query, &dns.EDNS0_SUBNET{
 				Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP("192.0.2.0").To4(),
