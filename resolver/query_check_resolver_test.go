@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"net"
 
 	. "github.com/0xERR0R/blocky/helpertest"
 	"github.com/0xERR0R/blocky/log"
@@ -84,6 +85,20 @@ var _ = Describe("QueryCheckResolver", func() {
 			query.IsEdns0().SetVersion(1)
 			query.Extra = append(query.Extra, dns.Copy(query.IsEdns0()))
 		}, dns.RcodeFormatError),
+		Entry("FORMERR for more than one client subnet option (RFC 6891 §6.1.2, §7)", func(query *dns.Msg) {
+			query.SetEdns0(1232, true)
+			query.IsEdns0().Option = []dns.EDNS0{
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.IPv4(192, 0, 2, 0).To4()},
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.IPv4(192, 0, 2, 0).To4()},
+			}
+		}, dns.RcodeFormatError),
+		Entry("BADVERS for more than one client subnet option in another EDNS version", func(query *dns.Msg) {
+			query.SetEdns0(1232, true)
+			query.IsEdns0().SetVersion(1)
+			query.IsEdns0().Option = []dns.EDNS0{
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1}, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1},
+			}
+		}, dns.RcodeBadVers),
 	)
 
 	DescribeTable("passes a query on",
@@ -96,5 +111,12 @@ var _ = Describe("QueryCheckResolver", func() {
 		},
 		Entry("without an OPT record", func(*dns.Msg) {}),
 		Entry("with EDNS version 0", func(query *dns.Msg) { query.SetEdns0(1232, true) }),
+		Entry("with one client subnet option beside another option", func(query *dns.Msg) {
+			query.SetEdns0(1232, true)
+			query.IsEdns0().Option = []dns.EDNS0{
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.IPv4(192, 0, 2, 0).To4()},
+				&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART},
+			}
+		}),
 	)
 })

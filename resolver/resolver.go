@@ -66,6 +66,19 @@ func newRequestWithClientID(question string, rType dns.Type, ip, requestClientID
 	}
 }
 
+// requestFor returns the request that a resolver makes on behalf of the client of request,
+// for another question: the client's query with that question, with its flags and its OPT
+// record, for the same client. request itself is not changed.
+func requestFor(request *model.Request, question dns.Question) *model.Request {
+	query := request.Req.Copy()
+	query.Question = []dns.Question{question}
+
+	onBehalf := *request
+	onBehalf.Req = query
+
+	return &onBehalf
+}
+
 // Resolver generic interface for all resolvers
 type Resolver interface {
 	config.Configurable
