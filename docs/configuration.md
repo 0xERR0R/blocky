@@ -1669,13 +1669,11 @@ A query with an ECS option that is not used is refused
 ([RFC 7871 §7.5](https://www.rfc-editor.org/rfc/rfc7871#section-7.5)): when an `ecs` option is set, `ecs.forward` is
 not, and the option names another network than the one of the client's address. The client's address is the one
 that the query came from, or the address of the option itself when `ecs.useAsClient` took it. The reply is REFUSED,
-whatever would have answered the query. It has the response type `ECSREFUSED` in the [query log](#query-logging),
-the [metrics](#prometheus) and the [statistics](#statistics), and the extended error "Prohibited" with
-[`ede.enable`](#deliver-ede-codes-as-edns0-option); the query counts for the
-[rate limit](#rate-limiting-per-client-ip). Not refused are an option with a prefix length of 0, an option with a
-prefix and no address bits, and an option for a network that holds the client's address. When no `ecs` option is
-set, the option is ignored. A forwarder in front of blocky that sends the subnets of its own clients needs
-`ecs.forward`.
+whatever would have answered the query: it is one of the [queries that Blocky refuses](#queries-that-blocky-refuses),
+with the response type `ECSREFUSED` in the [statistics](#statistics). Not refused are an option with a prefix length
+of 0, an option with a prefix and no address bits, and an option for a network that holds the client's address. When
+no `ecs` option is set, the option is ignored. A forwarder in front of blocky that sends the subnets of its own
+clients needs `ecs.forward`.
 
 A query that goes to the upstream with an ECS option, the client's own or the one that a mask sets, gets an answer
 that the upstream may give for that subnet only. The [cache](#caching) keeps an answer for the network that it is
@@ -2309,10 +2307,15 @@ A query that Blocky does not serve is refused, on every listener, with the RCODE
   meaning, so none of them is the subnet that the query is for
   ([RFC 6891 §6.1.2](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.2),
   [§7](https://www.rfc-editor.org/rfc/rfc6891#section-7))
+- REFUSED for a query with an [ECS option that is not used](#edns-client-subnet-options)
+  ([RFC 7871 §7.5](https://www.rfc-editor.org/rfc/rfc7871#section-7.5)), if none of the above holds: the reply has
+  that option with a scope of 0
 
-Such a query is not resolved, and no upstream is asked for it. It takes a token of the
-[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given
-above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+Such a query is not resolved, and no upstream is asked for it, whatever it asks for: it is refused before `filtering`,
+`fqdnOnly` or the [health check name](#healthcheck) reply to it. It takes a token of the
+[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`, or as `ECSREFUSED`
+for an ECS option that is not used. Its reply is given above the query log and the metrics, like that of `filtering`
+and `fqdnOnly`, and has no [extended DNS error](#deliver-ede-codes-as-edns0-option), also with `ede.enable`.
 
 ## Healthcheck
 

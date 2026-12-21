@@ -83,25 +83,101 @@ var _ = Describe("A query with an ECS option that is not used", func() {
 		Entry("a name that blocky answers itself", "local.example."),
 	)
 
-	// RFC 8914 §4.19, Prohibited: a resolver "can annotate its REFUSED message with this code" for
-	// a client that it does not serve, and "local policy" is one of the examples
-	It("says why with the extended error Prohibited when ede.enable is on", func(ctx context.Context) {
+	var (
+		thisHost  = net.IPv4(127, 0, 0, 1)
+		otherHost = net.IPv4(198, 51, 100, 7)
+	)
+
+	// many queries a second for each address: what is refused takes a token like any query
+	limited := func(cfg *config.Config) {
+		cfg.RateLimit.Enable = true
+		cfg.RateLimit.Rate = 100
+		cfg.RateLimit.Burst = 100
+		Expect(cfg.RateLimit.ValidateForTest()).Should(Succeed())
+	}
+
+	// newServer returns a server with a mask and what adapt sets, for overDNS and overDoH
+	newServer := func(ctx context.Context, adapt func(cfg *config.Config)) *Server {
 		cfg := newConfig()
+		cfg.Ports.DNS = config.ListenConfig{freeDNSAddress(ctx)}
 		cfg.ECS.IPv4Mask = 24
-		cfg.EDE.Enable = true
+		adapt(cfg)
 
-		r := serveUDP(ctx, cfg)(queryWith("www.example.", "198.51.100.0/24"))
+		srv, err := NewServer(ctx, cfg)
+		Expect(err).Should(Succeed())
+		DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
 
-		Expect(r.Rcode).Should(Equal(dns.RcodeRefused))
-		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(HaveValue(SatisfyAll(
-			HaveField("InfoCode", dns.ExtendedErrorCodeProhibited),
-			HaveField("ExtraText", "ECS option not used"),
-		)))
-		Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](r)).Should(HaveValue(HaveField("SourceScope", uint8(0))))
+		return srv
+	}
+
+	// RFC 7871 §7.5 has the query dropped for its option, whatever it asks for. With a rate
+	// limit the health check name from this host is a probe on a DNS listener, and no probe
+	// over DoH or from another address.
+	DescribeTable("is refused before a resolver replies to it on its own, on a DNS listener and over DoH",
+		func(ctx context.Context, from net.IP, name string, qType uint16, adapt func(cfg *config.Config)) {
+			srv := newServer(ctx, adapt)
+
+			for _, ask := range []asker{overDNS, overDoH} {
+				q := queryWith(name, "203.0.113.0/24")
+				q.Question[0].Qtype = qType
+
+				r := ask(ctx, srv, from, q)
+
+				Expect(r).ShouldNot(BeNil())
+				Expect(r.Rcode).Should(Equal(dns.RcodeRefused))
+				Expect(r.Answer).Should(BeEmpty())
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](r)).Should(
+					HaveValue(HaveField("SourceScope", uint8(0))),
+				)
+			}
+
+			Expect(asked.Load()).Should(BeZero())
+		},
+		Entry("the health check name", otherHost, "healthcheck.blocky.", dns.TypeA, func(*config.Config) {}),
+		Entry("a name below the health check name",
+			otherHost, "probe.healthcheck.blocky.", dns.TypeA, func(*config.Config) {}),
+		Entry("the health check name from this host, with a rate limit",
+			thisHost, "healthcheck.blocky.", dns.TypeA, limited),
+		Entry("the health check name from another address, with a rate limit",
+			otherHost, "healthcheck.blocky.", dns.TypeA, limited),
+		Entry("a type that filtering drops", otherHost, "www.example.", dns.TypeMX, func(cfg *config.Config) {
+			cfg.Filtering.QueryTypes = config.NewQTypeSet(dns.Type(dns.TypeMX))
+		}),
+		Entry("a name of one label, with fqdnOnly", otherHost, "printer.", dns.TypeA, func(cfg *config.Config) {
+			cfg.FQDNOnly.Enable = true
+		}),
+	)
+
+	// RFC 6891 §6.1.2: the order of options has no meaning, so a record with two of them names no
+	// subnet that could be used or not
+	It("is left to the query check when it has more than one option: FORMERR", func(ctx context.Context) {
+		srv := newServer(ctx, func(*config.Config) {})
+
+		for _, name := range []string{"www.example.", "healthcheck.blocky."} {
+			q := queryWith(name, "203.0.113.0/24")
+			second := queryWith(name, "192.0.2.0/24").IsEdns0().Option
+			q.IsEdns0().Option = append(q.IsEdns0().Option, second...)
+
+			r := overDNS(ctx, srv, otherHost, q)
+
+			Expect(r.Rcode).Should(Equal(dns.RcodeFormatError))
+			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](r)).Should(BeNil())
+		}
 	})
 
-	// the query log and the metrics are above it and show a refusal as any other reply
-	It("is refused right below the metrics and right above the resolvers that answer a name", func(ctx context.Context) {
+	// The reply is given above the resolver that adds an extended error, as that of the query
+	// check, of filtering and of fqdnOnly is.
+	It("has no extended error, also when ede.enable is on", func(ctx context.Context) {
+		srv := newServer(ctx, func(cfg *config.Config) { cfg.EDE.Enable = true })
+
+		r := overDNS(ctx, srv, otherHost, queryWith("www.example.", "203.0.113.0/24"))
+
+		Expect(r.Rcode).Should(Equal(dns.RcodeRefused))
+		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(BeNil())
+	})
+
+	// the rate limit and the lookup of the client's name are above it, as for the query check
+	It("is refused right below the query check, above every resolver that replies", func(ctx context.Context) {
 		cfg := newConfig()
 
 		bootstrap, err := resolver.NewBootstrap(ctx, cfg)
@@ -116,8 +192,8 @@ var _ = Describe("A query with an ECS option that is not used", func() {
 
 		at := slices.Index(order, "ecs_refusal")
 		Expect(at).Should(BeNumerically(">", 0))
-		Expect(order[at-1]).Should(Equal("metrics"))
-		Expect(order[at+1]).Should(Equal("custom_dns"))
+		Expect(order[at-1]).Should(Equal("query_check"))
+		Expect(order[at+1]).Should(Equal("health_check"))
 		Expect(slices.Index(order, "rate-limiting")).Should(BeNumerically("<", at))
 	})
 

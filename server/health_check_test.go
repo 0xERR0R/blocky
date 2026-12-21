@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"net"
 	"net/http"
@@ -53,36 +52,6 @@ var _ = Describe("The health check name", func() {
 		otherQuery = func() *dns.Msg { return util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA)) }
 	)
 
-	// what a DNS listener hands a query from the address to, without the socket
-	overDNS := func(_ context.Context, srv *Server, from net.IP, q *dns.Msg) *dns.Msg {
-		w := &benchResponseWriter{client: &net.UDPAddr{IP: from, Port: 40000}}
-		srv.dnsServers[0].Handler.ServeDNS(w, q)
-
-		return w.response
-	}
-
-	// nil for a response without a DNS message
-	overDoH := func(ctx context.Context, srv *Server, from net.IP, q *dns.Msg) *dns.Msg {
-		raw, err := q.Pack()
-		Expect(err).Should(Succeed())
-
-		post := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", bytes.NewReader(raw))
-		post.Header.Set(contentTypeHeader, dnsContentType)
-		post.RemoteAddr = net.JoinHostPort(from.String(), "40000")
-
-		answer := httptest.NewRecorder()
-		srv.dohPostRequestHandler(answer, post)
-
-		if answer.Header().Get(contentTypeHeader) != dnsContentType {
-			return nil
-		}
-
-		r := new(dns.Msg)
-		Expect(r.Unpack(answer.Body.Bytes())).Should(Succeed())
-
-		return r
-	}
-
 	newServer := func(ctx context.Context, adapt func(cfg *config.Config)) *Server {
 		cfg := testConfig(upstream.Start())
 		cfg.Ports.DNS = config.ListenConfig{freeDNSAddress(ctx)}
@@ -103,8 +72,6 @@ var _ = Describe("The health check name", func() {
 		cfg.RateLimit.Allowlist = []string{allowed.String()}
 		Expect(cfg.RateLimit.ValidateForTest()).Should(Succeed())
 	}
-
-	type asker = func(context.Context, *Server, net.IP, *dns.Msg) *dns.Msg
 
 	DescribeTable("is answered over DoH too, and no upstream is asked for it",
 		func(ctx context.Context, from net.IP) {

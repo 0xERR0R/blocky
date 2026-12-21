@@ -53,17 +53,14 @@ func (t ResponseType) ToExtendedErrorCode() uint16 {
 	// that option in place. This is the code for a BOGUS response without one.
 	case ResponseTypeBOGUS:
 		return dns.ExtendedErrorCodeDNSBogus
-	// RFC 8914 §4.19: a query that is refused by local policy
-	case ResponseTypeECSREFUSED:
-		return dns.ExtendedErrorCodeProhibited
 	case ResponseTypeFILTERED:
 		return dns.ExtendedErrorCodeFiltered
 	case ResponseTypeSPECIAL:
 		return dns.ExtendedErrorCodeFiltered
 	case ResponseTypeSYNTHESIZED:
 		return dns.ExtendedErrorCodeForgedAnswer
-	// the RCODE of the refusal says why
-	case ResponseTypeREJECTED:
+	// the RCODE of the refusal says why: for ECSREFUSED it is the REFUSED of RFC 7871 §7.5
+	case ResponseTypeREJECTED, ResponseTypeECSREFUSED:
 		return dns.ExtendedErrorCodeOther
 	default:
 		return dns.ExtendedErrorCodeOther

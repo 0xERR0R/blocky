@@ -88,8 +88,8 @@ func (r *ECSClientResolver) LogConfig(logger *logrus.Entry) {
 }
 
 // ECSRefusalResolver refuses a request whose EDNS Client Subnet option is not used (see
-// unusedOption). It is below the resolvers that count and log a query, and above every resolver
-// that answers one.
+// unusedOption), whatever would reply to it: it is right below the query check, above every
+// resolver that replies to a query. The health check at the head of the chain asks its rule.
 type ECSRefusalResolver struct {
 	configurable[*config.ECS]
 	NextResolver
