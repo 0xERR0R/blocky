@@ -35,7 +35,7 @@ type LogEntry struct {
 // Every target logs it unconditionally, like the client IP and the instance:
 // the transport is a property of how the query reached blocky, not of the
 // query's content, so queryLog.fields does not control it. dnstap renders it
-// as its own socket_protocol (UDP/TCP) instead.
+// as its own socket_protocol (UDP, TCP, DOT or DOH) instead.
 func (e *LogEntry) Transport() string {
 	return strings.ToLower(e.SocketProtocol.String())
 }

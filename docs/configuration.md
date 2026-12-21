@@ -1463,7 +1463,9 @@ You can choose which information from processed DNS request and response should 
 !!! note
     The transport a query arrived on — `udp`, `tcp`, `tls` (DNS over TLS), `http`, `https` (DNS over HTTP(S)) or
     `http3` (DNS over HTTP/3) — is logged unconditionally, like the instance; `fields` does not control it. dnstap
-    records it as its own `socket_protocol` (UDP or TCP), the socket the query actually rode on.
+    records the transport as its own `socket_protocol`: DNS over TLS as `DOT`, DNS over HTTPS (including HTTP/3) as
+    `DOH`, and plain DNS as `UDP`/`TCP`. Plaintext HTTP is reported as `DOH` because the DNS message format is
+    identical to RFC 8484 (DOH). Synthetic API queries fall back to `TCP`.
 
 Configuration parameters:
 
