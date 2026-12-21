@@ -621,6 +621,10 @@ func createQueryResolver(
 	}
 
 	r := resolver.Chain(
+		// The health check name: without a rate limit for every query, with one for a probe alone,
+		// a query to a DNS listener from this host or the allowlist. Unreal source addresses can
+		// fill the limiter's bucket store, and a Blocky that serves must not fail its probe then.
+		resolver.NewProbeResolver(cfg.RateLimit),
 		resolver.NewStatsResolver(ctx, cfg.Statistics),
 		// stays above the ECS and client-name lookups: its bucket key must remain the
 		// connection's source IP. Keyed on the ECS address instead (ecs.useAsClient), the
@@ -641,6 +645,9 @@ func createQueryResolver(
 		// with filtering and fqdnOnly, which answer on their own as it does: a refusal takes a
 		// token of the rate limit and is recorded under the client's name
 		resolver.NewQueryCheckResolver(),
+		// with a rate limit, the health check name for every query that is no probe: counted and
+		// limited like any query
+		resolver.NewHealthCheckResolver(),
 		resolver.NewFilteringResolver(cfg.Filtering),
 		resolver.NewFQDNOnlyResolver(cfg.FQDNOnly),
 		resolver.NewEDEResolver(cfg.EDE),
@@ -679,9 +686,6 @@ func (s *Server) registerDNSHandlers(ctx context.Context) {
 		handler := server.Handler.(*dns.ServeMux)
 		handler.HandleFunc(".", func(w dns.ResponseWriter, m *dns.Msg) {
 			s.OnRequest(ctx, w, m)
-		})
-		handler.HandleFunc("healthcheck.blocky", func(w dns.ResponseWriter, m *dns.Msg) {
-			s.OnHealthCheck(ctx, w, m)
 		})
 	}
 }
@@ -947,7 +951,6 @@ func newRequestFromDNS(ctx context.Context, rw dns.ResponseWriter, msg *dns.Msg)
 func newRequestFromHTTP(
 	ctx context.Context, req *http.Request, msg *dns.Msg, trusted ...*net.IPNet,
 ) (context.Context, *model.Request) {
-	protocol := model.RequestProtocolTCP
 	clientIP := util.HTTPClientIP(req, trusted...)
 
 	clientID := strings.ToValidUTF8(chi.URLParam(req, "clientID"), "")
@@ -955,7 +958,17 @@ func newRequestFromHTTP(
 		clientID = extractClientIDFromHost(req.Host)
 	}
 
-	return newRequest(ctx, clientIP, clientID, protocol, msg)
+	return newHTTPRequest(ctx, clientIP, clientID, msg)
+}
+
+// newHTTPRequest returns the request of a query that came over HTTP: by DoH or the API.
+func newHTTPRequest(
+	ctx context.Context, clientIP net.IP, clientID string, msg *dns.Msg,
+) (context.Context, *model.Request) {
+	ctx, request := newRequest(ctx, clientIP, clientID, model.RequestProtocolTCP, msg)
+	request.FromHTTP = true
+
+	return ctx, request
 }
 
 // OnRequest will be executed if a new DNS request is received
@@ -1088,23 +1101,6 @@ func (s *Server) resolveQuery(
 	query.normalizeResponse(response.Res)
 
 	return response, nil
-}
-
-// OnHealthCheck Handler for docker health check. Just returns OK code without delegating to resolver chain
-func (s *Server) OnHealthCheck(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) {
-	// a query that blocky refuses for its OPT record is answered as for any name
-	if _, refused := resolver.RefusalRcode(request); refused {
-		s.OnRequest(ctx, w, request)
-
-		return
-	}
-
-	resp := new(dns.Msg)
-	resp.SetReply(request)
-	resp.Rcode = dns.RcodeSuccess
-
-	err := w.WriteMsg(resp)
-	util.LogOnError(ctx, "can't write message: ", err)
 }
 
 func resolveClientIPAndProtocol(addr net.Addr) (ip net.IP, protocol model.RequestProtocol) {

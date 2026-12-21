@@ -18,7 +18,9 @@ var _ = Describe("DNS rebinding protection", func() {
 		err    error
 	)
 
-	BeforeEach(func(ctx context.Context) {
+	startUpstream := func(ctx context.Context) {
+		GinkgoHelper()
+
 		e2eNet = getRandomNetwork(ctx)
 
 		_, err = createDNSMokkaContainer(ctx, "moka", e2eNet,
@@ -28,10 +30,11 @@ var _ = Describe("DNS rebinding protection", func() {
 			`A intranet.example.com/NOERROR("A 192.168.1.50 123")`,
 		)
 		Expect(err).Should(Succeed())
-	})
+	}
 
-	When("rebinding protection is enabled with an allowlist", func() {
-		BeforeEach(func(ctx context.Context) {
+	When("rebinding protection is enabled with an allowlist", Ordered, ContinueOnFailure, func() {
+		BeforeAll(func(ctx context.Context) {
+			startUpstream(ctx)
 			blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 				upstreams:
 				  groups:
@@ -91,6 +94,7 @@ var _ = Describe("DNS rebinding protection", func() {
 
 	When("rebinding protection is not configured", func() {
 		BeforeEach(func(ctx context.Context) {
+			startUpstream(ctx)
 			blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 				upstreams:
 				  groups:
@@ -109,6 +113,7 @@ var _ = Describe("DNS rebinding protection", func() {
 
 	When("a conditional upstream serves an internal zone", func() {
 		BeforeEach(func(ctx context.Context) {
+			startUpstream(ctx)
 			_, err = createDNSMokkaContainer(ctx, "moka-cond", e2eNet,
 				`A router.home.lab/NOERROR("A 192.168.2.1 123")`)
 			Expect(err).Should(Succeed())
