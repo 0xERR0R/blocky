@@ -809,6 +809,10 @@ The target resolution in step 2 goes through the regular resolver chain. If
 [rebinding protection](#dns-rebinding-protection) is enabled and the target resolves to a
 private IP via the general upstreams, add the target name to its allowlist.
 
+The query for the target is the client's query with the name of the target: its flags (RD, CD, AD), the DO bit and
+its EDNS options, such as an [ECS option](#edns-client-subnet-options), go to the upstream as they do for a name
+without a CNAME.
+
 The query for the CNAME is answered with what the resolution of the target ends with, as a client gets it that
 follows the CNAME itself ([RFC 6604 §3](https://www.rfc-editor.org/rfc/rfc6604#section-3)):
 
@@ -1663,6 +1667,12 @@ until one of them has expired. Each is an entry of the cache (`caching.maxItemsC
 that a name has: when a full cache drops that list before the answers, the name can keep more for a time, and the
 cache never more than its limit. Prefetching renews an answer with the subnet that it was asked for with, and
 counts the queries that each subnet's answer is given to on their own (`caching.prefetchThreshold`).
+
+An upstream can refuse a query for its client subnet (REFUSED), for example for a prefix that is longer than it takes.
+Blocky then asks that upstream again with an ECS option that has no address, a prefix length of 0
+([RFC 7871 §7.1.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.3)), so that the upstream adds no subnet of
+Blocky's own address either. The answer is one for the queries with that very subnet: for another subnet the upstream
+is asked with it.
 
 A reply of an upstream whose ECS option names another subnet than its query had is not taken
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)), and neither is one with more than one ECS
