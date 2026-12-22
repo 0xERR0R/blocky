@@ -235,7 +235,9 @@ func (s *Server) Query(
 	msg := util.NewMsgWithQuestion(question, qType)
 	clientID := extractClientIDFromHost(serverHost)
 
-	ctx, req := newRequest(ctx, clientIP, clientID, model.RequestProtocolTCP, msg)
+	// The query is issued through the local API/UI, not received on a DNS transport. Log it as
+	// its own protocol type
+	ctx, req := newRequest(ctx, clientIP, clientID, model.RequestProtocolAPI, msg)
 
 	return s.resolve(ctx, req)
 }

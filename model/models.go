@@ -85,6 +85,7 @@ type Response struct {
 // HTTP // is DNS over HTTP (DoH) without TLS
 // HTTPS // is DNS over HTTP (DoH) with TLS
 // HTTP3 // is DNS over HTTP (DoH) over HTTP/3 (QUIC)
+// API // is a synthetic query issued through the local API/UI
 // )
 type RequestProtocol uint8
 

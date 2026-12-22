@@ -273,6 +273,9 @@ func requestProtocol(protocol model.RequestProtocol) (dnstap.SocketProtocol, err
 		// DNS over HTTP/3. DNS over plaintext HTTP has no dnstap socket protocol value,
 		// so we denote it DoH as it follows the same format as DNS over HTTPS.
 		return dnstap.SocketProtocol_DOH, nil
+	case model.RequestProtocolAPI:
+		// synthetic API queries fall back to the dnstap TCP socket protocol
+		return dnstap.SocketProtocol_TCP, nil
 	default:
 		return 0, fmt.Errorf("unsupported request protocol: %s", protocol)
 	}

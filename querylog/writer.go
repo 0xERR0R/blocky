@@ -30,7 +30,7 @@ type LogEntry struct {
 }
 
 // Transport returns the transport the query arrived on, in the lowercase form
-// the log targets render it in ("udp", "tcp", "tls", "http", "https", "http3").
+// the log targets render it in ("udp", "tcp", "tls", "http", "https", "http3", "api").
 //
 // Every target logs it unconditionally, like the client IP and the instance:
 // the transport is a property of how the query reached blocky, not of the

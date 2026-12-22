@@ -6,11 +6,14 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/csv"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -1342,6 +1345,7 @@ var _ = Describe("Running DNS server", func() {
 				Entry("HTTP", model.RequestProtocolHTTP),
 				Entry("HTTPS", model.RequestProtocolHTTPS),
 				Entry("HTTP3", model.RequestProtocolHTTP3),
+				Entry("API", model.RequestProtocolAPI),
 			)
 		})
 
@@ -1448,6 +1452,83 @@ var _ = Describe("Running DNS server", func() {
 			resp, err := sut.Query(ctx, "id-myclient.example.com", net.ParseIP("192.168.178.1"), "google.de.", dns.Type(dns.TypeA))
 			Expect(err).Should(Succeed())
 			Expect(resp).ShouldNot(BeNil())
+		})
+	})
+
+	Describe("API query transport", func() {
+		expectAPIProtocol := func(srv *Server) {
+			response := util.NewMsgWithQuestion("example.com.", A)
+			response.SetReply(response)
+
+			mockResolver := resolver.NewMockChainedResolver(GinkgoT())
+			mockResolver.EXPECT().Resolve(mock.Anything, mock.MatchedBy(func(req *model.Request) bool {
+				return req.Protocol == model.RequestProtocolAPI
+			})).Return(&model.Response{Res: response}, nil).Once()
+			srv.queryResolver = mockResolver
+		}
+
+		When("served directly through Server.Query", func() {
+			It("reaches the resolver chain with the api protocol", func() {
+				srv := newProxyProtocolTestServer(ctx, func(ports *config.Ports) {})
+				expectAPIProtocol(srv)
+
+				resp, err := srv.Query(ctx, "host.example.com", net.ParseIP("192.168.178.1"), "example.com.", dns.Type(dns.TypeA))
+				Expect(err).Should(Succeed())
+				Expect(resp).ShouldNot(BeNil())
+			})
+		})
+
+		When("logging to CSV", func() {
+			It("writes the api transport to the query log", func() {
+				tmpDir := NewTmpFolder("api-csv")
+
+				upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+					response := new(dns.Msg)
+					response.SetReply(request)
+
+					return response
+				}).Start()
+
+				cfg := config.Config{}
+				Expect(defaults.Set(&cfg)).Should(Succeed())
+				cfg.Upstreams.Groups = map[string][]config.Upstream{"default": {upstream}}
+				cfg.Ports.DNS = config.ListenConfig{}
+				cfg.Ports.HTTP = config.ListenConfig{"127.0.0.1:0"}
+				cfg.Ports.HTTPS = config.ListenConfig{}
+				cfg.Ports.TLS = config.ListenConfig{}
+				cfg.Ports.DOHPath = "/dns-query"
+				cfg.QueryLog.Type = config.QueryLogTypeCsv
+				cfg.QueryLog.Target = config.Secret(tmpDir.Path)
+
+				srv, err := NewServer(ctx, &cfg)
+				Expect(err).Should(Succeed())
+				DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
+
+				errChan := make(chan error, 10)
+				go srv.Start(ctx, errChan)
+				Consistently(errChan, "200ms").ShouldNot(Receive())
+
+				_, err = srv.Query(ctx, "host.example.com", net.ParseIP("192.168.178.1"), "example.com.", dns.Type(dns.TypeA))
+				Expect(err).Should(Succeed())
+
+				Eventually(func(g Gomega) {
+					files, err := os.ReadDir(tmpDir.Path)
+					g.Expect(err).Should(Succeed())
+					g.Expect(files).Should(HaveLen(1))
+
+					data, err := os.ReadFile(filepath.Join(tmpDir.Path, files[0].Name()))
+					g.Expect(err).Should(Succeed())
+
+					reader := csv.NewReader(bytes.NewReader(data))
+					reader.Comma = '\t'
+					rows, err := reader.ReadAll()
+					g.Expect(err).Should(Succeed())
+					g.Expect(rows).Should(HaveLen(1))
+					g.Expect(rows[0]).Should(HaveLen(12))
+					g.Expect(rows[0][5]).Should(Equal("example.com."))
+					g.Expect(rows[0][11]).Should(Equal("api"))
+				}, "5s", "100ms").Should(Succeed())
+			})
 		})
 	})
 

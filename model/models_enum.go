@@ -29,11 +29,14 @@ const (
 	// RequestProtocolHTTP3 is a RequestProtocol of type HTTP3.
 	// is DNS over HTTP (DoH) over HTTP/3 (QUIC)
 	RequestProtocolHTTP3
+	// RequestProtocolAPI is a RequestProtocol of type API.
+	// is a synthetic query issued through the local API/UI
+	RequestProtocolAPI
 )
 
 var ErrInvalidRequestProtocol = fmt.Errorf("not a valid RequestProtocol, try [%s]", strings.Join(_RequestProtocolNames, ", "))
 
-const _RequestProtocolName = "TCPUDPTLSHTTPHTTPSHTTP3"
+const _RequestProtocolName = "TCPUDPTLSHTTPHTTPSHTTP3API"
 
 var _RequestProtocolNames = []string{
 	_RequestProtocolName[0:3],
@@ -42,6 +45,7 @@ var _RequestProtocolNames = []string{
 	_RequestProtocolName[9:13],
 	_RequestProtocolName[13:18],
 	_RequestProtocolName[18:23],
+	_RequestProtocolName[23:26],
 }
 
 // RequestProtocolNames returns a list of possible string values of RequestProtocol.
@@ -58,6 +62,7 @@ var _RequestProtocolMap = map[RequestProtocol]string{
 	RequestProtocolHTTP:  _RequestProtocolName[9:13],
 	RequestProtocolHTTPS: _RequestProtocolName[13:18],
 	RequestProtocolHTTP3: _RequestProtocolName[18:23],
+	RequestProtocolAPI:   _RequestProtocolName[23:26],
 }
 
 // String implements the Stringer interface.
@@ -82,6 +87,7 @@ var _RequestProtocolValue = map[string]RequestProtocol{
 	_RequestProtocolName[9:13]:  RequestProtocolHTTP,
 	_RequestProtocolName[13:18]: RequestProtocolHTTPS,
 	_RequestProtocolName[18:23]: RequestProtocolHTTP3,
+	_RequestProtocolName[23:26]: RequestProtocolAPI,
 }
 
 // ParseRequestProtocol attempts to convert a string to a RequestProtocol.

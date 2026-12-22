@@ -595,7 +595,7 @@ This filter assumes `logFormat: text` (the default); with `logFormat: json` the 
 
 ### Metrics
 
-- `blocky_rate_limit_drops_total{protocol="UDP|TCP|TLS|HTTP|HTTPS|HTTP3"}` — counter, incremented on every drop (label cardinality is bounded).
+- `blocky_rate_limit_drops_total{protocol="UDP|TCP|TLS|HTTP|HTTPS|HTTP3|API"}` — counter, incremented on every drop (label cardinality is bounded).
 - `blocky_rate_limit_cap_exhausted_total` — counter, incremented when a new client is dropped because the in-memory bucket store has reached its hard cap. A non-zero value means the store is under sustained pressure from many distinct clients.
 - `blocky_rate_limit_active_buckets` — gauge, current number of in-memory token buckets.
 
@@ -1462,7 +1462,8 @@ You can choose which information from processed DNS request and response should 
 
 !!! note
     The transport a query arrived on — `udp`, `tcp`, `tls` (DNS over TLS), `http`, `https` (DNS over HTTP(S)) or
-    `http3` (DNS over HTTP/3) — is logged unconditionally, like the instance; `fields` does not control it. dnstap
+    `http3` (DNS over HTTP/3) — is logged unconditionally, like the instance; `fields` does not control it. Queries
+    issued through the local API/UI carry the custom transport label `api`. dnstap
     records the transport as its own `socket_protocol`: DNS over TLS as `DOT`, DNS over HTTPS (including HTTP/3) as
     `DOH`, and plain DNS as `UDP`/`TCP`. Plaintext HTTP is reported as `DOH` because the DNS message format is
     identical to RFC 8484 (DOH). Synthetic API queries fall back to `TCP`.

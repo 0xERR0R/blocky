@@ -47,6 +47,7 @@ var _ = Describe("DnstapWriter", func() {
 			Entry("plaintext HTTP is reported as DOH", model.RequestProtocolHTTP, dnstap.SocketProtocol_DOH),
 			Entry("DoH over HTTPS reports DOH", model.RequestProtocolHTTPS, dnstap.SocketProtocol_DOH),
 			Entry("DoH over HTTP/3 reports DOH", model.RequestProtocolHTTP3, dnstap.SocketProtocol_DOH),
+			Entry("synthetic API queries fall back to TCP", model.RequestProtocolAPI, dnstap.SocketProtocol_TCP),
 		)
 	})
 
@@ -193,6 +194,11 @@ var _ = Describe("DnstapWriter", func() {
 			"",
 			model.RequestProtocolHTTP3,
 			dnstap.SocketProtocol_DOH),
+		Entry("synthetic API queries marshal as TCP",
+			nil,
+			"",
+			model.RequestProtocolAPI,
+			dnstap.SocketProtocol_TCP),
 	)
 
 	Describe("NewDnstapWriter", func() {
@@ -270,6 +276,7 @@ var _ = Describe("DnstapWriter", func() {
 			Entry("DoH over HTTPS", model.RequestProtocolHTTPS, dnstap.SocketProtocol_DOH),
 			Entry("DoH over plaintext HTTP", model.RequestProtocolHTTP, dnstap.SocketProtocol_DOH),
 			Entry("DoH over HTTP/3", model.RequestProtocolHTTP3, dnstap.SocketProtocol_DOH),
+			Entry("synthetic API query", model.RequestProtocolAPI, dnstap.SocketProtocol_TCP),
 		)
 
 		It("does not block the caller when the collector is unreachable", func() {
