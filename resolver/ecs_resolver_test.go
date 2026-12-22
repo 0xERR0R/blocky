@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"testing"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/util"
@@ -742,3 +743,15 @@ func subnetOption(cidr string) *dns.EDNS0_SUBNET {
 func respondWith(res *dns.Msg) *Response {
 	return &Response{Res: res, RType: ResponseTypeRESOLVED, Reason: "Test"}
 }
+
+// The cache and the ECS resolver ask for the subnet of every query.
+var _ = Describe("upstreamOption", func() {
+	It("makes nothing of the client's address when no ECS setting is on", func() {
+		cfg := config.ECS{}
+		request := newRequest("example.com.", A)
+		request.ClientIP = net.ParseIP("192.0.2.1")
+
+		Expect(upstreamOption(&cfg, request)).Should(BeNil())
+		Expect(testing.AllocsPerRun(100, func() { upstreamOption(&cfg, request) })).Should(BeZero())
+	})
+})

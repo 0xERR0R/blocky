@@ -235,6 +235,11 @@ func subnetFor(cfg *config.ECS, so *dns.EDNS0_SUBNET, ip net.IP) (*dns.EDNS0_SUB
 		return inQuery(so), netip.Prefix{}
 	}
 
+	// Without an ECS setting no subnet goes, and none is made of the client's address
+	if !cfg.IsEnabled() {
+		return nil, netip.Prefix{}
+	}
+
 	// The client's own option goes to the upstream only with ecs.forward. Without it the option
 	// is removed in every configuration, whether or not a mask sets another in its place.
 	own := so
@@ -346,7 +351,11 @@ func maskedOption[maskType ECSMask](ip net.IP, family uint16, mask maskType, own
 		mask = maskType(own.SourceNetmask)
 	}
 
-	if mip, err := maskIP(ip, mask); mask > 0 && err == nil {
+	if mask == 0 {
+		return nil
+	}
+
+	if mip, err := maskIP(ip, mask); err == nil {
 		return newEdnsSubnetOption(mip, family, mask)
 	}
 
