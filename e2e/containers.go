@@ -32,7 +32,7 @@ const (
 	postgresImage     = "postgres:15.2-alpine"
 	timescaleImage    = "timescale/timescaledb:latest-pg15"
 	mariaDBImage      = "mariadb:11"
-	mokaImage         = "ghcr.io/0xerr0r/dns-mokka:0.4.0"
+	mokaImage         = "ghcr.io/0xerr0r/dns-mokka:0.5.0"
 	staticServerImage = "halverneus/static-file-server:latest"
 	nginxImage        = "nginx:1.27-alpine"
 	blockyImage       = "blocky-e2e"
@@ -69,12 +69,9 @@ func createDNSMokkaContainer(ctx context.Context, alias string, e2eNet *testcont
 	// Blocky reaches DNS-Mokka over the test network. Wait for both listeners
 	// without publishing a host port or probing for a shell in the scratch image.
 	req := testcontainers.ContainerRequest{
-		Image: mokaImage,
-		Env:   mokaRules,
-		WaitingFor: wait.ForAll(
-			wait.ForLog("UDP server is up and running"),
-			wait.ForLog("TCP server is up and running"),
-		).WithDeadline(startupTimeout),
+		Image:      mokaImage,
+		Env:        mokaRules,
+		WaitingFor: wait.ForLog("DNS-Mokka ready").WithStartupTimeout(startupTimeout),
 	}
 
 	return startContainerWithNetwork(ctx, req, alias, e2eNet)
