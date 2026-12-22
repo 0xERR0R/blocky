@@ -196,6 +196,24 @@ var _ = Describe("Collector", func() {
 			Expect(res.PerHour[0].Filtered).Should(Equal(2))
 		})
 
+		It("counts cache hits in the per-hour cached series", func() {
+			clk := &fakeClock{t: mustParse("2026-06-08T10:00:00Z")}
+			c := newCollectorWithClock(clk.now)
+
+			c.Record(Sample{Disposition: DispositionAnswered, RType: "RESOLVED", QType: "A", Domain: "ok.com"})
+			c.Record(Sample{Disposition: DispositionAnswered, RType: "CACHED", QType: "A", Domain: "ok.com"})
+			c.Record(Sample{Disposition: DispositionAnswered, RType: "CACHED", QType: "AAAA", Domain: "ok.com"})
+			clk.t = mustParse("2026-06-08T11:00:00Z")
+			c.Record(Sample{Disposition: DispositionAnswered, RType: "CACHED", QType: "A", Domain: "ok.com"})
+
+			res := c.Snapshot()
+
+			Expect(res.PerHour).Should(HaveLen(2))
+			Expect(res.PerHour[0].Cached).Should(Equal(2))
+			Expect(res.PerHour[1].Cached).Should(Equal(1))
+			Expect(res.PerHour[0].Cached + res.PerHour[1].Cached).Should(Equal(res.Summary.Cached))
+		})
+
 		It("prunes high-cardinality maps of closed buckets to keepPerHour", func() {
 			clk := &fakeClock{t: mustParse("2026-06-08T10:00:00Z")}
 			c := newCollectorWithClock(clk.now)
