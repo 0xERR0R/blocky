@@ -45,14 +45,14 @@ var _ = Describe("ECSRefusalResolver", func() {
 		return request
 	}
 
-	DescribeTable("is enabled when an ECS setting is on and ecs.forward is not",
+	DescribeTable("is enabled when an ECS setting is on with which an option is refused",
 		func(ecs config.ECS, enabled bool) {
 			Expect(NewECSRefusalResolver(ecs).IsEnabled()).Should(Equal(enabled))
 		},
 		Entry("no ECS setting", config.ECS{}, false),
 		Entry("a mask", config.ECS{IPv4Mask: 24}, true),
 		Entry("ecs.useAsClient", config.ECS{UseAsClient: true}, true),
-		Entry("ecs.useAsClient and ecs.forward", config.ECS{UseAsClient: true, Forward: true}, false),
+		Entry("ecs.useAsClient and ecs.forward", config.ECS{UseAsClient: true, Forward: true}, true),
 		Entry("a mask and ecs.forward", config.ECS{IPv4Mask: 24, Forward: true}, false),
 	)
 
@@ -86,6 +86,24 @@ var _ = Describe("ECSRefusalResolver", func() {
 			config.ECS{IPv4Mask: 24, IPv6Mask: 56}, "::ffff:192.0.2.1/128"),
 	)
 
+	// RFC 7871 §7.5 names "too little address information". Answered for the address that the
+	// query came from, the reply would be "tailored for one network [...] when actually it is for
+	// another", and a cache in front would give it to every client of the subnet.
+	DescribeTable("refuses a query whose option names a subnet and not one address, with ecs.useAsClient",
+		func(ctx context.Context, ecs config.ECS, subnet string) {
+			Expect(resolve(ctx, ecs, from192(subnet))).Should(SatisfyAll(
+				HaveReturnCode(dns.RcodeRefused),
+				HaveResponseType(ResponseTypeECSREFUSED),
+			))
+			Expect(m.Calls).Should(BeEmpty())
+		},
+		Entry("with ecs.forward, which would send it on", config.ECS{UseAsClient: true, Forward: true}, "198.51.100.0/24"),
+		Entry("the network of the address that the query came from", config.ECS{UseAsClient: true}, "192.0.2.0/24"),
+		Entry("that network, with ecs.forward", config.ECS{UseAsClient: true, Forward: true}, "192.0.2.0/24"),
+		Entry("with ecs.forward and a mask, an IPv6 network",
+			config.ECS{UseAsClient: true, Forward: true, IPv4Mask: 24}, "2001:db8::/56"),
+	)
+
 	DescribeTable("passes a query on",
 		func(ctx context.Context, ecs config.ECS, subnet string) {
 			Expect(resolve(ctx, ecs, from192(subnet))).Should(HaveResponseType(ResponseTypeRESOLVED))
@@ -101,6 +119,11 @@ var _ = Describe("ECSRefusalResolver", func() {
 		Entry("with the network of the client's address", config.ECS{IPv4Mask: 24}, "192.0.2.0/24"),
 		Entry("with a wider network of the client's address", config.ECS{IPv4Mask: 24}, "192.0.0.0/16"),
 		Entry("with the client's address", config.ECS{UseAsClient: true}, "192.0.2.1/32"),
+		Entry("with ecs.useAsClient and ecs.forward, one address", config.ECS{UseAsClient: true, Forward: true}, "198.51.100.7/32"),
+		Entry("with ecs.useAsClient and ecs.forward, one IPv6 address",
+			config.ECS{UseAsClient: true, Forward: true}, "2001:db8::1/128"),
+		Entry("with ecs.useAsClient and ecs.forward, a prefix of no bits", config.ECS{UseAsClient: true, Forward: true}, "0.0.0.0/0"),
+		Entry("with ecs.useAsClient, a prefix and no address bits", config.ECS{UseAsClient: true}, "0.0.0.0/24"),
 	)
 
 	DescribeTable("passes on a query whose address ecs.useAsClient took for the client's, which is then that address",

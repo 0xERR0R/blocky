@@ -116,9 +116,10 @@ func (r *ECSRefusalResolver) Resolve(ctx context.Context, request *model.Request
 	return r.next.Resolve(ctx, request)
 }
 
-// IsEnabled implements `config.Configurable`: ECS is in use, and a client's option is not sent on
+// IsEnabled implements `config.Configurable`: ECS is in use, and there is an option that
+// unusedOption refuses
 func (r *ECSRefusalResolver) IsEnabled() bool {
-	return r.cfg.IsEnabled() && !r.cfg.Forward
+	return r.cfg.IsEnabled() && (!r.cfg.Forward || r.cfg.UseAsClient)
 }
 
 // LogConfig implements `config.Configurable`.
@@ -126,20 +127,30 @@ func (r *ECSRefusalResolver) LogConfig(logger *logrus.Entry) {
 	logger.Info("a query with an ECS option that is not used is refused")
 }
 
-// unusedOption reports whether the query of request has an ECS option that is not used: ECS is
-// on, ecs.forward is off, and the option names another network than the client's (the option's
-// own address once ecs.useAsClient took it). One without address bits names none (RFC 7871 §7.5).
+// unusedOption reports whether the query of request has an ECS option that is not used, with ECS
+// on. One without address bits names no network and is used (RFC 7871 §7.5). Of the others:
+//   - with ecs.useAsClient, one that names a subnet and not one address: "too little address
+//     information" (§7.5) to tell a client by, also when ecs.forward sends it on and when it holds
+//     the address that the query came from, which the answer would then be for
+//   - without ecs.forward, one that names another network than the client's (the option's own
+//     address once ecs.useAsClient took it)
 func unusedOption(cfg *config.ECS, request *model.Request) bool {
 	so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
-	if so == nil || !cfg.IsEnabled() || cfg.Forward {
+	if so == nil || !cfg.IsEnabled() {
 		return false
 	}
 
-	// the address families are compared before the networks: no IPv6 subnet holds an IPv4 address
 	named := ClientSubnet(so)
+	if !named.IsValid() || named.Addr().IsUnspecified() {
+		return false
+	}
 
-	return named.IsValid() && !named.Addr().IsUnspecified() &&
-		!named.Contains(ClientAddress(cfg, so, request.ClientIP))
+	if cfg.UseAsClient && !namesOne(so) {
+		return true
+	}
+
+	// the address families are compared before the networks: no IPv6 subnet holds an IPv4 address
+	return !cfg.Forward && !named.Contains(ClientAddress(cfg, so, request.ClientIP))
 }
 
 // ECSResolver is responsible for adding the EDNS Client Subnet information as EDNS0 option.

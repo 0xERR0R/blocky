@@ -197,6 +197,27 @@ var _ = Describe("A query with an ECS option that is not used", func() {
 		Expect(slices.Index(order, "rate-limiting")).Should(BeNumerically("<", at))
 	})
 
+	// ecs.useAsClient tells clients apart by an address, and a subnet is "too little address
+	// information" for that (RFC 7871 §7.5). Answered for the address that the query came from,
+	// it would go back as an answer for the subnet, and a cache in front would give it to every
+	// client of the subnet.
+	DescribeTable("is refused with ecs.useAsClient when it names a subnet and not one address",
+		func(ctx context.Context, ecs config.ECS, subnet string) {
+			cfg := newConfig()
+			cfg.ECS = ecs
+
+			r := serveUDP(ctx, cfg)(queryWith("www.example.", subnet))
+
+			Expect(r.Rcode).Should(Equal(dns.RcodeRefused))
+			Expect(r.Answer).Should(BeEmpty())
+			Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](r)).Should(HaveValue(HaveField("SourceScope", uint8(0))))
+			Expect(asked.Load()).Should(BeZero())
+		},
+		Entry("with ecs.forward, which would send it on", config.ECS{UseAsClient: true, Forward: true}, "198.51.100.0/24"),
+		Entry("when it holds the address that the query came from", config.ECS{UseAsClient: true}, "127.0.0.0/8"),
+		Entry("when it holds that address, with ecs.forward", config.ECS{UseAsClient: true, Forward: true}, "127.0.0.0/24"),
+	)
+
 	DescribeTable("is answered",
 		func(ctx context.Context, ecs config.ECS, subnet string) {
 			cfg := newConfig()
@@ -213,5 +234,7 @@ var _ = Describe("A query with an ECS option that is not used", func() {
 		Entry("when the option names the network of the client's address", config.ECS{IPv4Mask: 24}, "127.0.0.0/8"),
 		Entry("when the option has a prefix of no bits", config.ECS{IPv4Mask: 24}, "0.0.0.0/0"),
 		Entry("when ecs.useAsClient takes its address for the client", config.ECS{UseAsClient: true}, "198.51.100.7/32"),
+		Entry("when ecs.useAsClient takes its address, with ecs.forward",
+			config.ECS{UseAsClient: true, Forward: true}, "198.51.100.7/32"),
 	)
 })

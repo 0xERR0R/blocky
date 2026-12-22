@@ -1666,14 +1666,23 @@ is decided before its upstream is chosen. Without it an internal upstream gets n
 [conditional](#conditional-dns-resolution) one included; with it a public upstream gets them all.
 
 A query with an ECS option that is not used is refused
-([RFC 7871 §7.5](https://www.rfc-editor.org/rfc/rfc7871#section-7.5)): when an `ecs` option is set, `ecs.forward` is
-not, and the option names another network than the one of the client's address. The client's address is the one
-that the query came from, or the address of the option itself when `ecs.useAsClient` took it. The reply is REFUSED,
-whatever would have answered the query: it is one of the [queries that Blocky refuses](#queries-that-blocky-refuses),
-with the response type `ECSREFUSED` in the [statistics](#statistics). Not refused are an option with a prefix length
-of 0, an option with a prefix and no address bits, and an option for a network that holds the client's address. When
-no `ecs` option is set, the option is ignored. A forwarder in front of blocky that sends the subnets of its own
-clients needs `ecs.forward`.
+([RFC 7871 §7.5](https://www.rfc-editor.org/rfc/rfc7871#section-7.5)), in two cases:
+
+- An `ecs` option is set, `ecs.forward` is not, and the option names another network than the one of the client's
+  address. The client's address is the one that the query came from, or the address of the option itself when
+  `ecs.useAsClient` took it.
+- `ecs.useAsClient` is set, and the option names a subnet and not one address. Blocky tells clients apart by an
+  address, and a subnet is "too little address information" for that. This holds with `ecs.forward` too, and for a
+  subnet that holds the address that the query came from: the answer would be one for that address and go back as
+  one for the subnet, and a resolver in front would give it from its cache to every client of the subnet.
+
+The reply is REFUSED, whatever would have answered the query: it is one of the
+[queries that Blocky refuses](#queries-that-blocky-refuses), with the response type `ECSREFUSED` in the
+[statistics](#statistics). Not refused are an option with a prefix length of 0, an option with a prefix and no address
+bits, and, without `ecs.useAsClient`, an option for a network that holds the client's address. When no `ecs` option is
+set, the option is ignored. A forwarder in front of blocky that sends the subnets of its own clients needs
+`ecs.forward` on a blocky without `ecs.useAsClient`. In front of one with `ecs.useAsClient` it has to send the full
+address of each client (`ecs.ipv4Mask: 32` and `ecs.ipv6Mask: 128` on a blocky in front).
 
 A query that goes to the upstream with an ECS option, the client's own or the one that a mask sets, gets an answer
 that the upstream may give for that subnet only. The [cache](#caching) keeps an answer for the network that it is
