@@ -45,6 +45,9 @@ type keptSubnet struct {
 type subnetCache struct {
 	cache.ExpiringCache[[]byte]
 
+	// onClear gets the size of the cache after it was cleared
+	onClear func(newSize int)
+
 	index sync.Mutex
 }
 
@@ -56,6 +59,13 @@ func (c *subnetCache) Put(key string, val *[]byte, ttl time.Duration) {
 	if c.note(key, val, ttl) {
 		c.ExpiringCache.Put(key, val, ttl)
 	}
+}
+
+// Clear empties the cache and reports its new size. When another instance flushes its cache, the
+// Redis cache above calls this without FlushCaches.
+func (c *subnetCache) Clear() {
+	c.ExpiringCache.Clear()
+	c.onClear(c.TotalCount())
 }
 
 // SetReloadPublisher passes the publisher of reloaded entries on to the cache below, if that
