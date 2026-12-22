@@ -563,7 +563,7 @@ rateLimit:
     - 192.168.0.0/16
 ```
 
-The limiter is a **token bucket** per client. Tokens refill at `rate` per second, capped at `burst`. Each query consumes one token. When the bucket is empty, the query is dropped.
+The limiter is a **token bucket** per client. Tokens refill at `rate` per second, capped at `burst`. Each query that reaches the resolver chain consumes one token (a message refused before it takes none: see [Queries that Blocky refuses](#queries-that-blocky-refuses)). When the bucket is empty, the query is dropped.
 
 - `rate` is the long-run sustained limit in queries/second.
 - `burst` is the bucket capacity — how many queries an idle client may spend at once before being throttled to `rate`. Optional; defaults to `rate × 2` if omitted or set to 0.
@@ -2267,6 +2267,11 @@ the [client name lookup](#client-name-lookup), so that the statistics have it un
 `clientLookup.upstream` set, it waits for the reverse lookup of its address whenever Blocky does not hold that name,
 unless the rate limit drops it. Its reply has the question of the query, where it has one, and Blocky's own OPT record
 for a query with one. It is given above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+
+A message that is refused from its header, or that cannot be read, gets its reply, if any, before all of that, with or
+without a question: one whose header announces more than one question, more than one answer or authority record or
+more than two additional records, or one with another opcode than QUERY and NOTIFY. It takes no token of the rate
+limit and is not in the statistics.
 
 ## Healthcheck
 
