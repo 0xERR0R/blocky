@@ -25,6 +25,7 @@ var _ = Describe("Hosts file resolver", func() {
 
 		_, err = createDNSMokkaContainer(ctx, "moka", e2eNet,
 			`A fallback.example/NOERROR("A 9.9.9.9 300")`,
+			`A loopback.example/NOERROR()`,
 		)
 		Expect(err).Should(Succeed())
 	})
