@@ -1033,7 +1033,7 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 		return err
 	}
 
-	if err := cfg.Caching.validate(); err != nil {
+	if err := cfg.Caching.validate(logger); err != nil {
 		return err
 	}
 

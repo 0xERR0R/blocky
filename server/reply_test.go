@@ -646,6 +646,7 @@ var _ = Describe("The reply to a client", func() {
 
 			cfg := testConfig(upstream.Start())
 			cfg.ECS = config.ECS{Forward: true}
+			untilAskedAgain := briefFailures(cfg)
 
 			send := serveUDP(ctx, cfg)
 
@@ -667,6 +668,9 @@ var _ = Describe("The reply to a client", func() {
 				Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
 				Expect(r.Answer).Should(BeEmpty())
 				Expect(r.Extra).Should(HaveLen(1))
+
+				// the query fails once more for each of these replies, and is asked again after that
+				untilAskedAgain()
 			}
 
 			// nothing of them is in the cache: the upstream is asked, and its reply with one record is kept

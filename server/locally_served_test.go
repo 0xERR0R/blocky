@@ -118,6 +118,7 @@ var _ = Describe("Server answering a locally-served zone", func() {
 			cfg.CustomDNS.Mapping = config.CustomDNSMapping{
 				"alias.home.arpa": {&dns.CNAME{Target: "target.example.org."}},
 			}
+			untilAskedAgain := briefFailures(cfg)
 
 			send := serveUDP(ctx, cfg)
 
@@ -128,6 +129,7 @@ var _ = Describe("Server answering a locally-served zone", func() {
 			Expect(failed.Ns).Should(BeEmpty())
 
 			recovered.Store(true)
+			untilAskedAgain()
 
 			answered := send(util.NewMsgWithQuestion("alias.home.arpa.", A))
 			Expect(answered.Rcode).Should(Equal(dns.RcodeSuccess))
@@ -155,6 +157,7 @@ var _ = Describe("Server answering a locally-served zone", func() {
 			cfg.Conditional.Rewrite = map[string]string{"home.arpa": "lan"}
 			cfg.Conditional.FallbackUpstream = true
 			cfg.Conditional.Mapping.Upstreams = map[string][]config.Upstream{"lan": {upstream}}
+			untilAskedAgain := briefFailures(cfg)
 
 			send := serveUDP(ctx, cfg)
 
@@ -165,6 +168,7 @@ var _ = Describe("Server answering a locally-served zone", func() {
 			Expect(failed.Ns).Should(BeEmpty())
 
 			recovered.Store(true)
+			untilAskedAgain()
 
 			answered := send(util.NewMsgWithQuestion("nas.home.arpa.", A))
 			Expect(answered.Rcode).Should(Equal(dns.RcodeSuccess))

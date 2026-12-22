@@ -1,0 +1,579 @@
+package resolver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/0xERR0R/blocky/config"
+	. "github.com/0xERR0R/blocky/helpertest"
+	"github.com/0xERR0R/blocky/log"
+	. "github.com/0xERR0R/blocky/model"
+	"github.com/0xERR0R/blocky/util"
+	"github.com/creasty/defaults"
+	"github.com/miekg/dns"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/stretchr/testify/mock"
+)
+
+// A query whose resolution failed is not asked again at once (RFC 9520 §3.2): the failure of the
+// upstreams is kept where the query would go out, whatever protocol the upstream is asked over,
+// and with and without validation.
+var _ = Describe("A resolution failure", func() {
+	why := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited, ExtraText: "not for you"}
+
+	// refusing answers a query with REFUSED and an extended DNS error
+	refusing := func(request *dns.Msg) *dns.Msg {
+		reply := new(dns.Msg).SetRcode(request, dns.RcodeRefused)
+		util.SetEdns0Option(reply, why)
+
+		return reply
+	}
+
+	// an upstream that answers every query as answer does, the resolver for it and how often it
+	// was asked
+	type upstream = func(answer func(request *dns.Msg) *dns.Msg) (resolver *UpstreamResolver, asked func() int)
+
+	upstreams := defaultUpstreamsConfig
+	upstreams.Timeout = config.Duration(timeout)
+
+	resolverFor := func(upstream config.Upstream) *UpstreamResolver {
+		return newUpstreamResolverUnchecked(newUpstreamConfig(upstream, upstreams), systemResolverBootstrap)
+	}
+
+	overUDP := func(answer func(*dns.Msg) *dns.Msg) (*UpstreamResolver, func() int) {
+		server := NewMockUDPUpstreamServer().WithAnswerFn(answer)
+
+		return resolverFor(server.Start()), server.GetCallCount
+	}
+
+	overHTTPS := func(answer func(*dns.Msg) *dns.Msg) (*UpstreamResolver, func() int) {
+		var asked atomic.Int32
+
+		resolver := resolverFor(newTestDOHUpstreamReplying(func(request *dns.Msg) *dns.Msg {
+			asked.Add(1)
+
+			return answer(request)
+		}))
+		resolver.upstreamClient.(*httpUpstreamClient).client.Transport.(*http.Transport).
+			TLSClientConfig.InsecureSkipVerify = true
+
+		return resolver, func() int { return int(asked.Load()) }
+	}
+
+	overQUIC := func(answer func(*dns.Msg) *dns.Msg) (*UpstreamResolver, func() int) {
+		server := NewMockDoQUpstreamServer().WithReply(answer)
+
+		resolver := resolverFor(server.Start())
+		resolver.upstreamClient.(*quicUpstreamClient).tlsConfig.InsecureSkipVerify = true
+
+		return resolver, server.GetCallCount
+	}
+
+	// keeping returns the resolvers that keep resolution failures, above next, and their cache:
+	// the DNSSEC resolver, which validates with the trust anchors of the root zone if validate
+	// is set, and below it the resolver that removes or forwards the client subnet and the one
+	// that keeps the failures of the upstreams
+	keeping := func(
+		ctx context.Context, validate bool, next Resolver, settings ...config.Configurable,
+	) (ChainedResolver, *FailureCache) {
+		GinkgoHelper()
+
+		kept := config.Caching{CacheTimeFailure: config.Duration(time.Second)}
+		ecs := config.ECS{}
+
+		for _, setting := range settings {
+			switch setting := setting.(type) {
+			case *config.Caching:
+				kept = *setting
+			case *config.ECS:
+				ecs = *setting
+			}
+		}
+
+		failures := NewFailureCache(ctx, kept, ecs)
+
+		validator, err := NewDNSSECResolver(ctx, config.DNSSEC{Validate: validate}, failures, next)
+		Expect(err).Should(Succeed())
+
+		return Chain(validator, NewECSResolver(ecs), NewFailureCacheResolver(failures, next), next), failures
+	}
+
+	// query returns a query of a client, with EDNS: its reply can have an extended DNS error
+	query := func() *Request {
+		request := newRequest("example.com.", A)
+		request.Req.SetEdns0(1232, false)
+
+		return request
+	}
+
+	// keyOf names the query in the cache as it goes out: with validation it asks for the signatures
+	keyOf := func(validate bool) string {
+		asked := query()
+		asked.Req.IsEdns0().SetDo(validate)
+
+		return failureKey(failureOfUpstreams, "", asked.Req, nil)
+	}
+
+	// later lets the time pass until the refusal of the query has just ended: the cache holds
+	// its failure for failureMemory more, so that the next failure counts as one that follows
+	later := func(failures *FailureCache, validate bool) {
+		GinkgoHelper()
+
+		failure, left := failures.of(keyOf(validate)).Get(keyOf(validate))
+		Expect(failure).ShouldNot(BeNil())
+		Expect(left).Should(BeNumerically(">", failureMemory))
+
+		failures.of(keyOf(validate)).Put(keyOf(validate), failure, failureMemory)
+	}
+
+	DescribeTable("that is a failure reply is asked for once while it is kept, and again after that",
+		func(ctx context.Context, failing upstream, validate bool) {
+			resolver, asked := failing(refusing)
+			sut, failures := keeping(ctx, validate, resolver)
+
+			for n := range 3 {
+				request := query()
+				request.Req.Id = dns.Id()
+
+				resp, err := sut.Resolve(ctx, request)
+				Expect(err).Should(Succeed())
+				Expect(resp).Should(HaveReturnCode(dns.RcodeRefused))
+				Expect(resp.Res.Id).Should(Equal(request.Req.Id))
+				Expect(util.GetEdns0Option[*dns.EDNS0_EDE](resp.Res)).Should(Equal(why))
+
+				// the first is the reply of the upstream, the others come from blocky's memory
+				if n == 0 {
+					Expect(resp.RType).Should(Equal(ResponseTypeRESOLVED))
+				} else {
+					Expect(resp.RType).Should(Equal(ResponseTypeCACHED))
+					Expect(resp.Reason).Should(Equal("CACHED FAILURE"))
+				}
+			}
+
+			Expect(asked()).Should(Equal(1))
+
+			later(failures, validate)
+
+			Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
+			Expect(asked()).Should(Equal(2))
+		},
+		Entry("over UDP", overUDP, false),
+		Entry("over HTTPS", overHTTPS, false),
+		Entry("over QUIC", overQUIC, false),
+		Entry("over UDP, with validation", overUDP, true),
+		Entry("over HTTPS, with validation", overHTTPS, true),
+		Entry("over QUIC, with validation", overQUIC, true),
+	)
+
+	It("that is a failure reply over TLS is asked for once while it is kept", func(ctx context.Context) {
+		server := NewMockDoTUpstreamServer().WithAnswerError(dns.RcodeRefused)
+
+		resolver := resolverFor(server.Start())
+		client, ok := resolver.upstreamClient.(*dnsUpstreamClient)
+		Expect(ok).Should(BeTrue())
+		client.tcpClient.TLSConfig.InsecureSkipVerify = true
+		DeferCleanup(client.Close)
+
+		sut, _ := keeping(ctx, false, resolver)
+
+		for range 3 {
+			Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
+		}
+
+		Expect(server.GetCallCount()).Should(Equal(1))
+	})
+
+	It("that is no reply is tried once while it is kept, and again after that", func(ctx context.Context) {
+		resolver, asked := overUDP(func(*dns.Msg) *dns.Msg { return nil })
+		sut, failures := keeping(ctx, false, resolver)
+
+		_, err := sut.Resolve(ctx, query())
+		Expect(err).Should(HaveOccurred())
+
+		tries := asked()
+		Expect(tries).Should(BeNumerically(">", 0))
+
+		// what the client gets is the error of the query that failed, at once
+		start := time.Now()
+
+		_, again := sut.Resolve(ctx, query())
+		Expect(again).Should(MatchError(err))
+		Expect(again).Should(MatchError(ContainSubstring("not tried again yet")))
+		Expect(time.Since(start)).Should(BeNumerically("<", timeout))
+		Expect(asked()).Should(Equal(tries))
+
+		later(failures, false)
+
+		_, err = sut.Resolve(ctx, query())
+		Expect(err).Should(HaveOccurred())
+		Expect(asked()).Should(BeNumerically(">", tries))
+	})
+
+	It("ends when the upstream has an answer after the time for which it is kept", func(ctx context.Context) {
+		var recovered atomic.Bool
+
+		resolver, asked := overUDP(func(request *dns.Msg) *dns.Msg {
+			if recovered.Load() {
+				return rrAnswerFn("example.com. 300 IN A 192.0.2.1")(request)
+			}
+
+			return refusing(request)
+		})
+		sut, failures := keeping(ctx, false, resolver)
+
+		Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
+
+		// The name stays failed for the time that is left, although its upstream answers again
+		recovered.Store(true)
+		Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
+		Expect(asked()).Should(Equal(1))
+
+		later(failures, false)
+
+		Expect(sut.Resolve(ctx, query())).Should(BeDNSRecord("example.com.", A, "192.0.2.1"))
+		Expect(asked()).Should(Equal(2))
+		Expect(keptFailures(failures)).Should(BeZero(), "the row of failures has ended")
+	})
+
+	It("does not stand in front of an answer that the cache of answers has", func(ctx context.Context) {
+		var recovered atomic.Bool
+
+		resolver, asked := overUDP(func(request *dns.Msg) *dns.Msg {
+			if recovered.Load() {
+				return rrAnswerFn("example.com. 300 IN A 192.0.2.1")(request)
+			}
+
+			return refusing(request)
+		})
+
+		cachingCfg := config.Caching{}
+		Expect(defaults.Set(&cachingCfg)).Should(Succeed())
+
+		failures := NewFailureCache(ctx, cachingCfg, config.ECS{})
+		answers, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, nil)
+		Expect(err).Should(Succeed())
+
+		sut := Chain(answers, NewFailureCacheResolver(failures, resolver), resolver)
+
+		Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
+		Expect(asked()).Should(Equal(1))
+
+		// A query that asks the upstream for more, the signatures, is another one to the cache of
+		// failures: it is asked, and its answer goes to the cache of answers
+		recovered.Store(true)
+
+		signed := query()
+		signed.Req.IsEdns0().SetDo(true)
+		Expect(sut.Resolve(ctx, signed)).Should(BeDNSRecord("example.com.", A, "192.0.2.1"))
+		Expect(asked()).Should(Equal(2))
+
+		// The query whose failure is kept gets that answer, and is not asked
+		resp, err := sut.Resolve(ctx, query())
+		Expect(err).Should(Succeed())
+		Expect(resp).Should(SatisfyAll(BeDNSRecord("example.com.", A, "192.0.2.1"), HaveResponseType(ResponseTypeCACHED)))
+		Expect(asked()).Should(Equal(2))
+	})
+
+	DescribeTable("that follows another is kept for twice the time of the last one, up to a minute or to the first time",
+		func(ctx context.Context, first time.Duration, seconds []int) {
+			resolver, asked := overUDP(refusing)
+			sut, failures := keeping(ctx, false, resolver, &config.Caching{CacheTimeFailure: config.Duration(first)})
+
+			for n, kept := range seconds {
+				Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
+				Expect(asked()).Should(Equal(n + 1))
+
+				failure, left := failures.entries[failureOfUpstreams].Get(keyOf(false))
+				Expect(failure.refused).Should(Equal(time.Duration(kept) * time.Second))
+				Expect(left).Should(BeNumerically("~", failure.refused+failureMemory, time.Second))
+
+				later(failures, false)
+			}
+		},
+		Entry("from the default of a second", time.Second, []int{1, 2, 4, 8, 16, 32, 60, 60}),
+		Entry("from 40 seconds", 40*time.Second, []int{40, 60, 60}),
+		Entry("from two minutes, which it stays", 2*time.Minute, []int{120, 120}),
+		Entry("from five minutes, the most", 5*time.Minute, []int{300, 300}),
+	)
+
+	subnet := func(address string) *dns.EDNS0_SUBNET {
+		return &dns.EDNS0_SUBNET{
+			Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP(address).To4(),
+		}
+	}
+
+	DescribeTable("is that of every query that asks the upstreams for the same, and of no other",
+		func(ctx context.Context, change func(query *dns.Msg), same bool) {
+			resolver, asked := overUDP(refusing)
+			sut, _ := keeping(ctx, false, resolver)
+
+			Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
+			Expect(asked()).Should(Equal(1))
+
+			other := query()
+			change(other.Req)
+
+			Expect(sut.Resolve(ctx, other)).Should(HaveReturnCode(dns.RcodeRefused))
+
+			if same {
+				Expect(asked()).Should(Equal(1))
+			} else {
+				Expect(asked()).Should(Equal(2))
+			}
+		},
+		Entry("the name in another letter case", func(query *dns.Msg) { query.Question[0].Name = "EXAMPLE.com." }, true),
+		Entry("the AD flag", func(query *dns.Msg) { query.AuthenticatedData = true }, true),
+		Entry("another payload size", func(query *dns.Msg) { query.IsEdns0().SetUDPSize(4096) }, true),
+		Entry("no OPT record", func(query *dns.Msg) { query.Extra = nil }, true),
+		Entry("another type", func(query *dns.Msg) { query.Question[0].Qtype = dns.TypeAAAA }, false),
+		Entry("another class", func(query *dns.Msg) { query.Question[0].Qclass = dns.ClassCHAOS }, false),
+		Entry("the CD flag", func(query *dns.Msg) { query.CheckingDisabled = true }, false),
+		Entry("the DO flag", func(query *dns.Msg) { query.IsEdns0().SetDo(true) }, false),
+		Entry("no RD flag", func(query *dns.Msg) { query.RecursionDesired = false }, false),
+	)
+
+	It("is that of a query with a client subnet too when the subnet is not sent on", func(ctx context.Context) {
+		resolver, asked := overUDP(refusing)
+		sut, _ := keeping(ctx, false, resolver, &config.ECS{UseAsClient: true})
+
+		Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
+
+		other := query()
+		util.SetEdns0Option(other.Req, subnet("192.0.2.0"))
+
+		Expect(sut.Resolve(ctx, other)).Should(HaveReturnCode(dns.RcodeRefused))
+		Expect(asked()).Should(Equal(1))
+	})
+
+	It("is that of one client subnet when the subnet is sent on", func(ctx context.Context) {
+		// not REFUSED, which an upstream can say of the subnet itself (RFC 7871 §7.3)
+		resolver, asked := overUDP(func(request *dns.Msg) *dns.Msg {
+			return new(dns.Msg).SetRcode(request, dns.RcodeNotImplemented)
+		})
+		sut, _ := keeping(ctx, false, resolver, &config.ECS{Forward: true})
+
+		for n, address := range []string{"192.0.2.0", "192.0.2.0", "198.51.100.0", "198.51.100.0"} {
+			request := query()
+			util.SetEdns0Option(request.Req, subnet(address))
+
+			Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeNotImplemented))
+			Expect(asked()).Should(Equal(n/2 + 1))
+		}
+
+		// and a query without a subnet is another one
+		Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeNotImplemented))
+		Expect(asked()).Should(Equal(3))
+	})
+
+	It("is that of the upstream group of the client", func(ctx context.Context) {
+		first := NewMockUDPUpstreamServer().WithAnswerFn(refusing)
+		second := NewMockUDPUpstreamServer().WithAnswerFn(refusing)
+
+		groups := defaultUpstreamsConfig
+		groups.Groups = config.UpstreamGroups{
+			config.UpstreamDefaultCfgName: {first.Start()},
+			"192.0.2.1":                   {second.Start()},
+		}
+
+		tree, err := NewUpstreamTreeResolver(ctx, groups, systemResolverBootstrap)
+		Expect(err).Should(Succeed())
+
+		failures := NewFailureCache(ctx, config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+		sut := Chain(NewFailureCacheResolver(failures, tree), tree)
+
+		// the upstreams were asked when the groups were made
+		asked := func() []int { return []int{first.GetCallCount(), second.GetCallCount()} }
+		before := asked()
+
+		for _, client := range []string{"192.0.2.200", "192.0.2.200", "192.0.2.1", "192.0.2.1"} {
+			request := query()
+			request.ClientIP = net.ParseIP(client)
+
+			Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeRefused))
+		}
+
+		Expect(asked()).Should(Equal([]int{before[0] + 1, before[1] + 1}))
+	})
+
+	It("of a query in another form is not that of the query as clients send it", func(ctx context.Context) {
+		// an upstream that takes no other EDNS version than 0
+		resolver, asked := overUDP(func(request *dns.Msg) *dns.Msg {
+			if request.IsEdns0().Version() != 0 {
+				return new(dns.Msg).SetRcode(request, dns.RcodeFormatError)
+			}
+
+			return rrAnswerFn("example.com. 300 IN A 192.0.2.1")(request)
+		})
+		sut, _ := keeping(ctx, false, resolver)
+
+		other := func() *Request {
+			request := query()
+			request.Req.IsEdns0().SetVersion(1)
+
+			return request
+		}
+
+		Expect(sut.Resolve(ctx, other())).Should(HaveReturnCode(dns.RcodeFormatError))
+		Expect(sut.Resolve(ctx, query())).Should(BeDNSRecord("example.com.", A, "192.0.2.1"))
+		Expect(asked()).Should(Equal(2))
+
+		// its own failure is kept
+		Expect(sut.Resolve(ctx, other())).Should(HaveReturnCode(dns.RcodeFormatError))
+		Expect(asked()).Should(Equal(2))
+	})
+
+	Describe("the resolver that keeps the failures of the upstreams", func() {
+		It("follows the conventions of a resolver, is enabled, and logs its times", func(ctx context.Context) {
+			failures := NewFailureCache(ctx, config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+			sut := NewFailureCacheResolver(failures, &mockResolver{})
+
+			expectValidResolverType(sut)
+			Expect(sut.IsEnabled()).Should(BeTrue())
+
+			logger, hook := log.NewMockEntry()
+			sut.LogConfig(logger)
+			Expect(hook.Messages).Should(ContainElement(ContainSubstring("not asked again for 1s, and for up to 1m0s")))
+		})
+	})
+
+	Describe("its key", func() {
+		named := func(kind failureKind, group string, sent *dns.EDNS0_SUBNET, change func(query *dns.Msg)) string {
+			asked := query().Req
+			change(asked)
+
+			return failureKey(kind, group, asked, sent)
+		}
+		unchanged := func(*dns.Msg) {}
+
+		It("is put together from the group, the question and the flags, and is no digest", func() {
+			plain := named(failureOfUpstreams, "", nil, unchanged)
+
+			Expect(plain).Should(ContainSubstring("example.com."))
+			Expect(len(plain)).Should(BeNumerically("<", 32))
+			Expect(named(failureOfUpstreams, "", nil, unchanged)).Should(Equal(plain))
+		})
+
+		It("is another for another upstream group, another kind of failure and another subnet that goes out", func() {
+			plain := named(failureOfUpstreams, "", nil, unchanged)
+
+			Expect(named(failureOfUpstreams, "group", nil, unchanged)).ShouldNot(Equal(plain))
+			Expect(named(failureOfValidation, "", nil, unchanged)).ShouldNot(Equal(plain))
+
+			with := named(failureOfUpstreams, "", subnet("192.0.2.0"), unchanged)
+			Expect(with).ShouldNot(Equal(plain))
+			Expect(named(failureOfUpstreams, "", subnet("198.51.100.0"), unchanged)).ShouldNot(Equal(with))
+		})
+
+		DescribeTable("has the form of a query that is none of a resolver's client",
+			func(change func(query *dns.Msg)) {
+				plain := named(failureOfUpstreams, "", nil, unchanged)
+				other := named(failureOfUpstreams, "", nil, change)
+
+				Expect(other).ShouldNot(Equal(plain))
+				Expect(named(failureOfUpstreams, "", nil, change)).Should(Equal(other))
+			},
+			Entry("another opcode", func(query *dns.Msg) { query.Opcode = dns.OpcodeNotify }),
+			Entry("another EDNS version", func(query *dns.Msg) { query.IsEdns0().SetVersion(1) }),
+			Entry("an EDNS option that blocky does not know", func(query *dns.Msg) {
+				query.IsEdns0().Option = append(query.IsEdns0().Option, &dns.EDNS0_LOCAL{Code: 65001, Data: []byte{1}})
+			}),
+			Entry("a second question", func(query *dns.Msg) {
+				query.Question = append(query.Question, dns.Question{Name: "example.org.", Qtype: dns.TypeA, Qclass: dns.ClassINET})
+			}),
+			Entry("a record besides the OPT record", func(query *dns.Msg) {
+				query.Ns = append(query.Ns, &dns.A{
+					Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+					A:   net.IPv4(192, 0, 2, 1),
+				})
+			}),
+			Entry("a flag that a query does not have", func(query *dns.Msg) { query.Truncated = true }),
+		)
+	})
+
+	It("is kept as it was: what becomes of the reply on its way to the client does not change it", func(ctx context.Context) {
+		resolver, _ := overUDP(refusing)
+		sut, _ := keeping(ctx, false, resolver)
+
+		first, err := sut.Resolve(ctx, query())
+		Expect(err).Should(Succeed())
+
+		// as the server does for a client without EDNS
+		util.RemoveEdns0Record(first.Res)
+		first.Res.Rcode = dns.RcodeSuccess
+
+		again, err := sut.Resolve(ctx, query())
+		Expect(err).Should(Succeed())
+		Expect(again.Res.Rcode).Should(Equal(dns.RcodeRefused))
+		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](again.Res)).Should(Equal(why))
+	})
+
+	It("is not kept when its reply is longer than a failure reply is", func(ctx context.Context) {
+		resolver, asked := overUDP(func(request *dns.Msg) *dns.Msg {
+			reply := new(dns.Msg).SetRcode(request, dns.RcodeRefused)
+			util.SetEdns0Option(reply, &dns.EDNS0_EDE{
+				InfoCode: dns.ExtendedErrorCodeProhibited, ExtraText: strings.Repeat("no ", 200),
+			})
+
+			return reply
+		})
+		sut, failures := keeping(ctx, false, resolver)
+
+		for range 2 {
+			Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
+		}
+
+		Expect(asked()).Should(Equal(2))
+		Expect(keptFailures(failures)).Should(BeZero())
+	})
+
+	It("is not kept for a query that was given up before it was resolved", func(ctx context.Context) {
+		next := &mockResolver{}
+		next.On("Resolve", mock.Anything)
+		next.ResolveFn = func(context.Context, *Request) (*Response, error) { return nil, context.Canceled }
+
+		sut, failures := keeping(ctx, false, next)
+
+		for range 2 {
+			_, err := sut.Resolve(ctx, query())
+			Expect(err).Should(MatchError(context.Canceled))
+		}
+
+		next.AssertNumberOfCalls(GinkgoT(), "Resolve", 2)
+		Expect(keptFailures(failures)).Should(BeZero())
+	})
+})
+
+// keptFailures is the number of failures of both kinds that failures holds
+func keptFailures(failures *FailureCache) int {
+	return failures.entries[failureOfUpstreams].TotalCount() + failures.entries[failureOfValidation].TotalCount()
+}
+
+var _ = Describe("The cache of resolution failures", func() {
+	It("has a bound for each kind: failures of the upstreams do not push out a validation failure",
+		func(ctx context.Context) {
+			failures := NewFailureCache(ctx, config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+
+			query := func(name string) *dns.Msg { return util.NewMsgWithQuestion(name, dns.Type(dns.TypeA)) }
+			failure := func() *resolutionFailure { return &resolutionFailure{err: errors.New("no reply")} }
+
+			validation := failureKey(failureOfValidation, "", query("bogus.example."), nil)
+			failures.keep(validation, nil, failure())
+
+			for i := range failureCacheSize + 1 {
+				name := fmt.Sprintf("n%d.example.", i)
+				failures.keep(failureKey(failureOfUpstreams, "", query(name), nil), nil, failure())
+			}
+
+			Expect(failures.entries[failureOfUpstreams].TotalCount()).Should(Equal(failureCacheSize))
+
+			refused, _ := failures.lookup(validation)
+			Expect(refused).ShouldNot(BeNil())
+		})
+})
