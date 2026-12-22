@@ -101,7 +101,12 @@ func newCachingResolver(ctx context.Context,
 	}
 
 	configureCaches(ctx, c, &cfg)
-	c.subnets = &subnetCache{ExpiringCache: c.resultCache}
+	c.subnets = &subnetCache{
+		ExpiringCache: c.resultCache,
+		onClear: func(newSize int) {
+			c.publishMetricsIfEnabled(evt.CachingResultCacheChanged, newSize)
+		},
+	}
 	c.resultCache = c.subnets
 
 	compiledExclusions, err := cfg.CompileExclude()
@@ -565,5 +570,4 @@ func (r *CachingResolver) FlushCaches(ctx context.Context) {
 
 	logger.Debug("flush caches")
 	r.resultCache.Clear()
-	r.publishMetricsIfEnabled(evt.CachingResultCacheChanged, r.resultCache.TotalCount())
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/0xERR0R/blocky/log"
 	. "github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/creasty/defaults"
 
 	"github.com/miekg/dns"
@@ -20,6 +21,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/types"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -2159,6 +2161,47 @@ var _ = Describe("CachingResolver", func() {
 			sut.FlushCaches(ctx)
 
 			Expect(totalCacheCount).Should(Receive(Equal(0)))
+		})
+
+		It("should publish the new cache size when another instance flushes its cache", func() {
+			const channel = "test_sync"
+
+			srv, err := miniredis.Run()
+			Expect(err).Should(Succeed())
+			DeferCleanup(srv.Close)
+
+			client := goredis.NewClient(&goredis.Options{Addr: srv.Addr()})
+			DeferCleanup(client.Close)
+
+			share := func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
+				return cache.NewRedisExpiringByteCache(ctx, inner, client,
+					cache.RedisOptions[[]byte]{Prefix: "test:", Channel: channel})
+			}
+
+			sut, err = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, share)
+			Expect(err).Should(Succeed())
+			sut.Next(m)
+
+			// The other instance publishes no sizes, as both would publish on the bus of this process
+			other, err := newCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, share, false)
+			Expect(err).Should(Succeed())
+			other.Next(m)
+
+			Eventually(func() int {
+				return srv.PubSubNumSub(channel)[channel]
+			}).WithTimeout(3 * time.Second).Should(Equal(2))
+
+			Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+				Should(HaveResponseType(ResponseTypeRESOLVED))
+
+			totalCacheCount := make(chan int, 1)
+			_ = Bus().SubscribeOnce(CachingResultCacheChanged, func(d int) {
+				totalCacheCount <- d
+			})
+
+			other.FlushCaches(ctx)
+
+			Eventually(totalCacheCount).WithTimeout(3 * time.Second).Should(Receive(Equal(0)))
 		})
 	})
 
