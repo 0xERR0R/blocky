@@ -971,6 +971,9 @@
 <span class="w">          </span><span class="nt">description</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Start of the hour bucket. UTC (RFC 3339).</span>
 <span class="w">        </span><span class="nt">queries</span><span class="p">:</span>
 <span class="w">          </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">integer</span>
+<span class="w">        </span><span class="nt">cached</span><span class="p">:</span>
+<span class="w">          </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">integer</span>
+<span class="w">          </span><span class="nt">description</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Answers from the cache in this hour, same definition as summary.cached.</span>
 <span class="w">        </span><span class="nt">blocked</span><span class="p">:</span>
 <span class="w">          </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">integer</span>
 <span class="w">          </span><span class="nt">description</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Real blocks in this hour, same definition as summary.blocked.</span>
@@ -980,6 +983,7 @@
 <span class="w">      </span><span class="nt">required</span><span class="p">:</span>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">hour</span>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">queries</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">cached</span>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">blocked</span>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">filtered</span>
 <span class="w">    </span><span class="nt">api.ListCounts</span><span class="p">:</span>
@@ -1118,7 +1122,7 @@ list:</p>
 for an EDNS version above 0. It is no block either, and is counted as <code>filtered</code>.</p>
 <p>A reply with which an upstream reports a failure, such as SERVFAIL or REFUSED, is a response: it
 counts under the category of its response type, not <code>errors</code>.</p>
-<p>The <code>blocked</code> / <code>filtered</code> split also applies to the <code>perHour</code> series, which carries both.
+<p>The <code>cached</code> / <code>blocked</code> / <code>filtered</code> categories also apply to the <code>perHour</code> series, which carries all three.
 Together with <code>dropped</code> (rate-limited), the categories above partition every query, so they
 always add up to <code>queries</code>.</p>
 <p>The <code>lists</code> and <code>cache</code> objects are point-in-time gauges
