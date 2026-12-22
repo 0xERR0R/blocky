@@ -411,9 +411,9 @@ type listenerOptions struct {
 func createDNSServer(ctx context.Context, network, address string, tlsCfg *tls.Config, opts listenerOptions,
 ) (*dns.Server, error) {
 	srv := &dns.Server{
-		Addr:    address,
-		Net:     network,
-		Handler: dns.NewServeMux(),
+		Addr:          address,
+		Net:           network,
+		MsgAcceptFunc: acceptQuery,
 		NotifyStartedFunc: func() {
 			logger().Infof("%s server is up and running on address %s", strings.ToUpper(network), address)
 		},
@@ -497,12 +497,24 @@ const queryStackSize = 8 << 10
 // chain, and when the query is sent to an upstream. The goroutine of a packet the
 // server ignores or rejects keeps its stack.
 func acceptUDPQuery(dh dns.Header) dns.MsgAcceptAction {
-	action := dns.DefaultMsgAcceptFunc(dh)
+	action := acceptQuery(dh)
 	if action == dns.MsgAccept {
 		util.GrowStack[[queryStackSize]byte]()
 	}
 
 	return action
+}
+
+// acceptQuery is what a DNS listener lets through: what the DNS library's default does, and a
+// message without a question, which the resolver chain refuses below the rate limiter. No more:
+// the library's FORMERR for what it cannot unpack has every question that it read, at any length.
+func acceptQuery(dh dns.Header) dns.MsgAcceptAction {
+	if dh.Qdcount == 0 {
+		// judged by the rest of its header, as the default judges a message with its question
+		dh.Qdcount = 1
+	}
+
+	return dns.DefaultMsgAcceptFunc(dh)
 }
 
 func createTLSServer(ctx context.Context, address string, tlsCfg *tls.Config, opts listenerOptions,
@@ -643,7 +655,8 @@ func createQueryResolver(
 		// client's other queries are attributed to its name
 		clientNames,
 		// with filtering and fqdnOnly, which answer on their own as it does: a refusal takes a
-		// token of the rate limit and is recorded under the client's name
+		// token of the rate limit and is recorded under the client's name. No resolver below
+		// it gets a query without its one question.
 		resolver.NewQueryCheckResolver(),
 		// with a rate limit, the health check name for every query that is no probe: counted and
 		// limited like any query
@@ -681,10 +694,9 @@ func createQueryResolver(
 }
 
 func (s *Server) registerDNSHandlers(ctx context.Context) {
+	// No mux in between: it refuses a query without a question itself.
 	for _, server := range s.dnsServers {
-		//nolint:forcetypeassert // handler is always *dns.ServeMux; set during server construction
-		handler := server.Handler.(*dns.ServeMux)
-		handler.HandleFunc(".", func(w dns.ResponseWriter, m *dns.Msg) {
+		server.Handler = dns.HandlerFunc(func(w dns.ResponseWriter, m *dns.Msg) {
 			s.OnRequest(ctx, w, m)
 		})
 	}
@@ -1071,28 +1083,17 @@ func (s *Server) resolveQuery(
 	// options are kept. Every query that a resolver makes for the client is made from this one.
 	util.RemoveEdns0HopOptions(request.Req)
 
-	switch {
-	case len(request.Req.Question) != 1:
-		m := new(dns.Msg)
-		m.SetRcode(request.Req, dns.RcodeFormatError)
+	// Every query goes to the resolver chain: the server answers none before it. An error means
+	// that there is no reply: an upstream's failure reply is a response
+	response, err := s.queryResolver.Resolve(ctx, request)
+	if err != nil {
+		return nil, fmt.Errorf("query resolution failed: %w", err)
+	}
 
-		log.FromCtx(ctx).Debug("expected exactly one DNS question")
-
-		response = &model.Response{Res: m, RType: model.ResponseTypeCUSTOMDNS, Reason: "CUSTOM DNS"}
-	default:
-		var err error
-
-		// An error means that there is no reply: an upstream's failure reply is a response
-		response, err = s.queryResolver.Resolve(ctx, request)
-		if err != nil {
-			return nil, fmt.Errorf("query resolution failed: %w", err)
-		}
-
-		// a reply to another question is not passed on under the client's
-		if !query.asked(response.Res) {
-			return nil, fmt.Errorf("query resolution ended with a reply to another question: %s",
-				util.QuestionToString(response.Res.Question))
-		}
+	// a reply to another question is not passed on under the client's
+	if !query.asked(response.Res) {
+		return nil, fmt.Errorf("query resolution ended with a reply to another question: %s",
+			util.QuestionToString(response.Res.Question))
 	}
 
 	// the client as the resolver chain took it, which the scope of a subnet option depends on
