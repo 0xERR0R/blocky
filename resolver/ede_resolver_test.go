@@ -385,6 +385,20 @@ var _ = Describe("The extended DNS errors of an upstream's reply", func() {
 		}))
 	})
 
+	// RFC 8914 section 3: "implementers and operators creating EDE options SHOULD avoid lengthy
+	// EXTRA-TEXT contents"
+	It("have a text no longer than that of blocky's own, cut at a character", func() {
+		reply := new(dns.Msg)
+		reply.SetEdns0(1232, false)
+		reply.IsEdns0().Option = []dns.EDNS0{
+			&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: strings.Repeat("e", 189) + "é and more"},
+		}
+
+		attributed(reply)
+
+		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](reply).ExtraText).Should(Equal("upstream: " + strings.Repeat("e", 189)))
+	})
+
 	It("leaves a reply without an OPT record as it is", func() {
 		reply := new(dns.Msg)
 

@@ -11,7 +11,8 @@ import (
 )
 
 // maxEDETextLength bounds the EDE extra text. The reason now embeds the matched
-// denylist rule, which is unbounded for regex entries. A reply that is longer
+// denylist rule, which is unbounded for regex entries, and the text of an
+// upstream's error is as long as the upstream made it. A reply that is longer
 // than its client takes loses its extended errors and gets the TC bit (see the
 // server's fit), so an oversized extra text would cost a client over UDP the
 // error and a second query. Bounding it here keeps the OPT small; the full
@@ -24,7 +25,8 @@ const maxEDETextLength = 200
 const upstreamEDESource = "upstream"
 
 // attributed returns reply, the reply of an upstream, with every extended DNS error that it has
-// marked as that of an upstream
+// marked as that of an upstream. The text that blocky makes of it is bounded as its own is: those
+// "creating EDE options SHOULD avoid lengthy EXTRA-TEXT contents" (RFC 8914 §3).
 func attributed(reply *dns.Msg) *dns.Msg {
 	opt := reply.IsEdns0()
 	if opt == nil {
@@ -39,7 +41,7 @@ func attributed(reply *dns.Msg) *dns.Msg {
 		case ede.ExtraText == "":
 			ede.ExtraText = upstreamEDESource
 		default:
-			ede.ExtraText = upstreamEDESource + ": " + ede.ExtraText
+			ede.ExtraText = truncateText(upstreamEDESource+": "+ede.ExtraText, maxEDETextLength)
 		}
 	}
 

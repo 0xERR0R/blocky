@@ -1713,7 +1713,8 @@ resolver do so:
 - the key tag ([RFC 8145](https://www.rfc-editor.org/rfc/rfc8145#section-4.2)) goes to the upstream with a DNSKEY query;
   with `dnssec.validate` the key tags of Blocky's own trust anchors for that zone go beside a client's list that differs
 - extended DNS errors ([RFC 8914](https://www.rfc-editor.org/rfc/rfc8914#section-3)) go to the client, with `upstream`
-  at the start of their text, which tells them from Blocky's own
+  at the start of their text, which tells them from Blocky's own, and with no more than 200 octets of text, as
+  Blocky's own have
 
 Every other option stays on its hop: DNS cookies, the TCP keepalive timeout, padding, NSID and the other options that
 have an RFC, and every option that has none, such as a vendor's or one for local use. The client subnet is not part of
