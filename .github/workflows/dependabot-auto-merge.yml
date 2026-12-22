@@ -12,7 +12,7 @@ jobs:
   auto-approve:
     name: Auto-approve Dependabot PRs
     runs-on: ubuntu-latest
-    # Mergify handles merging once a release milestone is assigned.
+    # Mergify queues approved Dependabot PRs without a release milestone.
     if: github.actor == 'dependabot[bot]'
 
     steps:
