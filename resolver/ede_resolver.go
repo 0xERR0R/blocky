@@ -106,7 +106,10 @@ func (r *EDEResolver) addExtraReasoning(res *model.Response) {
 	edeOption.InfoCode = infocode
 	edeOption.ExtraText = truncateText(res.Reason, maxEDETextLength)
 
-	util.SetEdns0Option(res.Res, edeOption)
+	// beside the extended errors that the reply of an upstream came with, not in their place:
+	// "Senders MAY include more than one EDE option" (RFC 8914 §3), and their text says whose
+	// they are (see attributed)
+	util.AddEdns0Option(res.Res, edeOption)
 }
 
 // mayPassOnUpstreamReply reports whether a response of type rType can be the reply of an

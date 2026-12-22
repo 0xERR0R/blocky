@@ -194,6 +194,34 @@ func removeEdns0Option[T EDNS0Option](msg *dns.Msg, dropEmptyRecord bool) bool {
 	return res
 }
 
+// edns0Record returns the OPT record of msg, which gets one if it has none
+func edns0Record(msg *dns.Msg) *dns.OPT {
+	optRecord := msg.IsEdns0()
+
+	if optRecord == nil {
+		optRecord = new(dns.OPT)
+		optRecord.Hdr.Name = "."
+		optRecord.Hdr.Rrtype = dns.TypeOPT
+		msg.Extra = append(msg.Extra, optRecord)
+	}
+
+	return optRecord
+}
+
+// AddEdns0Option adds the given option to the OPT record of the given message, beside every
+// option that the record has, also one of its code: a message may have more than one extended
+// DNS error (RFC 8914 §3). If the option is added, true will be returned.
+func AddEdns0Option(msg *dns.Msg, opt dns.EDNS0) bool {
+	if msg == nil || opt == nil {
+		return false
+	}
+
+	optRecord := edns0Record(msg)
+	optRecord.Option = append(slices.Clip(optRecord.Option), opt)
+
+	return true
+}
+
 // SetEdns0Option adds the given option to the OPT record in the Extra section of the
 // given message.
 // If the option already exists, it will be replaced.
@@ -203,14 +231,7 @@ func SetEdns0Option(msg *dns.Msg, opt dns.EDNS0) bool {
 		return false
 	}
 
-	optRecord := msg.IsEdns0()
-
-	if optRecord == nil {
-		optRecord = new(dns.OPT)
-		optRecord.Hdr.Name = "."
-		optRecord.Hdr.Rrtype = dns.TypeOPT
-		msg.Extra = append(msg.Extra, optRecord)
-	}
+	optRecord := edns0Record(msg)
 
 	newOpts := make([]dns.EDNS0, 0, len(optRecord.Option)+1)
 

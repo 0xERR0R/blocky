@@ -404,6 +404,45 @@ var _ = Describe("EDNS0 utils", func() {
 		Entry("is the 65535 octets of a message where the transport ignores that size", 1232, true, 65535),
 	)
 
+	Describe("AddEdns0Option", func() {
+		var first, second *dns.EDNS0_EDE
+
+		BeforeEach(func() {
+			first = &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeStaleAnswer}
+			second = &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeForgedAnswer}
+		})
+
+		It("should give a message without an OPT record one with the option", func() {
+			Expect(AddEdns0Option(baseMsg, first)).Should(BeTrue())
+
+			Expect(baseMsg.IsEdns0().Option).Should(Equal([]dns.EDNS0{first}))
+		})
+
+		It("should add the option after one of its code, which stays", func() {
+			Expect(AddEdns0Option(baseMsg, first)).Should(BeTrue())
+			Expect(AddEdns0Option(baseMsg, second)).Should(BeTrue())
+
+			Expect(baseMsg.IsEdns0().Option).Should(Equal([]dns.EDNS0{first, second}))
+		})
+
+		It("should leave a slice that shares the options of the record as it is", func() {
+			shared := make([]dns.EDNS0, 1, 2)
+			shared[0] = first
+			baseMsg.SetEdns0(4096, false)
+			baseMsg.IsEdns0().Option = shared
+
+			Expect(AddEdns0Option(baseMsg, second)).Should(BeTrue())
+
+			Expect(shared[:2]).Should(Equal([]dns.EDNS0{first, nil}))
+		})
+
+		It("should return false for a nil message and for a nil option", func() {
+			Expect(AddEdns0Option(nil, first)).Should(BeFalse())
+			Expect(AddEdns0Option(baseMsg, nil)).Should(BeFalse())
+			Expect(baseMsg.IsEdns0()).Should(BeNil())
+		})
+	})
+
 	Describe("SetEdns0Option", func() {
 		When("Option is not present", func() {
 			var eso *dns.EDNS0_SUBNET

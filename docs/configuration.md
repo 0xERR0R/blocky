@@ -1601,6 +1601,12 @@ For blocked queries the EDE extra text carries the same reason as the query log,
 (e.g. `BLOCKED CNAME (ads: *.docler.com)`), so a client that requests EDE information learns which denylist entry caused
 the block.
 
+The EDE code of Blocky is added beside the extended DNS errors that the reply of an upstream came with, which are
+[passed on](#edns-options) with `upstream` at the start of their text: "Senders MAY include more than one EDE option"
+([RFC 8914 §3](https://www.rfc-editor.org/rfc/rfc8914#section-3)). So the answer of a
+[conditional](#conditional-dns-resolution) upstream, or a [DNS64](#dns64) answer, can have both. A failure reply of an
+upstream has only the upstream's.
+
 Configuration parameters:
 
 | Parameter  | Type | Mandatory | Default value | Description                                         |
