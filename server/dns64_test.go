@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -257,4 +259,121 @@ var _ = Describe("DNS64 chain with an upstream that fails the A query", func() {
 		Expect(r.Question).Should(Equal(q.Question))
 		Expect(r.Answer).Should(BeEmpty())
 	})
+})
+
+// The A query of DNS64 is the client's AAAA query with the other type, so the two lookups of one
+// client go to the upstream with one client subnet, and the cache keeps both answers for it.
+var _ = Describe("DNS64 chain with a client subnet", func() {
+	const name = "ipv4only.example.net."
+
+	subnet := func(address string, prefix uint8) *dns.EDNS0_SUBNET {
+		return &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: prefix, Address: net.ParseIP(address).To4()}
+	}
+
+	DescribeTable("asks for the A records with the subnet that the AAAA query goes with",
+		func(ctx context.Context, ecs config.ECS, own *dns.EDNS0_SUBNET, sent string,
+			other *dns.EDNS0_SUBNET, otherAsked []string,
+		) {
+			var (
+				lock  sync.Mutex
+				asked []string
+			)
+
+			// asks returns what the upstream was asked for the name since the last call: the type of
+			// each query and its client subnet
+			asks := func() []string {
+				lock.Lock()
+				defer lock.Unlock()
+
+				defer func() { asked = nil }()
+
+				return asked
+			}
+
+			// the upstream has an A record for the name, and answers for the subnet of a query
+			upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+				question := q.Question[0]
+				m := new(dns.Msg).SetReply(q)
+
+				if question.Qtype == dns.TypeA {
+					m.Answer = []dns.RR{&dns.A{
+						Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+						A:   net.IPv4(192, 0, 2, 1),
+					}}
+				}
+
+				with := "no subnet"
+
+				if option := util.GetEdns0Option[*dns.EDNS0_SUBNET](q); option != nil {
+					with = fmt.Sprintf("%s/%d", option.Address, option.SourceNetmask)
+
+					echo := *option
+					echo.SourceScope = option.SourceNetmask
+					m.SetEdns0(1232, false)
+					util.SetEdns0Option(m, &echo)
+				}
+
+				if question.Name == name {
+					lock.Lock()
+					asked = append(asked, dns.TypeToString[question.Qtype]+" "+with)
+					lock.Unlock()
+				}
+
+				return m
+			})
+
+			var cfg config.Config
+			Expect(defaults.Set(&cfg)).Should(Succeed())
+			cfg.Ports.DNS = nil
+			cfg.DNS64.Enable = true
+			cfg.ECS = ecs
+			cfg.Upstreams.Groups = map[string][]config.Upstream{"default": {upstream.Start()}}
+
+			srv, err := NewServer(ctx, &cfg)
+			Expect(err).Should(Succeed())
+			DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
+
+			// synthesized asks for the AAAA records of the name as the client 192.0.2.77, with option
+			// if it is not nil, and expects the address that is made from the A record
+			synthesized := func(option *dns.EDNS0_SUBNET) {
+				GinkgoHelper()
+
+				q := new(dns.Msg).SetQuestion(name, dns.TypeAAAA)
+				q.SetEdns0(1232, false)
+
+				if option != nil {
+					util.SetEdns0Option(q, option)
+				}
+
+				_, request := newRequest(ctx, net.IPv4(192, 0, 2, 77), "", model.RequestProtocolUDP, q)
+
+				r, err := srv.resolve(ctx, request)
+				Expect(err).Should(Succeed())
+				Expect(r.RType).Should(Equal(model.ResponseTypeSYNTHESIZED))
+				Expect(r.Res.Answer).Should(HaveLen(1))
+				Expect(r.Res.Answer[0].(*dns.AAAA).AAAA.String()).Should(Equal("64:ff9b::c000:201"))
+			}
+
+			synthesized(own)
+			Expect(asks()).Should(Equal([]string{"AAAA " + sent, "A " + sent}))
+
+			// both answers are kept for that subnet
+			synthesized(own)
+			Expect(asks()).Should(BeEmpty())
+
+			// A query with another subnet gets neither A answer. That there are no AAAA records
+			// is no answer for a network, and is kept for all but the queries with a prefix of 0.
+			synthesized(other)
+			Expect(asks()).Should(Equal(otherAsked))
+
+			synthesized(own)
+			Expect(asks()).Should(BeEmpty())
+		},
+		Entry("the prefix of the client's option, which ecs.forward sends on",
+			config.ECS{Forward: true}, subnet("198.51.100.0", 24), "198.51.100.0/24",
+			subnet("203.0.113.0", 24), []string{"A 203.0.113.0/24"}),
+		Entry("no address of the client for an option with a prefix of 0, also where a mask is set",
+			config.ECS{IPv4Mask: 24}, subnet("0.0.0.0", 0), "0.0.0.0/0",
+			nil, []string{"AAAA 192.0.2.0/24", "A 192.0.2.0/24"}),
+	)
 })

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -585,11 +586,22 @@ func paddedQuery(msg *dns.Msg, sizeIgnored bool) *dns.Msg {
 	return query
 }
 
-// isReplyTo reports whether reply is the reply of an upstream to query: a response with the
-// ID and the opcode of the query (RFC 1035 §4.1.1) and with its question (RFC 5452 §9.1).
-// Resolve asks it of what every transport returns.
+// hasStrayOptRecord reports whether msg has an OPT record outside its additional section, the
+// one place where "The OPT RR MAY be placed" (RFC 6891 §6.1.1). No reader takes such a record
+// for the OPT record of the message: it would be kept and passed on as a record of the answer.
+func hasStrayOptRecord(msg *dns.Msg) bool {
+	isOPT := func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeOPT }
+
+	return slices.ContainsFunc(msg.Answer, isOPT) || slices.ContainsFunc(msg.Ns, isOPT)
+}
+
+// isReplyTo reports whether reply is the reply of an upstream to query: a response with the ID
+// and the opcode of the query (RFC 1035 §4.1.1), with its question (RFC 5452 §9.1), with no other
+// client subnet than it (RFC 7871 §7.3) and with no OPT record but one in its additional section
+// (RFC 6891 §6.1.1). Resolve asks it of what every transport returns.
 func isReplyTo(query, reply *dns.Msg) bool {
-	if !reply.Response || reply.Id != query.Id || reply.Opcode != query.Opcode {
+	if !reply.Response || reply.Id != query.Id || reply.Opcode != query.Opcode ||
+		util.HasMultipleOptRecords(reply) || hasStrayOptRecord(reply) || !answersSubnetOf(query, reply) {
 		return false
 	}
 
@@ -725,7 +737,8 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 			ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout.ToDuration())
 			defer cancel()
 
-			response, rtt, err := r.exchange(ctx, request.Req, upstreamURL)
+			sent := sentTo(request.Req, ip) // its ECS option may depend on the transport
+			response, rtt, err := r.exchange(ctx, sent, upstreamURL)
 			if err != nil {
 				return fmt.Errorf("can't resolve request via upstream server %s (%s): %w", r.cfg, upstreamURL, err)
 			}
@@ -733,12 +746,12 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 			// Where a reply is compared with its query, whatever transport it came over. Over DoH
 			// and DoQ its ID is compared before that, when it is unpacked (unpackReplyWithID0).
 			// Asking again would not help, so neither is a timeout for the retry above.
-			if !isReplyTo(request.Req, response) {
+			if !isReplyTo(sent, response) {
 				return fmt.Errorf("upstream server %s (%s) sent a message that is not the reply to the query",
 					r.cfg, upstreamURL)
 			}
 
-			resp = response
+			resp = takenFor(sent, response)
 			r.logResponse(logger, request, response, ip, rtt)
 
 			return nil
@@ -757,9 +770,8 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 	return &model.Response{Res: resp, Reason: r.reason}, nil
 }
 
-// exchange sends msg to the upstream at upstreamURL, padded if the transport is encrypted. The
-// reply to a query without an OPT record is returned without one (RFC 6891 §7): the record that
-// the padding or, over UDP, the buffer floor (udpRequestWithBufferFloor) added was for the upstream.
+// exchange sends msg to the upstream at upstreamURL, padded if the transport is encrypted. What
+// came for it is returned as it came: isReplyTo is asked of that, before takenFor takes a record out.
 func (r *UpstreamResolver) exchange(
 	ctx context.Context, msg *dns.Msg, upstreamURL string,
 ) (*dns.Msg, time.Duration, error) {
@@ -768,12 +780,7 @@ func (r *UpstreamResolver) exchange(
 		query = paddedQuery(msg, r.cfg.Net != config.NetProtocolTcpTls)
 	}
 
-	response, rtt, err := r.upstreamClient.callExternal(ctx, query, upstreamURL)
-	if err == nil && msg.IsEdns0() == nil {
-		util.RemoveEdns0Record(response)
-	}
-
-	return response, rtt, err
+	return r.upstreamClient.callExternal(ctx, query, upstreamURL)
 }
 
 func (r *UpstreamResolver) logRetry(

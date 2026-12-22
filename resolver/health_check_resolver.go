@@ -56,7 +56,7 @@ func (r *HealthCheckResolver) LogConfig(logger *logrus.Entry) {
 
 func (r *HealthCheckResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	// a query that blocky does not serve is no probe, whatever it names: it is refused below
-	if _, refused := refusalRcode(request.Req); !refused && r.answers(request) &&
+	if _, refused := RefusalRcode(request.Req); !refused && r.answers(request) &&
 		dns.IsSubDomain(healthCheckName, request.Req.Question[0].Name) {
 		return model.NewResponseWithRcode(request, dns.RcodeSuccess, model.ResponseTypeSPECIAL, "HEALTH CHECK"), nil
 	}
