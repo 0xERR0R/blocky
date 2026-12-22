@@ -1693,6 +1693,17 @@ var _ = Describe("BlockingResolver", Label("blockingResolver"), func() {
 			})
 		})
 
+		When("Disable blocking with a wrong group name follows a disable with a duration", func() {
+			It("should still enable blocking again when the duration ends", func() {
+				Expect(sut.DisableBlocking(context.TODO(), 500*time.Millisecond, []string{})).Should(Succeed())
+
+				err := sut.DisableBlocking(context.TODO(), 500*time.Millisecond, []string{"unknownGroupName"})
+				Expect(err).Should(HaveOccurred())
+
+				Eventually(func() bool { return sut.BlockingStatus().Enabled }, "2s").Should(BeTrue())
+			})
+		})
+
 		When("Blocking status is called", func() {
 			It("should return correct status", func() {
 				By("enable blocking via API", func() {

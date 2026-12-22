@@ -152,7 +152,14 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 	msg := new(dns.Msg)
 	unpackErr := msg.Unpack(rawMsg)
 
-	switch action := dns.DefaultMsgAcceptFunc(header); action {
+	// A message without a question, which the DNS listeners let through (acceptQuery), goes on
+	// here too when it unpacks. One that does not is answered as the header says, as before.
+	action := dns.DefaultMsgAcceptFunc(header)
+	if unpackErr == nil {
+		action = acceptQuery(header)
+	}
+
+	switch action {
 	case dns.MsgAccept:
 		if unpackErr != nil {
 			badRequest(unpackErr)
@@ -174,14 +181,14 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 			m.Opcode, m.Rcode = msg.Opcode, dns.RcodeNotImplemented
 		}
 
-		util.LogOnError(httpReq.Context(), "can't write message: ", httpMsgWriter{rw}.WriteMsg(m))
+		util.LogOnError(httpReq.Context(), "can't write message: ", httpMsgWriter{rw: rw}.WriteMsg(m))
 
 		return
 	}
 
 	ctx, dnsReq := newRequestFromHTTP(httpReq.Context(), httpReq, msg, s.cfg.ParsedTrustedProxies()...)
 
-	if s.handleReq(ctx, dnsReq, httpMsgWriter{rw}) {
+	if s.handleReq(ctx, dnsReq, httpMsgWriter{rw: rw, encrypted: httpReq.TLS != nil}) {
 		// An HTTP request cannot be left without a response as a DNS query can: RFC 6585 §4.
 		http.Error(rw, "rate limit exceeded", http.StatusTooManyRequests)
 	}
@@ -189,6 +196,8 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 
 type httpMsgWriter struct {
 	rw http.ResponseWriter
+	// encrypted says that the request came over TLS that this server ends
+	encrypted bool
 }
 
 func (r httpMsgWriter) WriteMsg(msg *dns.Msg) error {
@@ -233,7 +242,7 @@ func (s *Server) Query(
 	msg := util.NewMsgWithQuestion(question, qType)
 	clientID := extractClientIDFromHost(serverHost)
 
-	ctx, req := newRequest(ctx, clientIP, clientID, model.RequestProtocolTCP, msg)
+	ctx, req := newHTTPRequest(ctx, clientIP, clientID, msg)
 
 	return s.resolve(ctx, req)
 }

@@ -42,7 +42,7 @@ You can also browse the interactive API documentation (RapiDoc) documentation [o
     | Field      | Response types                                        |
     | ---------- | ----------------------------------------------------- |
     | `blocked`  | `BLOCKED` + `REBIND`                                  |
-    | `filtered` | `FILTERED` + `NOTFQDN`                                |
+    | `filtered` | `FILTERED` + `NOTFQDN` + `REJECTED`                   |
     | `forwarded`| `RESOLVED` + `CONDITIONAL`                            |
     | `cached`   | `CACHED`                                              |
     | `local`    | `CUSTOMDNS` + `HOSTSFILE` + `SPECIAL` + `SYNTHESIZED` |
@@ -59,10 +59,14 @@ You can also browse the interactive API documentation (RapiDoc) documentation [o
       could not obtain a trustworthy answer — so it is a resolution error, not a block, and is
       counted as `errors` together with queries a resolver failed outright.
 
+    `REJECTED` is a query that Blocky does not serve and
+    [refuses](configuration.md#queries-that-blocky-refuses) with the RCODE that says why, such as BADVERS
+    for an EDNS version above 0. It is no block either, and is counted as `filtered`.
+
     A reply with which an upstream reports a failure, such as SERVFAIL or REFUSED, is a response: it
     counts under the category of its response type, not `errors`.
 
-    The `blocked` / `filtered` split also applies to the `perHour` series, which carries both.
+    The `cached` / `blocked` / `filtered` categories also apply to the `perHour` series, which carries all three.
     Together with `dropped` (rate-limited), the categories above partition every query, so they
     always add up to `queries`.
 

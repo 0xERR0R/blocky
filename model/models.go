@@ -22,6 +22,7 @@ import (
 // SYNTHESIZED // the response was synthesized by DNS64
 // REBIND // the answer was blocked by the DNS rebinding protection
 // BOGUS // the answer failed DNSSEC validation
+// REJECTED // the query was refused as one that blocky does not serve
 // )
 type ResponseType int
 
@@ -57,6 +58,9 @@ func (t ResponseType) ToExtendedErrorCode() uint16 {
 		return dns.ExtendedErrorCodeFiltered
 	case ResponseTypeSYNTHESIZED:
 		return dns.ExtendedErrorCodeForgedAnswer
+	// the RCODE of the refusal says why
+	case ResponseTypeREJECTED:
+		return dns.ExtendedErrorCodeOther
 	default:
 		return dns.ExtendedErrorCodeOther
 	}
@@ -96,4 +100,11 @@ type Request struct {
 	// that came for it failed DNSSEC validation: a cache does not answer it with the response
 	// that it holds, and holds the new one in its place
 	AskedAgain bool
+	// HasLocalRecords says that a resolver above (custom DNS, hosts file, conditional) passed
+	// the query on although the queried name exists there: it holds records of the name, though
+	// not of the queried type, or of a name below it, or a zone below it is mapped. A resolver
+	// that answers the zone locally answers NODATA rather than NXDOMAIN
+	HasLocalRecords bool
+	// FromHTTP says that the query came over HTTP, by DoH or the API, and not to a DNS listener
+	FromHTTP bool
 }

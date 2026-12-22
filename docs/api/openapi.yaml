@@ -292,7 +292,7 @@ components:
         filtered:
           type: integer
           description: >-
-            Query-type filtered (e.g. AAAA via filtering.queryTypes) and NOTFQDN responses.
+            Query-type filtered (e.g. AAAA via filtering.queryTypes), NOTFQDN and REJECTED responses.
             These are not blocks.
         local:
           type: integer
@@ -338,15 +338,19 @@ components:
           description: Start of the hour bucket. UTC (RFC 3339).
         queries:
           type: integer
+        cached:
+          type: integer
+          description: Answers from the cache in this hour, same definition as summary.cached.
         blocked:
           type: integer
           description: Real blocks in this hour, same definition as summary.blocked.
         filtered:
           type: integer
-          description: Query-type filtered / NOTFQDN responses in this hour, same definition as summary.filtered.
+          description: Query-type filtered / NOTFQDN / REJECTED responses in this hour, same definition as summary.filtered.
       required:
         - hour
         - queries
+        - cached
         - blocked
         - filtered
     api.ListCounts:
