@@ -66,12 +66,15 @@ func createDNSMokkaContainer(ctx context.Context, alias string, e2eNet *testcont
 		mokaRules[fmt.Sprintf("MOKKA_RULE_%d", i)] = rule
 	}
 
-	// Only the readiness probe needs a host port. Blocky uses the Docker network for DNS.
+	// Blocky reaches DNS-Mokka over the test network. Wait for both listeners
+	// without publishing a host port or probing for a shell in the scratch image.
 	req := testcontainers.ContainerRequest{
-		Image:        mokaImage,
-		ExposedPorts: []string{"53/tcp"},
-		WaitingFor:   wait.ForListeningPort("53/tcp"),
-		Env:          mokaRules,
+		Image: mokaImage,
+		Env:   mokaRules,
+		WaitingFor: wait.ForAll(
+			wait.ForLog("UDP server is up and running"),
+			wait.ForLog("TCP server is up and running"),
+		).WithDeadline(startupTimeout),
 	}
 
 	return startContainerWithNetwork(ctx, req, alias, e2eNet)
@@ -278,7 +281,7 @@ func buildBlockyContainerRequest(confFile string) testcontainers.ContainerReques
 
 	req := testcontainers.ContainerRequest{
 		Image:        image,
-		ExposedPorts: []string{"53/tcp", "53/udp", "4000/tcp", "4000/udp"},
+		ExposedPorts: []string{"53/tcp", "53/udp", "4000/tcp"},
 		Files: []testcontainers.ContainerFile{
 			{
 				HostFilePath:      confFile,
@@ -330,6 +333,10 @@ func createBlockyContainerInternal(ctx context.Context, e2eNet *testcontainers.D
 	}
 
 	req := buildBlockyContainerRequest(confFile)
+	if cfg.HTTP3.Enable {
+		req.ExposedPorts = append(req.ExposedPorts, "4000/udp")
+	}
+
 	req.Files = append(req.Files, extraFiles...)
 
 	if len(binds) > 0 {
