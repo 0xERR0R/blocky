@@ -11,11 +11,11 @@ import (
 )
 
 // maxEDETextLength bounds the EDE extra text. The reason now embeds the matched
-// denylist rule, which is unbounded for regex entries. dns.Msg.Truncate keeps
-// the OPT record and subtracts its full length from the size budget, so an
-// oversized extra text would shrink (or eliminate) the room left for the actual
-// answer on a size-limited (typically UDP) response. Bounding it here keeps the
-// OPT small; the full reason is still recorded in the query log.
+// denylist rule, which is unbounded for regex entries. A reply that is longer
+// than its client takes loses its extended errors and gets the TC bit (see the
+// server's fit), so an oversized extra text would cost a client over UDP the
+// error and a second query. Bounding it here keeps the OPT small; the full
+// reason is still recorded in the query log.
 const maxEDETextLength = 200
 
 // upstreamEDESource is what the text of an upstream's extended DNS error begins with when it goes

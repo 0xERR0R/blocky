@@ -1743,6 +1743,12 @@ A failure reply of an upstream passes on no option but its extended DNS errors, 
 option of the upstream's: an OPT record is not cached
 ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)).
 
+A reply that would be longer than the client takes over UDP goes without its extended DNS errors, Blocky's own too, and
+without an option that is named here: "servers SHOULD truncate messages by dropping EDE options before dropping other
+data from packets" ([RFC 8914 §3](https://www.rfc-editor.org/rfc/rfc8914#section-3)). It has the TC bit set if it lost
+an extended DNS error, and the client that asks again over TCP gets them all. The loss of an option that is named here
+does not set it ([RFC 2181 §9](https://www.rfc-editor.org/rfc/rfc2181#section-9)).
+
 An option that has an RFC cannot be named: Blocky does with it what its RFC says. The codes that are refused follow the
 [IANA registry](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml#dns-parameters-11): when an option
 gets an RFC, a later release of Blocky refuses its code, and a configuration that names it has to drop it.

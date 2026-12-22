@@ -1341,6 +1341,22 @@ var _ = Describe("Running DNS server", func() {
 			})
 		})
 
+		Context("UDP protocol with an EDNS buffer size below 512", func() {
+			It("should return minimum DNS message size", func() {
+				msg := new(dns.Msg)
+				msg.SetQuestion("example.com.", dns.TypeA)
+				msg.SetEdns0(100, false)
+
+				req := &model.Request{
+					Protocol: model.RequestProtocolUDP,
+					Req:      msg,
+				}
+
+				size := getMaxResponseSize(req)
+				Expect(size).Should(Equal(dns.MinMsgSize)) // RFC 6891 section 6.2.3
+			})
+		})
+
 		Context("UDP protocol without EDNS", func() {
 			It("should return minimum DNS message size", func() {
 				msg := new(dns.Msg)
@@ -1821,6 +1837,143 @@ var _ = Describe("Running DNS server", func() {
 					Expect(err).Should(Succeed())
 					Expect(resp.Res.Extra).Should(BeEmpty())
 				})
+			})
+		})
+
+		When("the response is longer than the client takes", func() {
+			// RFC 8914 section 3: "servers SHOULD truncate messages by dropping EDE options before
+			// dropping other data from packets. Implementations SHOULD set the truncation bit when
+			// dropping EDE options." The OPT record itself stays (RFC 6891 section 7).
+			const named = dns.EDNS0LOCALSTART
+
+			extendedError := func(octets int) *dns.EDNS0_EDE {
+				return &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: strings.Repeat("e", octets)}
+			}
+
+			// chainWith returns a chain whose reply, a new message each time, has rcode and the given options
+			chainWith := func(rcode int, options ...dns.EDNS0) func(*model.Request) *dns.Msg {
+				return func(req *model.Request) *dns.Msg {
+					res := chainResponse.Copy().SetRcode(req.Req, rcode)
+					res.SetEdns0(4096, false)
+					res.IsEdns0().Option = append([]dns.EDNS0{}, options...)
+
+					return res
+				}
+			}
+
+			// resolveOver returns the reply to a query with an OPT record of size and options that
+			// came over protocol, and its length on the wire
+			resolveOver := func(
+				s *Server, protocol model.RequestProtocol, size uint16, options ...dns.EDNS0,
+			) (*dns.Msg, int) {
+				clientMsg := util.NewMsgWithQuestion("example.com.", A)
+				clientMsg.SetEdns0(size, false)
+				clientMsg.IsEdns0().Option = options
+
+				_, req := newRequest(ctx, net.ParseIP("192.0.2.1"), "", protocol, clientMsg)
+
+				resp, err := s.resolve(ctx, req)
+				Expect(err).Should(Succeed())
+
+				packed, err := resp.Res.Pack()
+				Expect(err).Should(Succeed())
+
+				return resp.Res, len(packed)
+			}
+
+			DescribeTable("has its extended errors over UDP only if it is no longer with them, and the TC bit without them",
+				func(size uint16, most, fits int) {
+					failure := func(octets int) *Server {
+						chainResponse.Answer = nil
+
+						return newServerWithChain(chainWith(dns.RcodeServerFailure, extendedError(octets)))
+					}
+
+					reply, length := resolveOver(failure(fits), model.RequestProtocolUDP, size)
+					Expect(length).Should(Equal(most))
+					Expect(util.GetEdns0Option[*dns.EDNS0_EDE](reply)).Should(Equal(extendedError(fits)))
+					Expect(reply.Truncated).Should(BeFalse())
+
+					reply, length = resolveOver(failure(fits+1), model.RequestProtocolUDP, size)
+					Expect(length).Should(BeNumerically("<", most))
+					Expect(reply.Rcode).Should(Equal(dns.RcodeServerFailure))
+					Expect(reply.IsEdns0()).ShouldNot(BeNil())
+					Expect(reply.IsEdns0().Option).Should(BeEmpty())
+					Expect(reply.Truncated).Should(BeTrue())
+
+					// over TCP, where the client asks next, they are all there
+					reply, _ = resolveOver(failure(fits+1), model.RequestProtocolTCP, size)
+					Expect(util.GetEdns0Option[*dns.EDNS0_EDE](reply)).Should(Equal(extendedError(fits + 1)))
+					Expect(reply.Truncated).Should(BeFalse())
+				},
+				Entry("512 octets", uint16(512), 512, 466),
+				Entry("1232 octets", uint16(1232), 1232, 1186),
+				Entry("less than 512 octets, which are 512 (RFC 6891 section 6.2.3)", uint16(100), 512, 466),
+			)
+
+			It("loses its extended errors before a record of its answer, and none if compression makes it fit", func() {
+				// withAnswers returns a server whose reply has that many records and an extended error
+				withAnswers := func(records int) *Server {
+					for i := len(chainResponse.Answer); i < records; i++ {
+						chainResponse.Answer = append(chainResponse.Answer, rr(fmt.Sprintf("example.com. 123 IN A 192.0.2.%d", i)))
+					}
+
+					return newServerWithChain(chainWith(dns.RcodeSuccess, extendedError(100)))
+				}
+
+				reply, length := resolveOver(withAnswers(20), model.RequestProtocolUDP, 512)
+				Expect(length).Should(BeNumerically("<=", 512))
+				Expect(reply.Answer).Should(HaveLen(20))
+				Expect(util.GetEdns0Option[*dns.EDNS0_EDE](reply)).Should(Equal(extendedError(100)))
+				Expect(reply.Truncated).Should(BeFalse())
+
+				reply, length = resolveOver(withAnswers(24), model.RequestProtocolUDP, 512)
+				Expect(length).Should(BeNumerically("<=", 512))
+				Expect(reply.Answer).Should(HaveLen(24))
+				Expect(reply.IsEdns0().Option).Should(BeEmpty())
+				Expect(reply.Truncated).Should(BeTrue())
+			})
+
+			It("keeps the client subnet, which a reply mirrors", func() {
+				chainResponse.Answer = nil
+				subnet := &dns.EDNS0_SUBNET{
+					Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP("198.51.100.0").To4(),
+				}
+
+				s := newServerWithChain(chainWith(dns.RcodeServerFailure, extendedError(600)))
+
+				reply, length := resolveOver(s, model.RequestProtocolUDP, 512, subnet)
+				Expect(length).Should(BeNumerically("<=", 512))
+				Expect(reply.IsEdns0().Option).Should(Equal([]dns.EDNS0{subnet}))
+				Expect(reply.Truncated).Should(BeTrue())
+			})
+
+			// RFC 2181 section 9: "The TC bit should not be set merely because some extra information
+			// could have been included, but there was insufficient room."
+			It("loses an option that edns.forwardOptions names too, with the TC bit only for an extended error", func() {
+				option := &dns.EDNS0_LOCAL{Code: named, Data: make([]byte, 600)}
+
+				s := newServerWithChain(chainWith(dns.RcodeSuccess, option))
+				s.cfg.EDNS.ForwardOptions = []uint16{named}
+
+				reply, length := resolveOver(s, model.RequestProtocolUDP, 512, &dns.EDNS0_LOCAL{Code: named, Data: []byte{1}})
+				Expect(length).Should(BeNumerically("<=", 512))
+				Expect(reply.Answer).Should(HaveLen(1))
+				Expect(reply.IsEdns0().Option).Should(BeEmpty())
+				Expect(reply.Truncated).Should(BeFalse())
+
+				reply, _ = resolveOver(s, model.RequestProtocolTCP, 512, &dns.EDNS0_LOCAL{Code: named, Data: []byte{1}})
+				Expect(reply.IsEdns0().Option).Should(Equal([]dns.EDNS0{option}))
+				Expect(reply.Truncated).Should(BeFalse())
+
+				s = newServerWithChain(chainWith(dns.RcodeSuccess, option, extendedError(10)))
+				s.cfg.EDNS.ForwardOptions = []uint16{named}
+
+				reply, length = resolveOver(s, model.RequestProtocolUDP, 512, &dns.EDNS0_LOCAL{Code: named, Data: []byte{1}})
+				Expect(length).Should(BeNumerically("<=", 512))
+				Expect(reply.Answer).Should(HaveLen(1))
+				Expect(reply.IsEdns0().Option).Should(BeEmpty())
+				Expect(reply.Truncated).Should(BeTrue())
 			})
 		})
 

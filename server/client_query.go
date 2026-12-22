@@ -170,9 +170,9 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 
 	q.setSubnet(res)
 
-	res.Truncate(q.maxResponseSize)
+	q.fit(res)
 
-	// Truncate turns compression off when the message fits uncompressed. Compress anyway: some
+	// fit turns compression off when the message fits uncompressed. Compress anyway: some
 	// stub resolvers drop uncompressed answers, and a forwarder in front of blocky may relay the
 	// answer to a client with a smaller buffer than the one it advertised.
 	res.Compress = true
@@ -181,6 +181,30 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 	if q.padTo > 0 {
 		util.PadEdns0(res, paddingBlockSize, q.padTo)
 	}
+}
+
+// fit makes res no longer than the client takes it. What goes first are the options of its OPT
+// record but the client subnet (RFC 8914 §3: "servers SHOULD truncate messages by dropping EDE
+// options before dropping other data"); Truncate keeps that record whole.
+func (q clientQuery) fit(res *dns.Msg) {
+	// as Truncate begins: most replies fit, and without compression
+	res.Compress = false
+	if res.Len() <= q.maxResponseSize {
+		return
+	}
+
+	res.Compress = true
+
+	if opt := res.IsEdns0(); opt != nil && len(opt.Option) > 0 && res.Len() > q.maxResponseSize {
+		// the TC bit is for an extended error that goes (RFC 8914 §3), not for another option: "The
+		// TC bit should not be set merely because some extra information could have been included"
+		// (RFC 2181 §9)
+		hasEDE := slices.ContainsFunc(opt.Option, func(o dns.EDNS0) bool { return o.Option() == dns.EDNS0EDE })
+		util.KeepEdns0Options(res, func(code uint16) bool { return code == dns.EDNS0SUBNET })
+		res.Truncated = res.Truncated || hasEDE
+	}
+
+	res.Truncate(q.maxResponseSize)
 }
 
 // setOwnEdns0 takes every OPT record off res, as an upstream's is not forwarded (RFC 6891 §6.1.1),
@@ -255,15 +279,15 @@ func (q clientQuery) subnetScope(answered *dns.EDNS0_SUBNET, hasAnswer bool) uin
 }
 
 // For TCP returns 64k
-// For UDP returns EDNS UDP size or if not present, 512
+// For UDP returns EDNS UDP size or if not present, 512, and no less than that: "Values lower
+// than 512 MUST be treated as equal to 512" (RFC 6891 §6.2.3)
 func getMaxResponseSize(req *model.Request) int {
 	if req.Protocol == model.RequestProtocolTCP {
 		return dns.MaxMsgSize
 	}
 
-	edns := req.Req.IsEdns0()
-	if edns != nil && edns.UDPSize() > 0 {
-		return int(edns.UDPSize())
+	if edns := req.Req.IsEdns0(); edns != nil {
+		return max(int(edns.UDPSize()), dns.MinMsgSize)
 	}
 
 	return dns.MinMsgSize
