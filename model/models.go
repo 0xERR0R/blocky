@@ -23,6 +23,7 @@ import (
 // REBIND // the answer was blocked by the DNS rebinding protection
 // BOGUS // the answer failed DNSSEC validation
 // REJECTED // the query was refused as one that blocky does not serve
+// ECSREFUSED // the query was refused as its client subnet option is not used
 // )
 type ResponseType int
 
@@ -58,8 +59,8 @@ func (t ResponseType) ToExtendedErrorCode() uint16 {
 		return dns.ExtendedErrorCodeFiltered
 	case ResponseTypeSYNTHESIZED:
 		return dns.ExtendedErrorCodeForgedAnswer
-	// the RCODE of the refusal says why
-	case ResponseTypeREJECTED:
+	// the RCODE of the refusal says why: for ECSREFUSED it is the REFUSED of RFC 7871 §7.5
+	case ResponseTypeREJECTED, ResponseTypeECSREFUSED:
 		return dns.ExtendedErrorCodeOther
 	default:
 		return dns.ExtendedErrorCodeOther

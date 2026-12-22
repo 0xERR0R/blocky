@@ -624,7 +624,7 @@ func createQueryResolver(
 		// The health check name: without a rate limit for every query, with one for a probe alone,
 		// a query to a DNS listener from this host or the allowlist. Unreal source addresses can
 		// fill the limiter's bucket store, and a Blocky that serves must not fail its probe then.
-		resolver.NewProbeResolver(cfg.RateLimit),
+		resolver.NewProbeResolver(cfg.RateLimit, cfg.ECS),
 		resolver.NewStatsResolver(ctx, cfg.Statistics),
 		// stays above the ECS and client-name lookups: its bucket key must remain the
 		// connection's source IP. Keyed on the ECS address instead (ecs.useAsClient), the
@@ -645,6 +645,9 @@ func createQueryResolver(
 		// with filtering and fqdnOnly, which answer on their own as it does: a refusal takes a
 		// token of the rate limit and is recorded under the client's name
 		resolver.NewQueryCheckResolver(),
+		// right below it, so that FORMERR and BADVERS come first, and above everything that replies
+		// to a query: the health check, filtering and fqdnOnly do not answer what it refuses
+		resolver.NewECSRefusalResolver(cfg.ECS),
 		// with a rate limit, the health check name for every query that is no probe: counted and
 		// limited like any query
 		resolver.NewHealthCheckResolver(),
@@ -1097,6 +1100,7 @@ func (s *Server) resolveQuery(
 
 	// the client as the resolver chain took it, which the scope of a subnet option depends on
 	query.client = resolver.ClientAddress(&s.cfg.ECS, query.subnet, request.ClientIP)
+	query.identity = resolver.OwnIdentityBlock(&s.cfg.ECS, query.subnet, request.ClientIP)
 
 	query.normalizeResponse(response.Res)
 

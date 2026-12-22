@@ -1373,7 +1373,7 @@ var _ = Describe("DNSSECResolver", func() {
 			// RFC 7871 §7.3.1: a reply is one for the client subnet of its query, and so is the failure
 			// of its validation, whether the client or a mask put the subnet into the query.
 			It("refuses a query for the failure of one that went to the upstream with the same client subnet", func() {
-				sut.ecs = config.ECS{IPv4Mask: 24}
+				sut.ecs = config.ECS{IPv4Mask: 24, SendUnroutable: true}
 
 				// Two replies fail validation, and a third one is authentic
 				replies = []*dns.Msg{{Answer: []dns.RR{a}}, {Answer: []dns.RR{a}}, {Answer: signed(a)}}
@@ -1394,6 +1394,29 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(asked[dns.TypeA]).Should(Equal(2))
 
 				resp, err = sut.Resolve(ctx, from("198.51.100.1"))
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.AuthenticatedData).Should(BeTrue())
+				Expect(asked[dns.TypeA]).Should(Equal(3))
+			})
+
+			// The same with routable addresses and the default, which sends no unroutable one
+			It("refuses a client of a routable subnet for the failure of that subnet's query, with the default", func() {
+				sut.ecs = config.ECS{IPv4Mask: 24}
+
+				replies = []*dns.Msg{{Answer: []dns.RR{a}}, {Answer: []dns.RR{a}}, {Answer: signed(a)}}
+
+				for _, client := range []string{"1.2.3.4", "1.2.3.200"} {
+					resp, err := sut.Resolve(ctx, &model.Request{
+						Req: util.NewMsgWithQuestion("example.com.", A), ClientIP: net.ParseIP(client),
+					})
+					Expect(err).Should(Succeed())
+					told(resp)
+					Expect(asked[dns.TypeA]).Should(Equal(2))
+				}
+
+				resp, err := sut.Resolve(ctx, &model.Request{
+					Req: util.NewMsgWithQuestion("example.com.", A), ClientIP: net.ParseIP("4.3.2.1"),
+				})
 				Expect(err).Should(Succeed())
 				Expect(resp.Res.AuthenticatedData).Should(BeTrue())
 				Expect(asked[dns.TypeA]).Should(Equal(3))

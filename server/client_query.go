@@ -49,6 +49,11 @@ type clientQuery struct {
 	// option if the resolver chain took that for the client (ecs.useAsClient).
 	client netip.Addr
 
+	// identity is the ECS option of an answer for the address block that the query was answered
+	// for as for blocky itself, with no subnet for the upstream, if the address of its client or
+	// of its option is unroutable (see resolver.OwnIdentityBlock), and else nil
+	identity *dns.EDNS0_SUBNET
+
 	// wantsDNSSEC is the state of the EDNS0 DO bit in the query.
 	wantsDNSSEC bool
 
@@ -222,6 +227,13 @@ func (q clientQuery) setSubnet(res *dns.Msg) {
 		}
 
 		return
+	}
+
+	// Blocky asked as itself and gives its answer to every address of that block, to "cover all
+	// of the relevant private space" (RFC 7871 §10): it is an answer for the block with the
+	// block's prefix as its scope, 8 for 10.1.2.0/24, whatever option the reply came with.
+	if q.identity != nil && len(res.Answer) > 0 {
+		answered = q.identity
 	}
 
 	own := *q.subnet

@@ -1911,6 +1911,62 @@ var _ = Describe("Running DNS server", func() {
 				Entry("such an option that went upstream in the IPv6 family", told("0.0.0.0", 0, 0), told("::", 0, 56), uint8(0)),
 			)
 
+			// RFC 7871 §10: of an address in private space the scope is to "cover all of the relevant
+			// private space", which is 8 for 10.1.2.0/24. The answer is one for that block, and the
+			// rules above say what a query is told of an answer for a network.
+			DescribeTable("tells the block of an unroutable address that blocky asked for as itself, as an answer for it",
+				func(ecs config.ECS, own *dns.EDNS0_SUBNET, rcode int, stray, reply *dns.EDNS0_SUBNET) {
+					s := newServerWithChain(func(req *model.Request) *dns.Msg {
+						if rcode != dns.RcodeSuccess {
+							return new(dns.Msg).SetRcode(req.Req, rcode)
+						}
+
+						res := chainResponse.SetReply(req.Req)
+						if stray != nil {
+							util.SetEdns0Option(res, stray)
+						}
+
+						return res
+					})
+					s.cfg.ECS = ecs
+
+					clientMsg := util.NewMsgWithQuestion("example.com.", A)
+					clientMsg.SetEdns0(1232, false)
+					util.SetEdns0Option(clientMsg, own)
+
+					_, req := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolUDP, clientMsg)
+
+					resp, err := s.resolve(ctx, req)
+					Expect(err).Should(Succeed())
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(reply))
+				},
+				Entry("an option that ecs.forward would send on: 8 for 10.1.2.0/24",
+					config.ECS{Forward: true}, told("10.1.2.0", 24, 0), dns.RcodeSuccess, nil, told("10.1.2.0", 24, 8)),
+				Entry("one of the unique local block",
+					config.ECS{Forward: true}, told("fd00:1:2::", 48, 0), dns.RcodeSuccess, nil, told("fd00:1:2::", 48, 7)),
+				Entry("an IPv4-mapped address, which is one of the block of such IPv6 addresses",
+					config.ECS{Forward: true}, told("::ffff:10.1.2.3", 128, 0), dns.RcodeSuccess, nil,
+					told("::ffff:10.1.2.3", 128, 96)),
+				Entry("the option of a client for its own network, whose address a mask would send",
+					config.ECS{IPv4Mask: 24}, told("192.0.2.0", 24, 0), dns.RcodeSuccess, nil, told("192.0.2.0", 24, 24)),
+				Entry("an option for a network around the block of that client's address: the prefix of the block",
+					config.ECS{IPv4Mask: 24}, told("192.0.0.0", 16, 0), dns.RcodeSuccess, nil, told("192.0.0.0", 16, 24)),
+				Entry("an option of the other address family: its own prefix",
+					config.ECS{IPv4Mask: 24}, told("::", 56, 0), dns.RcodeSuccess, nil, told("::", 56, 56)),
+				Entry("an option with a prefix and no address: the address of the block within that prefix",
+					config.ECS{IPv4Mask: 24}, told("0.0.0.0", 16, 0), dns.RcodeSuccess, nil, told("192.0.0.0", 16, 24)),
+				Entry("the same with an option of its own in the upstream's reply, which went without one",
+					config.ECS{Forward: true}, told("10.1.2.0", 24, 0), dns.RcodeSuccess, told("198.51.100.0", 24, 24),
+					told("10.1.2.0", 24, 8)),
+				Entry("0 for a reply without an answer, which is tied to no network",
+					config.ECS{Forward: true}, told("10.1.2.0", 24, 0), dns.RcodeNameError, nil, told("10.1.2.0", 24, 0)),
+				Entry("0 where no subnet of any address goes to the upstream",
+					config.ECS{UseAsClient: true}, told("192.0.2.0", 24, 0), dns.RcodeSuccess, nil, told("192.0.2.0", 24, 0)),
+				Entry("0 with ecs.sendUnroutable, when the upstream's reply has no option",
+					config.ECS{Forward: true, SendUnroutable: true}, told("10.1.2.0", 24, 0), dns.RcodeSuccess, nil,
+					told("10.1.2.0", 24, 0)),
+			)
+
 			DescribeTable("returns the client's own option with the scope 0 for a reply that does not depend on a subnet",
 				func(reply func(req *model.Request) *dns.Msg) {
 					resp := resolveThrough(reply, address("198.51.100.77"))

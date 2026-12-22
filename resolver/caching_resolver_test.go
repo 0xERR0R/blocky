@@ -1350,9 +1350,11 @@ var _ = Describe("CachingResolver", func() {
 			over net.IP
 			// noData has the upstream answer NOERROR without an answer
 			noData bool
+			// asItself has unroutable addresses asked for as blocky itself, which is the default
+			asItself bool
 		)
 
-		BeforeEach(func() { scopeOf, lifetime, noData, used, over = nil, 300, false, nil, nil })
+		BeforeEach(func() { scopeOf, lifetime, noData, used, over, asItself = nil, 300, false, nil, nil, false })
 
 		// withSubnet returns a request that has the client subnet address/prefix as its ECS option
 		withSubnet := func(address string, prefix uint8) *Request {
@@ -1377,6 +1379,9 @@ var _ = Describe("CachingResolver", func() {
 		// query if that is IPv4, 192.0.2.6 if it is IPv6 and 203.0.113.1 without one. Its reply to a
 		// query with a subnet has the ECS option of the query with scope, or none for noOption.
 		chain := func(ecs config.ECS, scope, rcode int) {
+			// these specs have addresses of the documentation blocks, which go upstream only with this
+			ecs.SendUnroutable = !asItself
+
 			m = &mockResolver{ResolveFn: func(_ context.Context, req *Request) (*Response, error) {
 				address := "203.0.113.1"
 
@@ -1454,9 +1459,6 @@ var _ = Describe("CachingResolver", func() {
 			Entry("the subnet of the client's own option, with ecs.forward", config.ECS{Forward: true},
 				func() *Request { return withSubnet("192.0.2.0", 24) },
 				func() *Request { return withSubnet("198.51.100.0", 24) }, "192.0.2.0", "198.51.100.0"),
-			Entry("the subnet of the client's own option, without any ECS setting", config.ECS{},
-				func() *Request { return withSubnet("192.0.2.0", 24) },
-				func() *Request { return withSubnet("198.51.100.0", 24) }, "192.0.2.0", "198.51.100.0"),
 			Entry("the subnet that a mask sets from the client's address", config.ECS{IPv4Mask: 24},
 				func() *Request { return from("192.0.2.1") },
 				func() *Request { return from("198.51.100.1") }, "192.0.2.0", "198.51.100.0"),
@@ -1464,6 +1466,57 @@ var _ = Describe("CachingResolver", func() {
 				config.ECS{Forward: true, IPv4Mask: 24},
 				func() *Request { return withSubnet("192.0.2.1", 32) },
 				func() *Request { return withSubnet("198.51.100.1", 32) }, "192.0.2.0", "198.51.100.0"),
+			Entry("the 24 bits that are sent on of the client's own option of 32, with ecs.forward and no mask",
+				config.ECS{Forward: true},
+				func() *Request { return withSubnet("192.0.2.1", 32) },
+				func() *Request { return withSubnet("198.51.100.1", 32) }, "192.0.2.0", "198.51.100.0"),
+		)
+
+		// withSubnetFrom returns such a request of the client at the address client
+		withSubnetFrom := func(client, address string, prefix uint8) *Request {
+			request := withSubnet(address, prefix)
+			request.ClientIP = net.ParseIP(client)
+
+			return request
+		}
+
+		// The specs of this group have addresses of the documentation blocks, and so the setting.
+		// These have routable addresses and the default: second is cached or asked for, as again says.
+		DescribeTable("keeps an answer by its subnet for a routable address, with the default that sends no unroutable one",
+			func(ecs config.ECS, scope int, first, second func() *Request, address string, again types.GomegaMatcher) {
+				asItself = true
+
+				chain(ecs, scope, dns.RcodeSuccess)
+
+				Expect(sut.Resolve(ctx, first())).Should(answered(address))
+				Expect(sut.Resolve(ctx, first())).Should(cached(address))
+				Expect(sut.Resolve(ctx, second())).Should(again)
+			},
+			Entry("a mask's subnet, for another client of that subnet", config.ECS{IPv4Mask: 24}, 24,
+				func() *Request { return from("1.2.3.4") }, func() *Request { return from("1.2.3.200") },
+				"1.2.3.0", cached("1.2.3.0")),
+			Entry("a mask's subnet, not for a client of another subnet", config.ECS{IPv4Mask: 24}, 24,
+				func() *Request { return from("1.2.3.4") }, func() *Request { return from("4.3.2.1") },
+				"1.2.3.0", answered("4.3.2.0")),
+			Entry("with a shorter scope, for the network at that scope", config.ECS{IPv4Mask: 24}, 16,
+				func() *Request { return from("1.2.3.4") }, func() *Request { return from("1.2.9.9") },
+				"1.2.3.0", cached("1.2.3.0")),
+			Entry("with a scope above its prefix, as after a REFUSED, for that subnet alone",
+				config.ECS{Forward: true, IPv4Mask: 32}, 25,
+				func() *Request { return withSubnet("1.2.3.0", 24) }, func() *Request { return withSubnet("1.2.3.4", 32) },
+				"1.2.3.0", answered("1.2.3.4")),
+			Entry("a client's option with ecs.forward, not for another subnet", config.ECS{Forward: true}, 24,
+				func() *Request { return withSubnet("1.2.3.0", 24) }, func() *Request { return withSubnet("4.3.2.0", 24) },
+				"1.2.3.0", answered("4.3.2.0")),
+			Entry("the 24 bits that are sent on of a client's option of 32, for another address of them",
+				config.ECS{Forward: true}, 24,
+				func() *Request { return withSubnet("1.2.3.4", 32) }, func() *Request { return withSubnet("1.2.3.200", 32) },
+				"1.2.3.0", cached("1.2.3.0")),
+			Entry("no more of the client's address than its own option allows, for a client with that option",
+				config.ECS{IPv4Mask: 24}, 16,
+				func() *Request { return withSubnetFrom("1.2.3.4", "1.2.0.0", 16) },
+				func() *Request { return withSubnetFrom("1.2.9.9", "1.2.0.0", 16) },
+				"1.2.0.0", cached("1.2.0.0")),
 		)
 
 		// RFC 7871 §7.3: to a query "that specified only SOURCE PREFIX-LENGTH" the upstream answers
@@ -1653,6 +1706,20 @@ var _ = Describe("CachingResolver", func() {
 			))
 		})
 
+		// RFC 7871 §11.3: unroutable addresses are "equivalent to the Recursive Resolver's own identity"
+		It("gives the clients with unroutable addresses the answer to a query without a subnet", func() {
+			asItself = true
+
+			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
+
+			Expect(sut.Resolve(ctx, from("192.168.1.7"))).Should(answered("203.0.113.1"))
+			Expect(sut.Resolve(ctx, from("10.9.8.7"))).Should(cached("203.0.113.1"))
+			Expect(sut.Resolve(ctx, from("100.64.3.9"))).Should(cached("203.0.113.1"))
+			Expect(sut.Resolve(ctx, from("1.2.3.4"))).Should(answered("1.2.3.0"))
+
+			Expect(m.Calls).Should(HaveLen(2))
+		})
+
 		// the index says when an answer ends as exactly as the cache below does
 		It("answers from the answer for a network until that answer ends", func() {
 			chain(config.ECS{IPv4Mask: 24}, 16, dns.RcodeSuccess)
@@ -1801,7 +1868,8 @@ var _ = Describe("CachingResolver", func() {
 		})
 
 		It("gives an answer from the cache with the ECS option of this query and the scope of its reply", func() {
-			chain(config.ECS{Forward: true}, 24, dns.RcodeSuccess)
+			// the mask has an option of 32 bits sent on whole
+			chain(config.ECS{Forward: true, IPv4Mask: 32}, 24, dns.RcodeSuccess)
 
 			Expect(sut.Resolve(ctx, withSubnet("192.0.2.1", 32))).Should(answered("192.0.2.1"))
 
@@ -1876,7 +1944,7 @@ var _ = Describe("CachingResolver", func() {
 			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
 
 			// another instance, with a cache above its own as the Redis cache is one
-			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24},
+			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24, SendUnroutable: true},
 				func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
 					return &putRecorder{ExpiringCache: inner, keys: &sent}, nil
 				})
@@ -1904,7 +1972,7 @@ var _ = Describe("CachingResolver", func() {
 
 			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
 
-			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24},
+			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24, SendUnroutable: true},
 				func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
 					return &putRecorder{ExpiringCache: inner, keys: &sent}, nil
 				})
@@ -1926,6 +1994,7 @@ var _ = Describe("CachingResolver", func() {
 				Expect(sut.Resolve(ctx, withSubnet("192.0.2.1", 32))).Should(cached("203.0.113.1"))
 				Expect(sut.Resolve(ctx, withSubnet("192.0.2.0", 24))).Should(cached("203.0.113.1"))
 			},
+			Entry("without any ECS setting", config.ECS{}),
 			Entry("with ecs.useAsClient", config.ECS{UseAsClient: true}),
 			Entry("with a mask for the other address family", config.ECS{IPv6Mask: 56}),
 		)

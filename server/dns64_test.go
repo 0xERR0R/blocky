@@ -327,6 +327,8 @@ var _ = Describe("DNS64 chain with a client subnet", func() {
 			cfg.Ports.DNS = nil
 			cfg.DNS64.Enable = true
 			cfg.ECS = ecs
+			// these specs have addresses of the documentation blocks, which go upstream only with this
+			cfg.ECS.SendUnroutable = true
 			cfg.Upstreams.Groups = map[string][]config.Upstream{"default": {upstream.Start()}}
 
 			srv, err := NewServer(ctx, &cfg)
@@ -375,5 +377,10 @@ var _ = Describe("DNS64 chain with a client subnet", func() {
 		Entry("no address of the client for an option with a prefix of 0, also where a mask is set",
 			config.ECS{IPv4Mask: 24}, subnet("0.0.0.0", 0), "0.0.0.0/0",
 			nil, []string{"AAAA 192.0.2.0/24", "A 192.0.2.0/24"}),
+		// RFC 7871 §7.1.1: "the shorter of the incoming query's SOURCE PREFIX-LENGTH or the server's
+		// maximum". The client's /24 is within the network of that answer, and gets it.
+		Entry("no more of the client's address than its option has, where a mask is longer",
+			config.ECS{IPv4Mask: 24}, subnet("192.0.0.0", 16), "192.0.0.0/16",
+			nil, nil),
 	)
 })

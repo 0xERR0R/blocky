@@ -596,11 +596,12 @@ var _ = Describe("The reply to a client", func() {
 			Entry("with ecs.useAsClient and two options in the upstream's reply",
 				config.ECS{UseAsClient: true}, net.IPv4zero,
 				subnet(net.IPv4(198, 51, 100, 0), 24), subnet(net.IPv4(203, 0, 113, 0), 0)),
+			// the option of the client's own network: one of another network is refused here
 			Entry("with a mask for the other address family and one option in the upstream's reply",
-				config.ECS{IPv6Mask: 56}, net.IPv4(192, 0, 2, 0), subnet(net.IPv4(192, 0, 2, 0), 24)),
+				config.ECS{IPv6Mask: 56}, net.IPv4(127, 0, 0, 0), subnet(net.IPv4(127, 0, 0, 0), 24)),
 			Entry("with a mask for the other address family and two options in the upstream's reply",
-				config.ECS{IPv6Mask: 56}, net.IPv4(192, 0, 2, 0),
-				subnet(net.IPv4(192, 0, 2, 0), 24), subnet(net.IPv4(203, 0, 113, 0), 0)),
+				config.ECS{IPv6Mask: 56}, net.IPv4(127, 0, 0, 0),
+				subnet(net.IPv4(127, 0, 0, 0), 24), subnet(net.IPv4(203, 0, 113, 0), 0)),
 		)
 	})
 
