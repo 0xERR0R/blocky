@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -278,7 +279,7 @@ func buildBlockyContainerRequest(confFile string) testcontainers.ContainerReques
 
 	req := testcontainers.ContainerRequest{
 		Image:        image,
-		ExposedPorts: []string{"53/tcp", "53/udp", "4000/tcp"},
+		ExposedPorts: []string{"53/tcp"},
 		Files: []testcontainers.ContainerFile{
 			{
 				HostFilePath:      confFile,
@@ -330,6 +331,12 @@ func createBlockyContainerInternal(ctx context.Context, e2eNet *testcontainers.D
 	}
 
 	req := buildBlockyContainerRequest(confFile)
+	// Host-side DNS queries use TCP. Publish the web test port only for
+	// fixtures that listen on it; proxies reach Blocky over the test network.
+	if slices.Contains(cfg.Ports.HTTP, ":4000") || slices.Contains(cfg.Ports.HTTPS, ":4000") {
+		req.ExposedPorts = append(req.ExposedPorts, "4000/tcp")
+	}
+
 	if cfg.HTTP3.Enable {
 		req.ExposedPorts = append(req.ExposedPorts, "4000/udp")
 	}
