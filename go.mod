@@ -1,6 +1,6 @@
 module github.com/0xERR0R/blocky
 
-go 1.27.1
+go 1.27.5
 
 require (
 	github.com/0xERR0R/expiration-cache v0.2.0
