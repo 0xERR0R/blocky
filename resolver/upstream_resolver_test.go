@@ -54,6 +54,18 @@ func upstreamFailure(rcode int) *dns.Msg {
 	return failed
 }
 
+// passedOnFailure returns what an upstream resolver passes on for query when its upstream answered
+// with upstreamFailure(rcode): the failure built for the query (see failureFor), with the extended
+// DNS error marked as an upstream's (RFC 8914 section 3)
+func passedOnFailure(query *dns.Msg, rcode int) *dns.Msg {
+	failure := failureFor(query, upstreamFailure(rcode))
+	failure.IsEdns0().Option = []dns.EDNS0{
+		&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: "upstream"},
+	}
+
+	return failure
+}
+
 var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 	var (
 		sut       *UpstreamResolver
@@ -175,7 +187,7 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 
 					resp, err := sut.Resolve(ctx, request)
 					Expect(err).Should(Succeed())
-					Expect(resp.Res).Should(Equal(failureFor(request.Req, upstreamFailure(rcode))))
+					Expect(resp.Res).Should(Equal(passedOnFailure(request.Req, rcode)))
 				},
 				Entry("SERVFAIL", dns.RcodeServerFailure),
 				Entry("REFUSED", dns.RcodeRefused),
@@ -1310,7 +1322,7 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 
 					resp, err := sut.Resolve(ctx, request)
 					Expect(err).Should(Succeed())
-					Expect(resp.Res).Should(Equal(failureFor(request.Req, upstreamFailure(rcode))))
+					Expect(resp.Res).Should(Equal(passedOnFailure(request.Req, rcode)))
 				},
 				Entry("SERVFAIL", dns.RcodeServerFailure),
 				Entry("REFUSED", dns.RcodeRefused),

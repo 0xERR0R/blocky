@@ -315,6 +315,8 @@ type Config struct {
 	EDE EDE `yaml:"ede"`
 	// EDNS Client Subnet options.
 	ECS ECS `yaml:"ecs"`
+	// EDNS options that are passed on between clients and upstreams.
+	EDNS EDNS `yaml:"edns"`
 	// Special Use Domain Names (SUDN) blocking configuration.
 	SUDN SUDN `yaml:"specialUseDomains"`
 	// DNS64 synthesis configuration for IPv6-only clients (RFC 6147).
@@ -1048,6 +1050,10 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 	}
 
 	if err := cfg.RateLimit.validate(); err != nil {
+		return err
+	}
+
+	if err := cfg.EDNS.validate(); err != nil {
 		return err
 	}
 

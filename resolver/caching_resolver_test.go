@@ -1087,6 +1087,57 @@ var _ = Describe("CachingResolver", func() {
 		)
 	})
 
+	Describe("A query with an EDNS option without an RFC should not use the cache", func() {
+		BeforeEach(func() {
+			mockAnswer, _ = util.NewMsgWithAnswer("example.com.", 300, A, "192.0.2.1")
+		})
+
+		// Such an option is on a query because edns.forwardOptions names it, and an upstream may
+		// answer by its value, as a filter does that knows each device behind a router
+		It("is passed on for every value of the option, and its response is not cached", func() {
+			device := func(id byte) *Request {
+				request := newRequest("example.com.", A)
+				request.Req.SetEdns0(1232, false)
+				request.Req.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{id}}}
+
+				return request
+			}
+
+			By("two devices", func() {
+				Expect(sut.Resolve(ctx, device(1))).Should(HaveResponseType(ResponseTypeRESOLVED))
+				Expect(sut.Resolve(ctx, device(2))).Should(HaveResponseType(ResponseTypeRESOLVED))
+
+				Expect(m.Calls).Should(HaveLen(2))
+			})
+
+			By("a query without the option, whose response is cached", func() {
+				Expect(sut.Resolve(ctx, newRequest("example.com.", A))).Should(HaveResponseType(ResponseTypeRESOLVED))
+				Expect(sut.Resolve(ctx, newRequest("example.com.", A))).Should(HaveResponseType(ResponseTypeCACHED))
+
+				Expect(m.Calls).Should(HaveLen(3))
+			})
+
+			By("the first device again", func() {
+				Expect(sut.Resolve(ctx, device(1))).Should(HaveResponseType(ResponseTypeRESOLVED))
+
+				Expect(m.Calls).Should(HaveLen(4))
+			})
+		})
+
+		It("answers a query with an option that has an RFC from the cache", func() {
+			withDAU := func() *Request {
+				request := newRequest("example.com.", A)
+				request.Req.SetEdns0(1232, false)
+				request.Req.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_DAU{Code: dns.EDNS0DAU, AlgCode: []uint8{dns.ED25519}}}
+
+				return request
+			}
+
+			Expect(sut.Resolve(ctx, withDAU())).Should(HaveResponseType(ResponseTypeRESOLVED))
+			Expect(sut.Resolve(ctx, withDAU())).Should(HaveResponseType(ResponseTypeCACHED))
+		})
+	})
+
 	Describe("A request that is asked again should not be answered from the cache", func() {
 		When("The cached response of some query failed DNSSEC validation", func() {
 			BeforeEach(func() {

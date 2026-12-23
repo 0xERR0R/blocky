@@ -208,6 +208,9 @@ var _ = Describe("Config", func() {
 			Entry("rebinding protection",
 				[]string{"rebindingProtection:", "  allowedDomains: [\"  \"]"},
 				"allowedDomains[0] must not be empty"),
+			Entry("EDNS options",
+				[]string{"edns:", "  forwardOptions: [65001, 10]"},
+				"edns.forwardOptions: option 10 is handled as its RFC says"),
 		)
 	})
 

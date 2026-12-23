@@ -639,6 +639,8 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 
 	Describe("SERVFAIL of the mapped upstream", func() {
 		ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}
+		// what the client is told of it: the error, with its source in the text (RFC 8914 section 3)
+		told := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: "upstream"}
 
 		// servfail answers SERVFAIL with an extended DNS error. A name that begins with "upper"
 		// comes back in upper case: the mocks copy the question of the request into the reply
@@ -694,7 +696,7 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 					))
 				Expect(resp.Res.Id).Should(Equal(request.Req.Id))
 				Expect(resp.Res.Question[0].Name).Should(Equal(name))
-				Expect(resp.Res.IsEdns0().Option).Should(ContainElement(ede))
+				Expect(resp.Res.IsEdns0().Option).Should(ContainElement(told))
 
 				// no call to next resolver
 				Expect(m.Calls).Should(BeEmpty())

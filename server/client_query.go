@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/0xERR0R/blocky/model"
@@ -169,41 +170,13 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 		util.StripDNSSECRecords(res, q.qType)
 	}
 
-	if !q.hadEdns0 {
-		// don't return an OPT record to a client that didn't use EDNS0 (RFC 6891 section 7)
-		util.RemoveEdns0Record(res)
-	} else if opt := res.IsEdns0(); opt != nil {
-		// Blocky doesn't implement DNS Cookies (RFC 7873), so a Server Cookie in the response is
-		// one an upstream issued for blocky itself, and blocky can't validate it when the client
-		// returns it. Passing it on also makes the presence of a cookie depend on which upstream
-		// answered and on whether the answer came from the cache (stored without one),
-		// and a client that tracks cookie support per server address — c-ares does — discards the
-		// cookieless answers of such a flip-flopping server as spoofed. An upstream's TCP
-		// keepalive timeout, its padding and its identifier (NSID) are between it and blocky in
-		// the same way, as every option of one hop is, and go no further either.
-		util.RemoveEdns0HopOptions(res)
-
-		// RFC 3225 §3: the DO bit of the query is copied into the response
-		opt.SetDo(q.wantsDNSSEC)
-
-		// Not every OPT reaching this point is the upstream's: util.SetEdns0Option, which the EDE
-		// resolver uses to annotate cache hits and blocked answers, builds one without a class
-		// field. RFC 6891 §6.2.4 makes a peer read that zero as 512 and shrink its buffer to match.
-		if opt.UDPSize() == 0 {
-			opt.SetUDPSize(dns.DefaultMsgSize)
-		}
-	} else {
-		// RFC 6891 §6.1.1: a response to an EDNS0 query must carry an OPT record. Cache hits
-		// are served from bytes packed without one; resolvers such as systemd-resolved read
-		// its absence as a server without EDNS0 support and downgrade.
-		res.SetEdns0(dns.DefaultMsgSize, q.wantsDNSSEC)
-	}
+	q.setOwnEdns0(res)
 
 	q.setSubnet(res)
 
-	res.Truncate(q.maxResponseSize)
+	q.fit(res)
 
-	// Truncate turns compression off when the message fits uncompressed. Compress anyway: some
+	// fit turns compression off when the message fits uncompressed. Compress anyway: some
 	// stub resolvers drop uncompressed answers, and a forwarder in front of blocky may relay the
 	// answer to a client with a smaller buffer than the one it advertised.
 	res.Compress = true
@@ -211,6 +184,46 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 	// last, when the length of the reply is what it will be on the wire
 	if q.padTo > 0 {
 		util.PadEdns0(res, paddingBlockSize, q.padTo)
+	}
+}
+
+// fit makes res no longer than the client takes it. What goes first are the options of its OPT
+// record but the client subnet (RFC 8914 §3: "servers SHOULD truncate messages by dropping EDE
+// options before dropping other data"); Truncate keeps that record whole.
+func (q clientQuery) fit(res *dns.Msg) {
+	// as Truncate begins: most replies fit, and without compression
+	res.Compress = false
+	if res.Len() <= q.maxResponseSize {
+		return
+	}
+
+	res.Compress = true
+
+	if opt := res.IsEdns0(); opt != nil && len(opt.Option) > 0 && res.Len() > q.maxResponseSize {
+		// the TC bit is for an extended error that goes (RFC 8914 §3), not for another option: "The
+		// TC bit should not be set merely because some extra information could have been included"
+		// (RFC 2181 §9)
+		hasEDE := slices.ContainsFunc(opt.Option, func(o dns.EDNS0) bool { return o.Option() == dns.EDNS0EDE })
+		util.KeepEdns0Options(res, func(code uint16) bool { return code == dns.EDNS0SUBNET })
+		res.Truncated = res.Truncated || hasEDE
+	}
+
+	res.Truncate(q.maxResponseSize)
+}
+
+// setOwnEdns0 takes every OPT record off res, as an upstream's is not forwarded (RFC 6891 §6.1.1),
+// and gives it blocky's own if the query had one (§7): blocky's payload size, version 0 and no
+// flag but the DO bit of the query (RFC 3225 §3), with the options that res came with.
+func (q clientQuery) setOwnEdns0(res *dns.Msg) {
+	var options []dns.EDNS0
+	if opt := res.IsEdns0(); opt != nil {
+		options = opt.Option
+	}
+
+	res.Extra = slices.DeleteFunc(res.Extra, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeOPT })
+
+	if q.hadEdns0 {
+		res.SetEdns0(dns.DefaultMsgSize, q.wantsDNSSEC).IsEdns0().Option = options
 	}
 }
 
@@ -270,15 +283,15 @@ func (q clientQuery) subnetScope(answered *dns.EDNS0_SUBNET, hasAnswer bool) uin
 }
 
 // For TCP returns 64k
-// For UDP returns EDNS UDP size or if not present, 512
+// For UDP returns EDNS UDP size or if not present, 512, and no less than that: "Values lower
+// than 512 MUST be treated as equal to 512" (RFC 6891 §6.2.3)
 func getMaxResponseSize(req *model.Request) int {
 	if req.Protocol == model.RequestProtocolTCP {
 		return dns.MaxMsgSize
 	}
 
-	edns := req.Req.IsEdns0()
-	if edns != nil && edns.UDPSize() > 0 {
-		return int(edns.UDPSize())
+	if edns := req.Req.IsEdns0(); edns != nil {
+		return max(int(edns.UDPSize()), dns.MinMsgSize)
 	}
 
 	return dns.MinMsgSize

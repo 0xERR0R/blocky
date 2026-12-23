@@ -1589,6 +1589,20 @@
       "type": "object",
       "description": "EDNS Client Subnet options."
     },
+    "edns": {
+      "properties": {
+        "forwardOptions": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array",
+          "description": "Codes of EDNS options without an RFC that go to an upstream with a client's query, and back to the client\nwith the upstream's answer to it."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "EDNS options that are passed on between clients and upstreams."
+    },
     "specialUseDomains": {
       "properties": {
         "rfc6762-appendixG": {
