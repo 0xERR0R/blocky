@@ -6,14 +6,16 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/resolver/dnssec"
 	"github.com/0xERR0R/blocky/util"
-	expirationcache "github.com/0xERR0R/expiration-cache"
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"github.com/miekg/dns"
 	"github.com/sirupsen/logrus"
 )
@@ -64,22 +66,90 @@ type FailureCache struct {
 	ecs config.ECS
 }
 
-type failureEntries = expirationcache.ExpirationLRUCache[resolutionFailure]
+// failureEntries holds the failures of one kind, failureCacheSize of them at most: of more, the
+// one that was asked for longest ago goes. An entry whose time is over stays until it is asked
+// for, or until it goes that way. An entry is found by a key that is compared as it is (see
+// failureID): a query that is looked up builds no string for it and allocates nothing.
+type failureEntries struct {
+	lock sync.Mutex
+	held *simplelru.LRU[failureID, heldFailure]
+	// since is the time at which the list was made, and last the time after it, in nanoseconds,
+	// at which the entry that stays longest is over: both by the clock that does not step
+	since time.Time
+	last  atomic.Int64
+}
+
+// heldFailure is a failure with the time until which its entry holds it
+type heldFailure struct {
+	failure *resolutionFailure
+	until   time.Time
+}
+
+func newFailureEntries() *failureEntries {
+	// NewLRU refuses a size that is not above zero, and no other
+	held, _ := simplelru.NewLRU[failureID, heldFailure](failureCacheSize, nil)
+
+	return &failureEntries{held: held, since: time.Now()}
+}
+
+// Get returns the failure that is held for key and the time that is left of its entry: nil and
+// no time if nothing is held for key, or if the time of its entry is over.
+func (e *failureEntries) Get(key failureID) (failure *resolutionFailure, left time.Duration) {
+	e.lock.Lock()
+	defer e.lock.Unlock()
+
+	entry, found := e.held.Get(key)
+	if !found {
+		return nil, 0
+	}
+
+	if left = time.Until(entry.until); left <= 0 {
+		// or it stays, as one that was asked for last, while those that hold a failure go
+		e.held.Remove(key)
+
+		return nil, 0
+	}
+
+	return entry.failure, left
+}
+
+// Put holds failure for key until ttl is over
+func (e *failureEntries) Put(key failureID, failure *resolutionFailure, ttl time.Duration) {
+	until := time.Now().Add(ttl)
+
+	e.lock.Lock()
+	defer e.lock.Unlock()
+
+	e.held.Add(key, heldFailure{failure: failure, until: until})
+
+	if last := int64(until.Sub(e.since)); last > e.last.Load() {
+		e.last.Store(last)
+	}
+}
+
+// Remove ends the entry of key
+func (e *failureEntries) Remove(key failureID) {
+	e.lock.Lock()
+	defer e.lock.Unlock()
+
+	e.held.Remove(key)
+}
+
+// over says that the time of every entry is over, without the lock: every query asks
+func (e *failureEntries) over() bool {
+	return int64(time.Since(e.since)) > e.last.Load()
+}
 
 // NewFailureCache creates the cache of resolution failures. Of cfg it takes the time for which
 // a first failure is kept, which the configuration holds within the bounds of RFC 9520 §3.2.
-func NewFailureCache(ctx context.Context, cfg config.Caching, ecsCfg config.ECS) *FailureCache {
+func NewFailureCache(cfg config.Caching, ecsCfg config.ECS) *FailureCache {
 	first := cfg.CacheTimeFailure.ToDuration()
 
-	entries := func() *failureEntries {
-		return expirationcache.NewCache[resolutionFailure](ctx, expirationcache.Options{
-			CleanupInterval: failureMemory,
-			MaxSize:         failureCacheSize,
-		})
-	}
-
 	return &FailureCache{
-		entries: map[failureKind]*failureEntries{failureOfUpstreams: entries(), failureOfValidation: entries()},
+		entries: map[failureKind]*failureEntries{
+			failureOfUpstreams:  newFailureEntries(),
+			failureOfValidation: newFailureEntries(),
+		},
 		first:   first,
 		longest: max(first, failureMemory),
 		ecs:     ecsCfg,
@@ -88,19 +158,14 @@ func NewFailureCache(ctx context.Context, cfg config.Caching, ecsCfg config.ECS)
 
 // holdsNone says that no failure of kind is kept: no query needs its key then
 func (c *FailureCache) holdsNone(kind failureKind) bool {
-	return c.entries[kind].TotalCount() == 0
-}
-
-// of returns the entries of the kind of failure that key names, which is its first octet
-func (c *FailureCache) of(key string) *failureEntries {
-	return c.entries[failureKind(key[0])]
+	return c.entries[kind].over()
 }
 
 // lookup returns what the cache holds for the query that key names: refused is the failure that
 // the query is refused for, or nil if it is asked, and last the failure that the cache remembers
 // for it, refused or not, by which its next failure is one that follows (see keep).
-func (c *FailureCache) lookup(key string) (refused, last *resolutionFailure) {
-	last, left := c.of(key).Get(key)
+func (c *FailureCache) lookup(key failureID) (refused, last *resolutionFailure) {
+	last, left := c.entries[key.kind].Get(key)
 
 	switch {
 	case left <= 0:
@@ -114,10 +179,10 @@ func (c *FailureCache) lookup(key string) (refused, last *resolutionFailure) {
 
 // keep puts failure into the cache for the query that key names, for the time that refusalAfter
 // gives and failureMemory beyond that. last is what lookup returned when the query was asked.
-func (c *FailureCache) keep(key string, last, failure *resolutionFailure) {
+func (c *FailureCache) keep(key failureID, last, failure *resolutionFailure) {
 	failure.refused = c.refusalAfter(last)
 
-	c.of(key).Put(key, failure, failure.refused+failureMemory)
+	c.entries[key.kind].Put(key, failure, failure.refused+failureMemory)
 }
 
 // refusalAfter returns for how long a query is refused whose failure goes to the cache: the
@@ -133,8 +198,8 @@ func (c *FailureCache) refusalAfter(last *resolutionFailure) time.Duration {
 
 // resolved ends the row of failures of the query that key names: it has an answer. Its next
 // failure is a first one (see refusalAfter).
-func (c *FailureCache) resolved(key string) {
-	c.of(key).Remove(key)
+func (c *FailureCache) resolved(key failureID) {
+	c.entries[key.kind].Remove(key)
 }
 
 // resolutionFailure is a failure as the cache keeps it: reply is what the client of its query
@@ -180,71 +245,93 @@ func (f *resolutionFailure) answer(request *model.Request) (*model.Response, err
 	return &told, nil
 }
 
+// failureID names what a failure belongs to, as a value: two queries have one failure if and
+// only if every field of it is the same for both. See failureKey for what the fields are.
+type failureID struct {
+	kind  failureKind
+	group string
+	// flags has the RD, CD and DO flags
+	flags  byte
+	name   string
+	qtype  uint16
+	qclass uint16
+	subnet subnetID
+	// other says that the query has another form than a client's query, and form is the digest
+	// of that form (see appendForm): the records of a query have no bound, and an entry has one
+	other bool
+	form  [sha256.Size]byte
+}
+
+// subnetID is the client subnet of a failureID. The zero value is no subnet.
+type subnetID struct {
+	sent    bool
+	family  uint16
+	netmask uint8
+	scope   uint8
+	address netip.Addr
+}
+
 // failureKey names what a failure of kind belongs to: the upstream group, the name in lower
 // case, the type and the class (RFC 9520 §3.2), the RD, CD and DO flags, and subnet, the client
 // subnet that goes to the upstream. The AD flag and the payload size are no part of it. A
 // query in a form that no client sends has a digest of that form in its key too (see appendForm).
-func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS0_SUBNET) string {
+func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS0_SUBNET) failureID {
 	const (
-		typicalLength = 96
-		flagRD        = 1
-		flagCD        = 2
-		flagDO        = 4
+		flagRD = 1
+		flagCD = 2
+		flagDO = 4
 	)
 
 	opt := query.IsEdns0()
+	key := failureID{kind: kind, group: group}
 
-	var flags byte
 	if query.RecursionDesired {
-		flags |= flagRD
+		key.flags |= flagRD
 	}
 
 	if query.CheckingDisabled {
-		flags |= flagCD
+		key.flags |= flagCD
 	}
 
 	if opt != nil && opt.Do() {
-		flags |= flagDO
+		key.flags |= flagDO
 	}
 
-	key := make([]byte, 0, typicalLength)
-	key = append(key, byte(kind))
-	key = append(key, group...)
-	key = append(key, 0, flags)
-
-	for _, question := range query.Question {
-		key = appendCanonicalName(key, question.Name)
-		key = binary.BigEndian.AppendUint16(key, question.Qtype)
-		key = binary.BigEndian.AppendUint16(key, question.Qclass)
+	if len(query.Question) > 0 {
+		question := query.Question[0]
+		key.name, key.qtype, key.qclass = canonicalName(question.Name), question.Qtype, question.Qclass
 	}
-
-	// no name begins with a zero octet: the questions end here
-	key = append(key, 0)
 
 	if subnet != nil {
-		var address [net.IPv6len]byte
+		// one address for the two forms in which a slice holds an IPv4 address
+		address, _ := netip.AddrFromSlice(subnet.Address)
 
-		copy(address[:], subnet.Address.To16())
-
-		key = append(key, 's')
-		key = binary.BigEndian.AppendUint16(key, subnet.Family)
-		key = append(key, subnet.SourceNetmask, subnet.SourceScope)
-		key = append(key, address[:]...)
-	} else {
-		key = append(key, '-')
+		key.subnet = subnetID{
+			sent: true, family: subnet.Family, netmask: subnet.SourceNetmask, scope: subnet.SourceScope,
+			address: address.Unmap(),
+		}
 	}
 
-	// as a digest: the records of a query have no bound, and an entry of the cache has one
 	if !plainQuery(query, opt) {
-		form := sha256.Sum256(appendForm(nil, query))
-		key = append(key, form[:]...)
+		key.other, key.form = true, sha256.Sum256(appendForm(nil, query))
 	}
 
-	return string(key)
+	return key
 }
 
-// appendCanonicalName appends name, the name of a question, to key in the form in which two
-// spellings of one name are the same (RFC 4343): in lower case, and ended by a zero octet.
+// canonicalName returns name in the form in which two spellings of one name are the same
+// (RFC 4343): in lower case. That is name itself, and nothing new, if it has no capital letter.
+func canonicalName(name string) string {
+	for i := range len(name) {
+		if c := name[i]; 'A' <= c && c <= 'Z' {
+			return string(appendCanonicalName(make([]byte, 0, len(name)), name))
+		}
+	}
+
+	return name
+}
+
+// appendCanonicalName appends name, the name of a question, to key in lower case
 func appendCanonicalName(key []byte, name string) []byte {
 	for i := range len(name) {
 		c := name[i]
@@ -255,7 +342,7 @@ func appendCanonicalName(key []byte, name string) []byte {
 		key = append(key, c)
 	}
 
-	return append(key, 0)
+	return key
 }
 
 // plainQuery reports whether query has the form in which a client of a resolver sends one: a
@@ -286,11 +373,17 @@ func plainQuery(query *dns.Msg, opt *dns.OPT) bool {
 }
 
 // appendForm appends to key what a query that is no plain one has besides what failureKey names
-// of every query: its opcode and header flags, and its records as text, the OPT record with its
-// version and its options among them.
+// of every query: its opcode and header flags, every question, and its records as text, the OPT
+// record with its version and its options among them.
 func appendForm(key []byte, query *dns.Msg) []byte {
 	key = fmt.Appendf(key, "%d %d %t %t %t %t %t", query.Opcode, query.Rcode, query.Response,
 		query.Authoritative, query.Truncated, query.RecursionAvailable, query.Zero)
+
+	for _, question := range query.Question {
+		key = append(appendCanonicalName(append(key, 0), question.Name), 0)
+		key = binary.BigEndian.AppendUint16(key, question.Qtype)
+		key = binary.BigEndian.AppendUint16(key, question.Qclass)
+	}
 
 	for _, section := range [][]dns.RR{query.Answer, query.Ns, query.Extra} {
 		for _, rr := range section {
@@ -345,14 +438,15 @@ func (r *FailureCacheResolver) LogConfig(logger *logrus.Entry) {
 // kept: a query that was given up before it was resolved.
 func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	var (
-		key  string
-		last *resolutionFailure
+		key   failureID
+		keyed bool
+		last  *resolutionFailure
 	)
 
 	if !r.failures.holdsNone(failureOfUpstreams) {
 		var refused *resolutionFailure
 
-		key = r.key(ctx, request)
+		key, keyed = r.key(ctx, request), true
 		if refused, last = r.failures.lookup(key); refused != nil {
 			return r.again(ctx, request, refused)
 		}
@@ -368,7 +462,7 @@ func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Reque
 	case errors.Is(err, context.Canceled):
 		// not kept
 	default:
-		if key == "" {
+		if !keyed {
 			key = r.key(ctx, request)
 		}
 
@@ -402,7 +496,7 @@ func (r *FailureCacheResolver) again(
 // key returns what names the query of request, as it goes out, in the cache of resolution
 // failures (see failureKey): for the upstream group of its client, with the client subnet that
 // the query has here.
-func (r *FailureCacheResolver) key(ctx context.Context, request *model.Request) string {
+func (r *FailureCacheResolver) key(ctx context.Context, request *model.Request) failureID {
 	group := ""
 
 	if r.upstreams != nil {

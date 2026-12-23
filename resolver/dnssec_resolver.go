@@ -120,19 +120,21 @@ func (r *DNSSECResolver) Resolve(ctx context.Context, request *model.Request) (*
 
 // askedQuery is a client's query as this resolver handles it: view is its upstream group,
 // subnet the client subnet that it goes to the upstream with (see upstreamOption), key its name
-// in the cache of resolution failures and last the failure that the cache held for it.
+// in the cache of resolution failures, once keyed, and last the failure that the cache held
+// for it.
 type askedQuery struct {
 	view   string
 	subnet *dns.EDNS0_SUBNET
-	key    string
+	key    failureID
+	keyed  bool
 	last   *resolutionFailure
 }
 
 // validationKey returns the key of q, the query of request, in the cache of resolution
 // failures (see failureKey). It is formed when something first needs it.
-func (q *askedQuery) validationKey(request *model.Request) string {
-	if q.key == "" {
-		q.key = failureKey(failureOfValidation, q.view, request.Req, q.subnet)
+func (q *askedQuery) validationKey(request *model.Request) failureID {
+	if !q.keyed {
+		q.key, q.keyed = failureKey(failureOfValidation, q.view, request.Req, q.subnet), true
 	}
 
 	return q.key

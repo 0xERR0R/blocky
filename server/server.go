@@ -596,7 +596,7 @@ func createRedisCacheDecorator(
 // of the upstreams. Both ask upstreamTree.
 func failureCaching(ctx context.Context, cfg *config.Config, upstreamTree resolver.Resolver,
 ) (dnssec, failures resolver.ChainedResolver, err error) {
-	cache := resolver.NewFailureCache(ctx, cfg.Caching, cfg.ECS)
+	cache := resolver.NewFailureCache(cfg.Caching, cfg.ECS)
 	dnssec, err = resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, cache, upstreamTree)
 
 	return dnssec, resolver.NewFailureCacheResolver(cache, upstreamTree), err

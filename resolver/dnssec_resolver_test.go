@@ -23,13 +23,13 @@ import (
 
 // newFailures returns a cache of resolution failures with the times that the configuration has
 // by default
-func newFailures(ctx context.Context) *FailureCache {
-	return NewFailureCache(ctx, config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+func newFailures() *FailureCache {
+	return NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
 }
 
 // validationKeyOf returns what names the query of request in the cache of resolution failures
 // as one whose answer failed validation
-func validationKeyOf(request *model.Request) string {
+func validationKeyOf(request *model.Request) failureID {
 	return failureKey(failureOfValidation, "", request.Req, nil)
 }
 
@@ -46,7 +46,7 @@ var _ = Describe("DNSSECResolver", func() {
 			ctx := context.Background()
 			mockUpstream := &mockResolver{}
 
-			sut, _ := NewDNSSECResolver(ctx, config.DNSSEC{Validate: false}, newFailures(ctx), mockUpstream)
+			sut, _ := NewDNSSECResolver(ctx, config.DNSSEC{Validate: false}, newFailures(), mockUpstream)
 			expectValidResolverType(sut)
 		})
 	})
@@ -62,7 +62,7 @@ var _ = Describe("DNSSECResolver", func() {
 	Describe("NewDNSSECResolver", func() {
 		When("DNSSEC validation is disabled", func() {
 			It("should create resolver without validator", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 				Expect(err).Should(Succeed())
 				Expect(resolver).ShouldNot(BeNil())
 
@@ -79,7 +79,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("should create resolver with validator", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 				Expect(err).Should(Succeed())
 				Expect(resolver).ShouldNot(BeNil())
 
@@ -99,7 +99,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("should create resolver with custom trust anchors", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 				Expect(err).Should(Succeed())
 				Expect(resolver).ShouldNot(BeNil())
 
@@ -119,7 +119,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("should return error", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 				Expect(err).Should(HaveOccurred())
 				Expect(resolver).Should(BeNil())
 			})
@@ -150,7 +150,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			JustBeforeEach(func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 				Expect(err).Should(Succeed())
 
 				sut, _ = resolver.(*DNSSECResolver)
@@ -186,7 +186,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			JustBeforeEach(func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 				Expect(err).Should(Succeed())
 
 				sut, _ = resolver.(*DNSSECResolver)
@@ -449,7 +449,7 @@ var _ = Describe("DNSSECResolver", func() {
 
 		When("upstream resolver returns error", func() {
 			JustBeforeEach(func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 				Expect(err).Should(Succeed())
 
 				sut, _ = resolver.(*DNSSECResolver)
@@ -472,7 +472,7 @@ var _ = Describe("DNSSECResolver", func() {
 		})
 
 		JustBeforeEach(func() {
-			resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 			Expect(err).Should(Succeed())
 
 			sut, _ = resolver.(*DNSSECResolver)
@@ -496,7 +496,7 @@ var _ = Describe("DNSSECResolver", func() {
 		})
 
 		JustBeforeEach(func() {
-			resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 			Expect(err).Should(Succeed())
 
 			sut, _ = resolver.(*DNSSECResolver)
@@ -554,7 +554,7 @@ var _ = Describe("DNSSECResolver", func() {
 		})
 
 		JustBeforeEach(func() {
-			resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 			Expect(err).Should(Succeed())
 
 			sut, _ = resolver.(*DNSSECResolver)
@@ -632,7 +632,7 @@ var _ = Describe("DNSSECResolver", func() {
 		})
 
 		JustBeforeEach(func() {
-			resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 			Expect(err).Should(Succeed())
 
 			sut, _ = resolver.(*DNSSECResolver)
@@ -1036,7 +1036,7 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(resp.Res.AuthenticatedData).Should(BeTrue())
 				Expect(resp.Res.Answer).Should(HaveLen(2))
 				Expect(asked[dns.TypeA]).Should(Equal(2))
-				Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(0), "one failed reply does not make a failure to keep")
+				Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(0), "one failed reply does not make a failure to keep")
 			})
 
 			It("answers SERVFAIL with the extended error of the second validation if both replies fail", func() {
@@ -1081,7 +1081,7 @@ var _ = Describe("DNSSECResolver", func() {
 							HaveField("InfoCode", dns.ExtendedErrorCodeNetworkError))
 						Expect(asked[dns.TypeA]).Should(Equal(1), "a failure reply is not asked for again")
 						Expect(asked[dns.TypeDNSKEY]).Should(Equal(0), "a failure reply is not validated")
-						Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(0))
+						Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(0))
 
 						// The upstream has recovered: the next query is asked, and its reply validated
 						resp = resolve()
@@ -1188,7 +1188,7 @@ var _ = Describe("DNSSECResolver", func() {
 					}
 
 					Expect(asked[dns.TypeA]).Should(Equal(2))
-					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(1))
+					Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(1))
 
 					// The cache keeps the failure for the second of its refusal and for the time after it
 					// in which a further failure counts as one that follows it
@@ -1207,7 +1207,7 @@ var _ = Describe("DNSSECResolver", func() {
 					Expect(asked[dns.TypeA]).Should(Equal(3))
 
 					// The reply validated: the cache holds no failure of the question any longer
-					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(0))
+					Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(0))
 				},
 				Entry("with a cache below, which holds a reply that failed", true),
 				Entry("without a cache", false),
@@ -1240,7 +1240,7 @@ var _ = Describe("DNSSECResolver", func() {
 
 				Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
 				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 2}))
-				Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(0))
+				Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(0))
 			})
 
 			// With a failure reply the upstream says that it failed, after its own tries: that is no
@@ -1281,7 +1281,7 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(ede.ExtraText).Should(ContainSubstring(
 					"no records of the DNSKEY RRset in the reply to the DNSKEY query for example.com."))
 				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 4}))
-				Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(1))
+				Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(1))
 			})
 			// A lookup ends without a reply also when its first try got a reply that does not answer it
 			// and its second try got none
@@ -1569,14 +1569,14 @@ var _ = Describe("DNSSECResolver", func() {
 					sut.failures.entries[failureOfValidation].Put(validationKeyOf(other), failure, failureMemory)
 
 					Expect(validates().last).Should(BeNil())
-					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(1))
+					Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(1))
 
 					// The cache holds a failure of the query too, one whose refusal has ended
 					sut.failures.entries[failureOfValidation].Put(validationKeyOf(request), failure, failureMemory)
-					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(2))
+					Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(2))
 
 					Expect(validates().last).Should(Equal(failure))
-					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(1))
+					Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(1))
 
 					_, left := sut.failures.entries[failureOfValidation].Get(validationKeyOf(other))
 					Expect(left).Should(BeNumerically(">", 0))
@@ -1593,7 +1593,7 @@ var _ = Describe("DNSSECResolver", func() {
 					}
 
 					Expect(validates().last).Should(BeNil())
-					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(2))
+					Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(2))
 				},
 				Entry("Secure", "example.com.", func() []dns.RR { return signed(a) }),
 				Entry("Insecure", "www.unsigned.example.com.",
@@ -1617,7 +1617,7 @@ var _ = Describe("DNSSECResolver", func() {
 					Expect(err).Should(Succeed())
 					Expect(told(resp).InfoCode).Should(Equal(dns.ExtendedErrorCodeRRSIGsMissing))
 					Expect(asked[dns.TypeA]).Should(Equal(2))
-					Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(1))
+					Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(1))
 
 					// The query that a client ordinarily sends for the name
 					resp, err = sut.Resolve(ctx, request)
@@ -1658,7 +1658,7 @@ var _ = Describe("DNSSECResolver", func() {
 				resp, err := sut.answer(ctx, logger, request, valid)
 				Expect(err).Should(Succeed())
 				Expect(resp.Res.AuthenticatedData).Should(BeTrue())
-				Expect(valid.key).Should(BeEmpty())
+				Expect(valid.keyed).Should(BeFalse())
 
 				// A query that fails twice is kept under its key
 				replies = []*dns.Msg{{Answer: []dns.RR{a}}}
@@ -1667,7 +1667,7 @@ var _ = Describe("DNSSECResolver", func() {
 				resp, err = sut.answer(ctx, logger, request, failing)
 				Expect(err).Should(Succeed())
 				told(resp)
-				Expect(failing.key).ShouldNot(BeEmpty())
+				Expect(failing.keyed).Should(BeTrue())
 
 				_, left := sut.failures.entries[failureOfValidation].Get(failing.key)
 				Expect(left).Should(BeNumerically(">", 0))
@@ -1855,7 +1855,7 @@ var _ = Describe("DNSSECResolver", func() {
 				// A resolver that may make one upstream query for a validation has none left for the DS
 				// RRset of the delegation
 				sutConfig.MaxUpstreamQueries = 1
-				frugal, err := NewDNSSECResolver(ctx, sutConfig, newFailures(ctx), mockUpstream)
+				frugal, err := NewDNSSECResolver(ctx, sutConfig, newFailures(), mockUpstream)
 				Expect(err).Should(Succeed())
 
 				frugal.Next(mockUpstream)
@@ -1890,7 +1890,7 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(err).Should(Succeed())
 				Expect(told(resp).ExtraText).Should(ContainSubstring("more signature verifications"))
 				Expect(asked[dns.TypeA]).Should(Equal(2))
-				Expect(sut.failures.entries[failureOfValidation].TotalCount()).Should(Equal(0))
+				Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(0))
 
 				// So the next query is asked
 				resp, err = sut.Resolve(ctx, request)

@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -99,7 +101,7 @@ var _ = Describe("A resolution failure", func() {
 			}
 		}
 
-		failures := NewFailureCache(ctx, kept, ecs)
+		failures := NewFailureCache(kept, ecs)
 
 		validator, err := NewDNSSECResolver(ctx, config.DNSSEC{Validate: validate}, failures, next)
 		Expect(err).Should(Succeed())
@@ -116,7 +118,7 @@ var _ = Describe("A resolution failure", func() {
 	}
 
 	// keyOf names the query in the cache as it goes out: with validation it asks for the signatures
-	keyOf := func(validate bool) string {
+	keyOf := func(validate bool) failureID {
 		asked := query()
 		asked.Req.IsEdns0().SetDo(validate)
 
@@ -128,11 +130,11 @@ var _ = Describe("A resolution failure", func() {
 	later := func(failures *FailureCache, validate bool) {
 		GinkgoHelper()
 
-		failure, left := failures.of(keyOf(validate)).Get(keyOf(validate))
+		failure, left := failures.entries[failureOfUpstreams].Get(keyOf(validate))
 		Expect(failure).ShouldNot(BeNil())
 		Expect(left).Should(BeNumerically(">", failureMemory))
 
-		failures.of(keyOf(validate)).Put(keyOf(validate), failure, failureMemory)
+		failures.entries[failureOfUpstreams].Put(keyOf(validate), failure, failureMemory)
 	}
 
 	DescribeTable("that is a failure reply is asked for once while it is kept, and again after that",
@@ -258,7 +260,7 @@ var _ = Describe("A resolution failure", func() {
 		cachingCfg := config.Caching{}
 		Expect(defaults.Set(&cachingCfg)).Should(Succeed())
 
-		failures := NewFailureCache(ctx, cachingCfg, config.ECS{})
+		failures := NewFailureCache(cachingCfg, config.ECS{})
 		answers, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, nil)
 		Expect(err).Should(Succeed())
 
@@ -387,7 +389,7 @@ var _ = Describe("A resolution failure", func() {
 		tree, err := NewUpstreamTreeResolver(ctx, groups, systemResolverBootstrap)
 		Expect(err).Should(Succeed())
 
-		failures := NewFailureCache(ctx, config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+		failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
 		sut := Chain(NewFailureCacheResolver(failures, tree), tree)
 
 		// the upstreams were asked when the groups were made
@@ -433,7 +435,7 @@ var _ = Describe("A resolution failure", func() {
 
 	Describe("the resolver that keeps the failures of the upstreams", func() {
 		It("follows the conventions of a resolver, is enabled, and logs its times", func(ctx context.Context) {
-			failures := NewFailureCache(ctx, config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
 			sut := NewFailureCacheResolver(failures, &mockResolver{})
 
 			expectValidResolverType(sut)
@@ -446,7 +448,9 @@ var _ = Describe("A resolution failure", func() {
 	})
 
 	Describe("its key", func() {
-		named := func(kind failureKind, group string, sent *dns.EDNS0_SUBNET, change func(query *dns.Msg)) string {
+		named := func(
+			kind failureKind, group string, sent *dns.EDNS0_SUBNET, change func(query *dns.Msg),
+		) failureID {
 			asked := query().Req
 			change(asked)
 
@@ -457,9 +461,27 @@ var _ = Describe("A resolution failure", func() {
 		It("is put together from the group, the question and the flags, and is no digest", func() {
 			plain := named(failureOfUpstreams, "", nil, unchanged)
 
-			Expect(plain).Should(ContainSubstring("example.com."))
-			Expect(len(plain)).Should(BeNumerically("<", 32))
+			Expect(plain.name).Should(Equal("example.com."))
+			Expect(plain.other).Should(BeFalse())
+			Expect(plain.form).Should(BeZero())
 			Expect(named(failureOfUpstreams, "", nil, unchanged)).Should(Equal(plain))
+		})
+
+		It("is made and looked up without an allocation, while the cache holds failures", func() {
+			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+			held, other, sent := query().Req, util.NewMsgWithQuestion("other.example.", A), subnet("192.0.2.0")
+
+			failures.keep(failureKey(failureOfUpstreams, "", held, nil), nil, &resolutionFailure{err: errors.New("no reply")})
+
+			for _, asked := range []*dns.Msg{held, other} {
+				Expect(testing.AllocsPerRun(100, func() {
+					failures.lookup(failureKey(failureOfUpstreams, "", asked, sent))
+					failures.lookup(failureKey(failureOfUpstreams, "", asked, nil))
+				})).Should(BeZero())
+			}
+
+			refused, _ := failures.lookup(failureKey(failureOfUpstreams, "", held, nil))
+			Expect(refused).ShouldNot(BeNil())
 		})
 
 		It("is another for another upstream group, another kind of failure and another subnet that goes out", func() {
@@ -510,7 +532,8 @@ var _ = Describe("A resolution failure", func() {
 
 			one := named(failureOfUpstreams, "", nil, with("a"))
 
-			Expect(len(one)).Should(BeNumerically("<", 64))
+			Expect(one.other).Should(BeTrue())
+			Expect(one.name).Should(Equal("example.com."))
 			Expect(named(failureOfUpstreams, "", nil, with("b"))).ShouldNot(Equal(one))
 		})
 	})
@@ -583,13 +606,13 @@ var _ = Describe("A resolution failure", func() {
 
 // keptFailures is the number of failures of both kinds that failures holds
 func keptFailures(failures *FailureCache) int {
-	return failures.entries[failureOfUpstreams].TotalCount() + failures.entries[failureOfValidation].TotalCount()
+	return failures.entries[failureOfUpstreams].held.Len() + failures.entries[failureOfValidation].held.Len()
 }
 
 var _ = Describe("The cache of resolution failures", func() {
 	It("has a bound for each kind: failures of the upstreams do not push out a validation failure",
 		func(ctx context.Context) {
-			failures := NewFailureCache(ctx, config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
 
 			query := func(name string) *dns.Msg { return util.NewMsgWithQuestion(name, dns.Type(dns.TypeA)) }
 			failure := func() *resolutionFailure { return &resolutionFailure{err: errors.New("no reply")} }
@@ -602,9 +625,182 @@ var _ = Describe("The cache of resolution failures", func() {
 				failures.keep(failureKey(failureOfUpstreams, "", query(name), nil), nil, failure())
 			}
 
-			Expect(failures.entries[failureOfUpstreams].TotalCount()).Should(Equal(failureCacheSize))
+			Expect(failures.entries[failureOfUpstreams].held.Len()).Should(Equal(failureCacheSize))
 
 			refused, _ := failures.lookup(validation)
 			Expect(refused).ShouldNot(BeNil())
 		})
+
+	It("lets an entry go whose time is over when it is asked for: it does not stay as one that was asked for last",
+		func() {
+			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+			key := failureKey(failureOfUpstreams, "", util.NewMsgWithQuestion("example.com.", A), nil)
+
+			failures.entries[failureOfUpstreams].Put(key, &resolutionFailure{err: errors.New("no reply")}, -time.Second)
+			Expect(keptFailures(failures)).Should(Equal(1))
+
+			refused, last := failures.lookup(key)
+			Expect(refused).Should(BeNil())
+			Expect(last).Should(BeNil())
+			Expect(keptFailures(failures)).Should(BeZero())
+		})
+
+	It("holds none before its first failure and after the time of its last entry: no query needs a key then",
+		func() {
+			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+			key := failureKey(failureOfUpstreams, "", util.NewMsgWithQuestion("example.com.", A), nil)
+
+			Expect(failures.holdsNone(failureOfUpstreams)).Should(BeTrue())
+
+			failures.keep(key, nil, &resolutionFailure{err: errors.New("no reply")})
+			Expect(failures.holdsNone(failureOfUpstreams)).Should(BeFalse())
+			Expect(failures.holdsNone(failureOfValidation)).Should(BeTrue())
+
+			short := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+			short.entries[failureOfUpstreams].Put(key, &resolutionFailure{err: errors.New("no reply")}, time.Millisecond)
+			Eventually(func() bool { return short.holdsNone(failureOfUpstreams) }, "1s", "5ms").Should(BeTrue())
+		})
+
+	Describe("under queries that come at the same time", func() {
+		var entries *failureEntries
+
+		named := func(name string) failureID {
+			return failureKey(failureOfUpstreams, "", util.NewMsgWithQuestion(name, A), nil)
+		}
+		failure := func() *resolutionFailure { return &resolutionFailure{err: errors.New("no reply")} }
+		asked := func(key failureID) *resolutionFailure {
+			got, _ := entries.Get(key)
+
+			return got
+		}
+
+		BeforeEach(func() {
+			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+			entries = failures.entries[failureOfUpstreams]
+		})
+
+		It("gives no entry whose time is over, and loses none that is put while such a one goes", func() {
+			var queries sync.WaitGroup
+
+			for i := range 16 {
+				queries.Go(func() {
+					defer GinkgoRecover()
+
+					key := named(fmt.Sprintf("n%d.example.", i))
+
+					for range 50 {
+						var asking sync.WaitGroup
+
+						over, held := failure(), failure()
+						entries.Put(key, over, -time.Second)
+
+						// each of them finds the entry whose time is over, or the one that follows it
+						for range 4 {
+							asking.Go(func() {
+								defer GinkgoRecover()
+
+								for range 4 {
+									got, left := entries.Get(key)
+									Expect(got).Should(Or(BeNil(), BeIdenticalTo(held)))
+
+									if got != nil {
+										Expect(left).Should(BeNumerically(">", 0))
+									}
+								}
+							})
+						}
+
+						entries.Put(key, held, time.Minute)
+						Expect(asked(key)).Should(BeIdenticalTo(held))
+
+						asking.Wait()
+						Expect(asked(key)).Should(BeIdenticalTo(held))
+
+						// an entry ends once, whoever ends it
+						for range 2 {
+							asking.Go(func() { entries.Remove(key) })
+						}
+
+						asking.Wait()
+						Expect(asked(key)).Should(BeNil())
+					}
+				})
+			}
+
+			queries.Wait()
+			Expect(entries.held.Len()).Should(BeZero())
+		})
+
+		It("gives an entry until its time is over and not after it", func() {
+			var queries sync.WaitGroup
+
+			for i := range 16 {
+				queries.Go(func() {
+					defer GinkgoRecover()
+
+					key := named(fmt.Sprintf("n%d.example.", i))
+					held := failure()
+
+					entries.Put(key, held, 2*time.Millisecond)
+					// the entry is over at this time or before it
+					over := time.Now().Add(2 * time.Millisecond)
+
+					for range 4 {
+						queries.Go(func() {
+							defer GinkgoRecover()
+
+							for gone := false; !gone; {
+								before := time.Now()
+
+								got := asked(key)
+								if gone = got == nil; !gone {
+									Expect(got).Should(BeIdenticalTo(held))
+									Expect(before.Before(over)).Should(BeTrue())
+								}
+							}
+
+							Expect(asked(key)).Should(BeNil())
+						})
+					}
+				})
+			}
+
+			queries.Wait()
+			Expect(entries.held.Len()).Should(BeZero())
+		})
+
+		It("holds no more than its size, and each entry for its own query", func() {
+			var (
+				queries sync.WaitGroup
+				most    atomic.Int64
+			)
+
+			held := make([]*resolutionFailure, 4*failureCacheSize)
+			for i := range held {
+				held[i] = failure()
+			}
+
+			for part := range 4 {
+				queries.Go(func() {
+					defer GinkgoRecover()
+
+					for i := part; i < len(held); i += 4 {
+						key := named(fmt.Sprintf("n%d.example.", i))
+						entries.Put(key, held[i], time.Minute)
+
+						// pushed out by now, or the one of this query
+						Expect(asked(key)).Should(Or(BeNil(), BeIdenticalTo(held[i])))
+
+						entries.lock.Lock()
+						most.Store(max(most.Load(), int64(entries.held.Len())))
+						entries.lock.Unlock()
+					}
+				})
+			}
+
+			queries.Wait()
+			Expect(most.Load()).Should(BeEquivalentTo(failureCacheSize))
+			Expect(entries.held.Len()).Should(Equal(failureCacheSize))
+		})
+	})
 })
