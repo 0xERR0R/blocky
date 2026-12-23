@@ -1423,6 +1423,36 @@ You can read the database with the `sqlite3` CLI, DB Browser for SQLite, a Grafa
 - **Do not copy only `querylog.db`** for offline reading — you would miss un-checkpointed rows. Instead copy all three files together, run `PRAGMA wal_checkpoint(TRUNCATE);` first, or use `sqlite3 querylog.db ".backup backup.db"` (or `VACUUM INTO`).
 - Use a tool with WAL support (a modern `sqlite3` CLI does).
 
+#### CSV query log
+
+The `csv` and `csv-client` targets write one tab-separated file per day into the directory set via `queryLog.target`.
+The `csv` target writes a single file, `<YYYY-MM-DD>_ALL.log`; `csv-client` writes one file per day and client,
+`<YYYY-MM-DD>_<client>.log`.
+
+The files have no header row, and every row has the same 12 tab-separated columns:
+
+| Column              | Content                                                                                                          |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 1. Timestamp        | Start of the query, `YYYY-MM-DD HH:MM:SS`, in the server's local time                                            |
+| 2. Client IP        | Origin IP of the request; `0.0.0.0` when `clientIP` logging is disabled                                          |
+| 3. Client names     | Resolved client names, `; `-separated; `none` when `clientName` logging is disabled                              |
+| 4. Duration         | Processing time in milliseconds; `0` when `duration` logging is disabled                                         |
+| 5. Response reason  | Why the response was sent, e.g. `RESOLVED`, `CUSTOM DNS` or `BLOCKED (ads: *.example.com)`                       |
+| 6. Question name    | Queried domain, obfuscated under `log.privacy`; empty when `question` logging is disabled                        |
+| 7. Answer           | Returned DNS answers, obfuscated under `log.privacy`; empty when `responseAnswer` logging is disabled            |
+| 8. Response code    | DNS response code, e.g. `NOERROR`, `NXDOMAIN`; empty when `responseReason` logging is disabled                   |
+| 9. Response type    | Blocky response type, e.g. `RESOLVED`, `CACHED` or `BLOCKED`; empty when `responseReason` logging is disabled    |
+| 10. Question type   | Queried record type, e.g. `A`, `AAAA`; empty when `question` logging is disabled                                 |
+| 11. Blocky instance | Hostname of the Blocky instance that answered the query                                                          |
+| 12. Transport       | Transport the query arrived on: `udp`, `tcp`, `tls`, `http`, `https`, `http3` or `api`                           |
+
+The `queryLog.fields` setting does not change the column count: a disabled field is logged as an empty or zero value.
+
+!!! warning
+    Blocky always appends to the file of the current day. For blocky updates that append new log fields, it is
+    recommended to rotate the current day's log file before starting the new version, so the columns stay consistent
+    within each log file.
+
 #### dnstap query log
 
 The `dnstap` target streams structured DNS events to an external collector (e.g. `dnstap-read`, SIEM pipelines). Each resolved client query is sent as a dnstap `CLIENT_RESPONSE` frame containing wire-format query and response messages.
@@ -1463,10 +1493,10 @@ You can choose which information from processed DNS request and response should 
 !!! note
     The transport a query arrived on — `udp`, `tcp`, `tls` (DNS over TLS), `http`, `https` (DNS over HTTP(S)) or
     `http3` (DNS over HTTP/3) — is logged unconditionally, like the instance; `fields` does not control it. Queries
-    issued through the local API/UI carry the custom transport label `api`. dnstap
-    records the transport as its own `socket_protocol`: DNS over TLS as `DOT`, DNS over HTTPS (including HTTP/3) as
-    `DOH`, and plain DNS as `UDP`/`TCP`. Plaintext HTTP is reported as `DOH` because the DNS message format is
-    identical to RFC 8484 (DOH). Synthetic API queries fall back to `TCP`.
+    issued through the local API/UI carry the custom transport label `api`. dnstap records the transport as its own
+    `socket_protocol`: DNS over TLS as `DOT`, DNS over HTTPS (including HTTP/3) as `DOH`, and plain DNS as
+    `UDP`/`TCP`. Plaintext HTTP is reported as `DOH` because the DNS message format is identical to RFC 8484 (DOH).
+    Synthetic API queries fall back to `TCP`.
 
 Configuration parameters:
 
