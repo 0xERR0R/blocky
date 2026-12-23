@@ -11,12 +11,42 @@ import (
 )
 
 // maxEDETextLength bounds the EDE extra text. The reason now embeds the matched
-// denylist rule, which is unbounded for regex entries. dns.Msg.Truncate keeps
-// the OPT record and subtracts its full length from the size budget, so an
-// oversized extra text would shrink (or eliminate) the room left for the actual
-// answer on a size-limited (typically UDP) response. Bounding it here keeps the
-// OPT small; the full reason is still recorded in the query log.
+// denylist rule, which is unbounded for regex entries, and the text of an
+// upstream's error is as long as the upstream made it. A reply that is longer
+// than its client takes loses its extended errors and gets the TC bit (see the
+// server's fit), so an oversized extra text would cost a client over UDP the
+// error and a second query. Bounding it here keeps the OPT small; the full
+// reason is still recorded in the query log.
 const maxEDETextLength = 200
+
+// upstreamEDESource is what the text of an upstream's extended DNS error begins with when it goes
+// on to the client, to whom every option of a reply is blocky's: "the source of the error SHOULD
+// be attributed in the EXTRA-TEXT field" (RFC 8914 §3). Which upstream it was is not for a client.
+const upstreamEDESource = "upstream"
+
+// attributed returns reply, the reply of an upstream, with every extended DNS error that it has
+// marked as that of an upstream. The text that blocky makes of it is bounded as its own is: those
+// "creating EDE options SHOULD avoid lengthy EXTRA-TEXT contents" (RFC 8914 §3).
+func attributed(reply *dns.Msg) *dns.Msg {
+	opt := reply.IsEdns0()
+	if opt == nil {
+		return reply
+	}
+
+	for _, option := range opt.Option {
+		ede, ok := option.(*dns.EDNS0_EDE)
+
+		switch {
+		case !ok:
+		case ede.ExtraText == "":
+			ede.ExtraText = upstreamEDESource
+		default:
+			ede.ExtraText = truncateText(upstreamEDESource+": "+ede.ExtraText, maxEDETextLength)
+		}
+	}
+
+	return reply
+}
 
 // A EDEResolver is responsible for adding the reason for the response as EDNS0 option
 type EDEResolver struct {
@@ -76,7 +106,10 @@ func (r *EDEResolver) addExtraReasoning(res *model.Response) {
 	edeOption.InfoCode = infocode
 	edeOption.ExtraText = truncateText(res.Reason, maxEDETextLength)
 
-	util.SetEdns0Option(res.Res, edeOption)
+	// beside the extended errors that the reply of an upstream came with, not in their place:
+	// "Senders MAY include more than one EDE option" (RFC 8914 §3), and their text says whose
+	// they are (see attributed)
+	util.AddEdns0Option(res.Res, edeOption)
 }
 
 // mayPassOnUpstreamReply reports whether a response of type rType can be the reply of an

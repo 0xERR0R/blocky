@@ -152,7 +152,14 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 	msg := new(dns.Msg)
 	unpackErr := msg.Unpack(rawMsg)
 
-	switch action := dns.DefaultMsgAcceptFunc(header); action {
+	// A message without a question, which the DNS listeners let through (acceptQuery), goes on
+	// here too when it unpacks. One that does not is answered as the header says, as before.
+	action := dns.DefaultMsgAcceptFunc(header)
+	if unpackErr == nil {
+		action = acceptQuery(header)
+	}
+
+	switch action {
 	case dns.MsgAccept:
 		if unpackErr != nil {
 			badRequest(unpackErr)

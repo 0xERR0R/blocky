@@ -94,6 +94,12 @@ func (c *QueryLog) LogConfig(logger *logrus.Entry) {
 func (c *QueryLog) censoredTarget() string {
 	target := c.Target.Reveal()
 
+	if c.Type == QueryLogTypeMysql {
+		if censored, ok := censorMySQLPassword(target); ok {
+			return censored
+		}
+	}
+
 	// Make sure there's a scheme, otherwise the user is parsed as the scheme
 	targetStr := target
 	if !strings.Contains(targetStr, "://") {
@@ -126,6 +132,35 @@ func (c *QueryLog) censoredTarget() string {
 	return censored[len(targetStr)-len(target):]
 }
 
+// censorMySQLPassword replaces the password of a MySQL DSN, and its copies in the user name and
+// in the values of the parameters. It reports false if the DSN has no password where the driver
+// looks for one.
+// The DSN isn't a URL: the driver takes the password as it is written, from the first ':' to the
+// last '@' before the last '/', so it can contain '@', '/' and '?'. url.Parse ends the user info
+// at the first '/' or '?' and would find only a part of such a password, or none of it.
+func censorMySQLPassword(dsn string) (censored string, ok bool) {
+	dbStart := strings.LastIndex(dsn, "/") + 1
+
+	passEnd := strings.LastIndex(dsn[:dbStart], "@")
+	if passEnd == -1 {
+		return "", false
+	}
+
+	userEnd := strings.Index(dsn[:passEnd], ":")
+	if userEnd == -1 {
+		return "", false
+	}
+
+	password := dsn[userEnd+1 : passEnd]
+	user := censorCopies(dsn[:userEnd], password)
+
+	// The parameters are taken from the first '?' after the password. The driver looks for it
+	// after the last '/' only, but a DSN it refuses for an unescaped '/' in a value is logged too.
+	rest := censorQuery(dsn[passEnd:], []string{password})
+
+	return user + ":" + secretObfuscator + rest, true
+}
+
 // censorUserInfoPassword replaces the password in the user info of rawURL, which must have one,
 // and its copies in the user name, as written and percent-decoded (password). It returns the
 // password as it was written.
@@ -150,6 +185,26 @@ func censorUserInfoPassword(rawURL, password string) (censored, rawPassword stri
 	user := censorCopies(rawURL[authStart:passStart-1], rawPassword, password)
 
 	return rawURL[:authStart] + user + ":" + secretObfuscator + rawURL[passEnd:], rawPassword
+}
+
+// censorValue replaces the copies of a secret in the value of a parameter. The drivers unescape
+// the value, so a copy can also be written percent-encoded. Such a copy can't be cut out of the
+// value as it is written, and the whole value is replaced.
+func censorValue(value string, copies []string) string {
+	censored := censorCopies(value, copies...)
+
+	unescaped, err := url.QueryUnescape(censored)
+	if err != nil {
+		return censored
+	}
+
+	for _, secret := range copies {
+		if secret != "" && strings.Contains(unescaped, secret) {
+			return secretObfuscator
+		}
+	}
+
+	return censored
 }
 
 // censorCopies replaces every copy of the given secrets in s.
@@ -190,7 +245,7 @@ func censorQuery(rawURL string, copies []string) string {
 		if err != nil || name == "password" || name == "sslpassword" {
 			params[i] = key + "=" + secretObfuscator
 		} else {
-			params[i] = key + "=" + censorCopies(value, copies...)
+			params[i] = key + "=" + censorValue(value, copies)
 		}
 	}
 

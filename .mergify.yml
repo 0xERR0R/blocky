@@ -10,7 +10,9 @@ queue_rules:
     queue_conditions: &release_ready
       - base = main
       - -draft
-      - 'milestone ~= ^v[0-9]+\.[0-9]+\.[0-9]+$'
+      - or:
+          - 'milestone ~= ^v[0-9]+\.[0-9]+\.[0-9]+$'
+          - author = dependabot[bot]
       - or:
           - author = 0xERR0R
           - '#approved-reviews-by >= 1'

@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"time"
 
 	. "github.com/0xERR0R/blocky/helpertest"
 	"github.com/0xERR0R/blocky/util"
@@ -459,7 +458,11 @@ var _ = Describe("Metrics functional tests", func() {
 			})
 
 			By("waiting for TTL to expire and prefetch to happen", func() {
-				time.Sleep(2 * time.Second)
+				Eventually(func(g Gomega) {
+					metrics, err := fetchBlockyMetrics(ctx, testMetricsURL)
+					g.Expect(err).Should(Succeed())
+					g.Expect(metrics).Should(ContainElement(MatchRegexp(`blocky_prefetches_total [1-9]`)))
+				}, "10s", "200ms").Should(Succeed())
 			})
 
 			By("querying again to see prefetch results", func() {
@@ -473,12 +476,10 @@ var _ = Describe("Metrics functional tests", func() {
 					metrics := fetchAllBlockyMetrics(ctx, testMetricsURL)
 
 					g.Expect(metrics).Should(SatisfyAll(
-						ContainElement(MatchRegexp(`blocky_prefetches_total \d+`)),
-						ContainElement(MatchRegexp(`blocky_prefetch_hits_total \d+`)),
+						ContainElement(MatchRegexp(`blocky_prefetch_hits_total [1-9]`)),
 						ContainElement(MatchRegexp(`blocky_prefetch_domain_name_cache_entries [1-9]`)),
 					))
-					g.Expect(metrics).Should(ContainElement(MatchRegexp(`blocky_prefetches_total [1-9]`)))
-				}, "10s", "1s").Should(Succeed())
+				}, "10s", "200ms").Should(Succeed())
 			})
 		})
 	})

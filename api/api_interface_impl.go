@@ -263,7 +263,7 @@ func toAPIHourPoints(in []stats.HourPoint) []ApiHourPoint {
 	out := make([]ApiHourPoint, 0, len(in))
 	for _, p := range in {
 		out = append(out, ApiHourPoint{
-			Hour: p.Hour, Queries: p.Queries, Blocked: p.Blocked, Filtered: p.Filtered,
+			Hour: p.Hour, Queries: p.Queries, Cached: p.Cached, Blocked: p.Blocked, Filtered: p.Filtered,
 		})
 	}
 

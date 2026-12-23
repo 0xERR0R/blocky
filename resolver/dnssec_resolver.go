@@ -130,6 +130,8 @@ func (r *DNSSECResolver) Resolve(ctx context.Context, request *model.Request) (*
 		if opt.UDPSize() < ednsUDPSize {
 			opt.SetUDPSize(ednsUDPSize)
 		}
+
+		r.validator.AddSignals(request.Req)
 		logger.Debugf("DNSSEC DO bit set for query (existing EDNS0): %s", request.Req.Question[0].Name)
 	} else {
 		// No EDNS0 present - add it with DO bit

@@ -740,7 +740,7 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 		resp = failureFor(request.Req, resp)
 	}
 
-	return &model.Response{Res: resp, Reason: r.reason}, nil
+	return &model.Response{Res: attributed(resp), Reason: r.reason}, nil
 }
 
 // ask sends query, the query of request or one in its place, to the upstream, at the next of its
