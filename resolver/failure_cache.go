@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -22,9 +23,9 @@ const (
 	// (RFC 9520 §3.2 has a resolver limit its memory). The least recently asked one goes first.
 	failureCacheSize = 1000
 
-	// keptReplySize is the most that a failure reply may be long to be kept. It is longer than
-	// this only for the extended errors that an upstream sent with it: such a reply is passed on
-	// and its query asked again, so that an entry of the cache has a bound too.
+	// keptReplySize is the most that a kept failure reply is long, which is what every client
+	// takes. A reply is longer only for its extended DNS errors, and is then kept without them,
+	// as a reply that is too long for its client goes on without them (RFC 8914 §3).
 	keptReplySize = dns.MinMsgSize
 
 	// failureMemory is the time for which a failure stays in the cache after the refusal of its
@@ -147,13 +148,19 @@ type resolutionFailure struct {
 
 // newResolutionFailure returns the failure that request ended with, to keep: reply, or err if no
 // reply came. The cache keeps the RCODE and the extended DNS errors of reply in a message of
-// its own, as the one of reply goes on to the client and is changed on its way.
+// its own, as the one of reply goes on to the client and is changed on its way. That message
+// is no longer than keptReplySize: the header, the question and the errors if they fit.
 func newResolutionFailure(request *model.Request, reply *model.Response, err error) *resolutionFailure {
 	failure := &resolutionFailure{err: err}
 
 	if reply != nil {
 		told := *reply
 		told.Res = failureFor(request.Req, reply.Res)
+
+		if told.Res.Len() > keptReplySize {
+			util.RemoveEdns0Record(told.Res)
+		}
+
 		failure.reply = &told
 	}
 
@@ -176,7 +183,7 @@ func (f *resolutionFailure) answer(request *model.Request) (*model.Response, err
 // failureKey names what a failure of kind belongs to: the upstream group, the name in lower
 // case, the type and the class (RFC 9520 §3.2), the RD, CD and DO flags, and subnet, the client
 // subnet that goes to the upstream. The AD flag and the payload size are no part of it. A
-// query in a form that no client sends has that form in its key too (see appendForm).
+// query in a form that no client sends has a digest of that form in its key too (see appendForm).
 func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS0_SUBNET) string {
 	const (
 		typicalLength = 96
@@ -227,8 +234,10 @@ func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS
 		key = append(key, '-')
 	}
 
+	// as a digest: the records of a query have no bound, and an entry of the cache has one
 	if !plainQuery(query, opt) {
-		key = appendForm(key, query)
+		form := sha256.Sum256(appendForm(nil, query))
+		key = append(key, form[:]...)
 	}
 
 	return string(key)
@@ -333,7 +342,7 @@ func (r *FailureCacheResolver) LogConfig(logger *logrus.Entry) {
 
 // Resolve answers request with the failure that the cache keeps for its query, and otherwise
 // with what the next resolver returns, which it keeps if it is a failure (RFC 9520 §2). Not
-// kept: a query that was given up before it was resolved, and a reply beyond keptReplySize.
+// kept: a query that was given up before it was resolved.
 func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	var (
 		key  string
@@ -356,7 +365,7 @@ func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Reque
 		if last != nil {
 			r.failures.resolved(key)
 		}
-	case errors.Is(err, context.Canceled), err == nil && response.Res.Len() > keptReplySize:
+	case errors.Is(err, context.Canceled):
 		// not kept
 	default:
 		if key == "" {

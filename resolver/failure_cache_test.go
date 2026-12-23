@@ -497,6 +497,22 @@ var _ = Describe("A resolution failure", func() {
 			}),
 			Entry("a flag that a query does not have", func(query *dns.Msg) { query.Truncated = true }),
 		)
+
+		It("has a bound: the records of a query in another form are in it as a digest", func() {
+			with := func(text string) func(query *dns.Msg) {
+				return func(query *dns.Msg) {
+					query.Ns = append(query.Ns, &dns.TXT{
+						Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeTXT, Class: dns.ClassINET},
+						Txt: []string{strings.Repeat(text, 250)},
+					})
+				}
+			}
+
+			one := named(failureOfUpstreams, "", nil, with("a"))
+
+			Expect(len(one)).Should(BeNumerically("<", 64))
+			Expect(named(failureOfUpstreams, "", nil, with("b"))).ShouldNot(Equal(one))
+		})
 	})
 
 	It("is kept as it was: what becomes of the reply on its way to the client does not change it", func(ctx context.Context) {
@@ -516,28 +532,37 @@ var _ = Describe("A resolution failure", func() {
 		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](again.Res)).Should(Equal(told))
 	})
 
-	It("is not kept when its reply is longer than a failure reply is", func(ctx context.Context) {
-		resolver, asked := overUDP(func(request *dns.Msg) *dns.Msg {
-			reply := new(dns.Msg).SetRcode(request, dns.RcodeRefused)
+	// RFC 9520 section 3.2: "the resolver MUST NOT send any corresponding outgoing queries until
+	// after the cache entries expire"
+	It("is kept without its extended errors when its reply is longer with them than every client takes",
+		func(ctx context.Context) {
+			resolver, asked := overUDP(func(request *dns.Msg) *dns.Msg {
+				reply := new(dns.Msg).SetRcode(request, dns.RcodeRefused)
 
-			// three: the text of each is 200 octets at most when it comes from an upstream
-			for range 3 {
-				util.AddEdns0Option(reply, &dns.EDNS0_EDE{
-					InfoCode: dns.ExtendedErrorCodeProhibited, ExtraText: strings.Repeat("no ", 63),
-				})
-			}
+				// three: the text of each is 200 octets at most when it comes from an upstream
+				for range 3 {
+					util.AddEdns0Option(reply, &dns.EDNS0_EDE{
+						InfoCode: dns.ExtendedErrorCodeProhibited, ExtraText: strings.Repeat("no ", 63),
+					})
+				}
 
-			return reply
+				return reply
+			})
+			sut, failures := keeping(ctx, false, resolver)
+
+			first, err := sut.Resolve(ctx, query())
+			Expect(err).Should(Succeed())
+			Expect(first.Res.Rcode).Should(Equal(dns.RcodeRefused))
+			Expect(first.Res.IsEdns0().Option).Should(HaveLen(3))
+
+			again, err := sut.Resolve(ctx, query())
+			Expect(err).Should(Succeed())
+			Expect(again.Res.Rcode).Should(Equal(dns.RcodeRefused))
+			Expect(again.Res.IsEdns0()).Should(BeNil())
+
+			Expect(asked()).Should(Equal(1))
+			Expect(keptFailures(failures)).Should(Equal(1))
 		})
-		sut, failures := keeping(ctx, false, resolver)
-
-		for range 2 {
-			Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
-		}
-
-		Expect(asked()).Should(Equal(2))
-		Expect(keptFailures(failures)).Should(BeZero())
-	})
 
 	It("is not kept for a query that was given up before it was resolved", func(ctx context.Context) {
 		next := &mockResolver{}

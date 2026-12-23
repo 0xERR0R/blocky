@@ -1241,9 +1241,11 @@ A query whose resolution failed is not asked again at once
 that were asked has an answer: they sent no reply (a timeout or an error), or a reply that reports a failure, such as
 SERVFAIL or REFUSED; or, with [DNSSEC validation](#dnssec-validation), when the answer failed validation. For the time
 of `caching.cacheTimeFailure` the same query gets what the failed one got, its RCODE and its extended DNS errors, and no
-upstream is asked. Each time the query fails again within a minute after that, with no answer in between, the time
-doubles, up to a minute, or up to `caching.cacheTimeFailure` if that is longer. So a name that fails costs the
-upstreams few queries, and a name that failed stays failed for up to that time after its upstream has recovered.
+upstream is asked. A failure reply that is longer than 512 octets with its extended DNS errors is kept without them: the
+same query then gets its RCODE alone. Each time the query fails again within a minute after that, with no answer in
+between, the time doubles, up to a minute, or up to `caching.cacheTimeFailure` if that is longer. So a name that fails
+costs the upstreams few queries, and a name that failed stays failed for up to that time after its upstream has
+recovered.
 
 `caching.cacheTimeFailure` is from 1s to 5m, the bounds of RFC 9520. A value outside of the bounds is not valid: Blocky
 logs a warning and uses the default. Failures are kept in every configuration, also with the cache of answers off
