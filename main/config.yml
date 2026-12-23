@@ -520,6 +520,14 @@ ecs:
   # optional: if the request contains a ecs option it will be forwarded to the upstream resolver
   forward: true
 
+# optional: EDNS options that are passed on between clients and upstreams, by option code.
+# Default: empty. An option goes no further than the next host unless its RFC sends it on or it is named here.
+edns:
+  # codes of options that have no RFC, for example a device identifier that a router adds for the upstream.
+  # A query that carries one of them is neither answered from the cache nor kept in it.
+  forwardOptions:
+    - 20292
+
 # optional: DNSSEC validation configuration
 # DNSSEC (Domain Name System Security Extensions) provides cryptographic authentication
 # of DNS data to protect against cache poisoning and man-in-the-middle attacks

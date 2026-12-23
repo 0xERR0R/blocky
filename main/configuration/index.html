@@ -1093,6 +1093,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#edns-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        EDNS options
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#special-use-domain-names" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2442,6 +2453,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#edns-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        EDNS options
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#special-use-domain-names" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3436,6 +3458,14 @@ editor autocomplete and validation (see <a href="#editor-support-and-validation"
 <span class="w">  </span><span class="nt">useAsClient</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <span class="w">  </span><span class="c1"># optional: if the request contains a ecs option it will be forwarded to the upstream resolver</span>
 <span class="w">  </span><span class="nt">forward</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+
+<span class="c1"># optional: EDNS options that are passed on between clients and upstreams, by option code.</span>
+<span class="c1"># Default: empty. An option goes no further than the next host unless its RFC sends it on or it is named here.</span>
+<span class="nt">edns</span><span class="p">:</span>
+<span class="w">  </span><span class="c1"># codes of options that have no RFC, for example a device identifier that a router adds for the upstream.</span>
+<span class="w">  </span><span class="c1"># A query that carries one of them is neither answered from the cache nor kept in it.</span>
+<span class="w">  </span><span class="nt">forwardOptions</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">20292</span>
 
 <span class="c1"># optional: DNSSEC validation configuration</span>
 <span class="c1"># DNSSEC (Domain Name System Security Extensions) provides cryptographic authentication</span>
@@ -5612,6 +5642,11 @@ Its queries are still answered and filtered as usual; they just aren't written t
 <p>For blocked queries the EDE extra text carries the same reason as the query log, including the matched group and rule
 (e.g. <code>BLOCKED CNAME (ads: *.docler.com)</code>), so a client that requests EDE information learns which denylist entry caused
 the block.</p>
+<p>The EDE code of Blocky is added beside the extended <abbr title="Domain Name System">DNS</abbr> errors that the reply of an upstream came with, which are
+<a href="#edns-options">passed on</a> with <code>upstream</code> at the start of their text: "Senders MAY include more than one EDE option"
+(<a href="https://www.rfc-editor.org/rfc/rfc8914#section-3">RFC 8914 §3</a>). So the answer of a
+<a href="#conditional-dns-resolution">conditional</a> upstream, or a <a href="#dns64">DNS64</a> answer, can have both. A failure reply of an
+upstream has only the upstream's.</p>
 <p>Configuration parameters:</p>
 <table>
 <thead>
@@ -5757,6 +5792,67 @@ with the scope of that answer, or scope 0 for a reply without an answer
 <span class="w">  </span><span class="nt">ipv6Mask</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">128</span>
 </code></pre></div>
 </div>
+<h2 id="edns-options">EDNS options</h2>
+<p>An EDNS option is between the two hosts of one message
+(<a href="https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1">RFC 6891 §6.1.1</a>). Blocky sends an option of a client's query
+on to an upstream, and passes an option of an upstream's reply on to the client, only where the RFC of the option has a
+resolver do so:</p>
+<ul>
+<li>DAU, DHU and N3U (<a href="https://www.rfc-editor.org/rfc/rfc6975#section-4.2">RFC 6975</a>) go to the upstream; with
+  <code>dnssec.validate</code> they go with what Blocky's own validator supports added to the client's list</li>
+<li>the key tag (<a href="https://www.rfc-editor.org/rfc/rfc8145#section-4.2">RFC 8145</a>) goes to the upstream with a DNSKEY query;
+  with <code>dnssec.validate</code> the key tags of Blocky's own trust anchors for that zone go beside a client's list that differs</li>
+<li>extended <abbr title="Domain Name System">DNS</abbr> errors (<a href="https://www.rfc-editor.org/rfc/rfc8914#section-3">RFC 8914</a>) go to the client, with <code>upstream</code>
+  at the start of their text, which tells them from Blocky's own, and with no more than 200 octets of text, as
+  Blocky's own have</li>
+</ul>
+<p>Every other option stays on its hop: <abbr title="Domain Name System">DNS</abbr> cookies, the <abbr title="Transmission Control Protocol">TCP</abbr> keepalive timeout, padding, NSID and the other options that
+have an RFC, and every option that has none, such as a vendor's or one for local use. The client subnet is not part of
+this rule: the <a href="#edns-client-subnet-options">ECS settings</a> decide about it. The OPT record of a reply is Blocky's own,
+with its payload size and the DO bit of the query.</p>
+<p>A setup that relies on an option without an RFC going through, for example a device identifier that a router adds for
+a filtering upstream, names its code:</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Mandatory</th>
+<th>Default value</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>edns.forwardOptions</td>
+<td>list of int</td>
+<td>no</td>
+<td>empty</td>
+<td>Codes of EDNS options without an RFC that go to an upstream with a client's query, and back to the client with the upstream's answer to it</td>
+</tr>
+</tbody>
+</table>
+<div class="admonition example">
+<p class="admonition-title">Example</p>
+<div class="highlight"><pre><span></span><code><span class="nt">edns</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">forwardOptions</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">20292</span>
+</code></pre></div>
+</div>
+<p>A query that carries an option that is named here is neither answered from the cache nor kept in it, as the upstream
+may answer by the value of the option. Where a router adds such an option to every query, nothing is cached for the
+clients behind it.</p>
+<p>A failure reply of an upstream passes on no option but its extended <abbr title="Domain Name System">DNS</abbr> errors, and a reply from the cache has no
+option of the upstream's: an OPT record is not cached
+(<a href="https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1">RFC 6891 §6.1.1</a>).</p>
+<p>A reply that would be longer than the client takes over <abbr title="User Datagram Protocol">UDP</abbr> goes without its extended <abbr title="Domain Name System">DNS</abbr> errors, Blocky's own too, and
+without an option that is named here: "servers SHOULD truncate messages by dropping EDE options before dropping other
+data from packets" (<a href="https://www.rfc-editor.org/rfc/rfc8914#section-3">RFC 8914 §3</a>). It has the TC bit set if it lost
+an extended <abbr title="Domain Name System">DNS</abbr> error, and the client that asks again over <abbr title="Transmission Control Protocol">TCP</abbr> gets them all. The loss of an option that is named here
+does not set it (<a href="https://www.rfc-editor.org/rfc/rfc2181#section-9">RFC 2181 §9</a>).</p>
+<p>An option that has an RFC cannot be named: Blocky does with it what its RFC says. The codes that are refused follow the
+<a href="https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml#dns-parameters-11">IANA registry</a>: when an option
+gets an RFC, a later release of Blocky refuses its code, and a configuration that names it has to drop it.</p>
 <h2 id="special-use-domain-names">Special Use Domain Names</h2>
 <p>SUDN (Special Use Domain Names) are always enabled by default as they are required by various RFCs.
 Some RFCs have optional recommendations, which are configurable as described below.
