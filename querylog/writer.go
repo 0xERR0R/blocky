@@ -1,7 +1,6 @@
 package querylog
 
 import (
-	"strings"
 	"time"
 
 	"github.com/0xERR0R/blocky/metrics"
@@ -11,33 +10,23 @@ import (
 )
 
 type LogEntry struct {
-	Start          time.Time
-	ClientIP       string
-	ClientNames    []string
-	DurationMs     int64
-	ResponseReason string
-	ResponseType   string
-	ResponseCode   string
-	QuestionType   string
-	QuestionName   string
-	Answer         string
-	BlockyInstance string
-	QueryWire      []byte
-	ResponseWire   []byte
-	QueryTime      time.Time
-	ResponseTime   time.Time
-	SocketProtocol model.RequestProtocol
-}
-
-// Transport returns the transport the query arrived on, in the lowercase form
-// the log targets render it in ("udp", "tcp", "tls", "http", "https", "http3", "api").
-//
-// Every target logs it unconditionally, like the client IP and the instance:
-// the transport is a property of how the query reached blocky, not of the
-// query's content, so queryLog.fields does not control it. dnstap renders it
-// as its own socket_protocol (UDP, TCP, DOT or DOH) instead.
-func (e *LogEntry) Transport() string {
-	return strings.ToLower(e.SocketProtocol.String())
+	Start             time.Time
+	ClientIP          string
+	ClientNames       []string
+	DurationMs        int64
+	ResponseReason    string
+	ResponseType      string
+	ResponseCode      string
+	QuestionType      string
+	QuestionName      string
+	Answer            string
+	BlockyInstance    string
+	QueryWire         []byte
+	ResponseWire      []byte
+	QueryTime         time.Time
+	ResponseTime      time.Time
+	SocketProtocol    model.RequestProtocol
+	RenderedTransport string
 }
 
 type Writer interface {

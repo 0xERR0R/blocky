@@ -494,6 +494,23 @@ var _ = Describe("QueryLoggingResolver", func() {
 				}
 				mockAnswer, _ = util.NewMsgWithAnswer("example.com.", 300, A, "123.122.121.120")
 			})
+
+			It("should log the transport when the transport field is selected", func() {
+				sut.cfg.Fields = []config.QueryLogField{config.QueryLogFieldTransport}
+
+				_, err := sut.Resolve(ctx, newRequestWithClient("example.com.", A, "192.168.178.25", "client1"))
+				Expect(err).Should(Succeed())
+
+				Eventually(func(g Gomega) {
+					csvLines, err := readCsv(tmpDir.JoinPath(
+						time.Now().Format("2006-01-02") + "_ALL.log"))
+
+					g.Expect(err).Should(Succeed())
+					g.Expect(csvLines).Should(HaveLen(1))
+					g.Expect(csvLines[0][11]).Should(Equal("udp"))
+				}, "1s").Should(Succeed())
+			})
+
 			It("should create one log file", func() {
 				By("request from client 1", func() {
 					Expect(sut.Resolve(ctx, newRequestWithClient("example.com.", A, "192.168.178.25", "client1"))).
@@ -524,8 +541,7 @@ var _ = Describe("QueryLoggingResolver", func() {
 						g.Expect(csvLines[0][7]).Should(Equal(""))
 						g.Expect(csvLines[0][8]).Should(Equal(""))
 						g.Expect(csvLines[0][9]).Should(Equal(""))
-						// transport is the last CSV column; the test request arrived on UDP
-						g.Expect(csvLines[0][11]).Should(Equal("udp"))
+						g.Expect(csvLines[0][11]).Should(Equal(""))
 					}, "1s").Should(Succeed())
 				})
 			})
@@ -556,6 +572,7 @@ var _ = Describe("QueryLoggingResolver", func() {
 				)
 
 				Expect(entry).ShouldNot(BeNil())
+				Expect(entry.SocketProtocol).Should(Equal(RequestProtocolUDP))
 				Expect(entry.ClientIP).Should(Equal("192.0.2.100"))
 				Expect(entry.ClientNames).Should(Equal([]string{
 					"client.example",

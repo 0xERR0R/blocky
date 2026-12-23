@@ -419,7 +419,7 @@ var _ = Describe("DatabaseWriter", func() {
 				writer = newDatabaseWriter(ctx, fixedDialect(sqliteDB), 7, time.Hour, config.QueryLogTypeSqlite)
 				db := connected(writer)
 
-				writer.Write(&LogEntry{Start: time.Now(), SocketProtocol: model.RequestProtocolHTTPS})
+				writer.Write(&LogEntry{Start: time.Now(), SocketProtocol: model.RequestProtocolHTTPS, RenderedTransport: "https"})
 				Expect(writer.Shutdown(ctx)).Should(Succeed())
 
 				var transport string

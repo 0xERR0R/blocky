@@ -40,11 +40,12 @@ var _ = Describe("LoggerWriter", func() {
 	Describe("LogEntryFields", func() {
 		It("should return log fields", func() {
 			entry := LogEntry{
-				ClientIP:       "ip",
-				DurationMs:     100,
-				QuestionType:   "qtype",
-				ResponseCode:   "rcode",
-				SocketProtocol: model.RequestProtocolUDP,
+				ClientIP:          "ip",
+				DurationMs:        100,
+				QuestionType:      "qtype",
+				ResponseCode:      "rcode",
+				SocketProtocol:    model.RequestProtocolUDP,
+				RenderedTransport: "udp",
 			}
 
 			fields := LogEntryFields(&entry)
@@ -58,11 +59,10 @@ var _ = Describe("LoggerWriter", func() {
 			Expect(fields).ShouldNot(HaveKey("client_names"))
 			Expect(fields).ShouldNot(HaveKey("question_name"))
 		})
-		It("should always include the transport, whatever else is set", func() {
-			// the zero-valued protocol renders as tcp
+		It("should omit the transport when it was not rendered", func() {
 			fields := LogEntryFields(&LogEntry{ClientIP: "ip"})
 
-			Expect(fields).Should(HaveKeyWithValue("transport", "tcp"))
+			Expect(fields).ShouldNot(HaveKey("transport"))
 		})
 	})
 

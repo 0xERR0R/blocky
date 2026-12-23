@@ -583,7 +583,7 @@ func (d *DatabaseWriter) Write(entry *LogEntry) {
 		Answer:        entry.Answer,
 		ResponseCode:  entry.ResponseCode,
 		Hostname:      entry.BlockyInstance,
-		Transport:     entry.Transport(),
+		Transport:     entry.RenderedTransport,
 	}
 
 	size := e.size()

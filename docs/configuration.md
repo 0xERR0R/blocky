@@ -1444,7 +1444,7 @@ The files have no header row, and every row has the same 12 tab-separated column
 | 9. Response type    | Blocky response type, e.g. `RESOLVED`, `CACHED` or `BLOCKED`; empty when `responseReason` logging is disabled    |
 | 10. Question type   | Queried record type, e.g. `A`, `AAAA`; empty when `question` logging is disabled                                 |
 | 11. Blocky instance | Hostname of the Blocky instance that answered the query                                                          |
-| 12. Transport       | Transport the query arrived on: `udp`, `tcp`, `tls`, `http`, `https`, `http3` or `api`                           |
+| 12. Transport       | Transport the query arrived on: `udp`, `tcp`, `tls`, `http`, `https`, `http3` or `api`; empty when `transport` logging is disabled |
 
 The `queryLog.fields` setting does not change the column count: a disabled field is logged as an empty or zero value.
 
@@ -1478,6 +1478,7 @@ Set `queryLog.target` to:
 
 You can choose which information from processed DNS request and response should be logged in the target system. You can define one or more of following fields:
 
+- `transport`: the transport the request arrived on: `udp`, `tcp`, `tls` (DNS over TLS), `http`, `https`, `http3` (DNS over HTTP/3), or `api` (for synthetic queries)
 - `clientIP`: origin IP address from the request
 - `clientName`: resolved client name(s) from the origins request
 - `responseReason`: reason for the response (e.g. from which upstream resolver), response type and code. For blocked
@@ -1487,16 +1488,15 @@ You can choose which information from processed DNS request and response should 
 - `question`: DNS question from the request
 - `duration`: request processing time in milliseconds
 
+The timestamp of the query and the hostname of the blocky instance are always logged, regardless of the `fields` setting.
+
 !!! hint
     If not defined, blocky will log all available information. The `fields` setting does not apply to the `dnstap` target.
 
 !!! note
-    The transport a query arrived on — `udp`, `tcp`, `tls` (DNS over TLS), `http`, `https` (DNS over HTTP(S)) or
-    `http3` (DNS over HTTP/3) — is logged unconditionally, like the instance; `fields` does not control it. Queries
-    issued through the local API/UI carry the custom transport label `api`. dnstap records the transport as its own
-    `socket_protocol`: DNS over TLS as `DOT`, DNS over HTTPS (including HTTP/3) as `DOH`, and plain DNS as
-    `UDP`/`TCP`. Plaintext HTTP is reported as `DOH` because the DNS message format is identical to RFC 8484 (DOH).
-    Synthetic API queries fall back to `TCP`.
+    dnstap records the transport as its own `socket_protocol`: DNS over TLS as `DOT`, DNS over HTTPS (including HTTP/3) as `DOH`,
+    and plain DNS as `UDP`/`TCP`. Plaintext HTTP is reported as `DOH` because the DNS message format is
+    identical to RFC 8484 (DOH). Synthetic API queries fall back to `TCP`.
 
 Configuration parameters:
 
@@ -1507,7 +1507,7 @@ Configuration parameters:
 | queryLog.logRetentionDays | int                                                                                  | no        | 0             | if > 0, deletes log files/database entries which are older than ... days; not used for dnstap   |
 | queryLog.creationAttempts | int                                                                                  | no        | 3             | Max attempts to create specific query log writer; an unreachable database is retried in the background instead (see [Database query log](#database-query-log)) |
 | queryLog.creationCooldown | duration format                                                                      | no        | 2s            | Time between the creation attempts                                                            |
-| queryLog.fields           | list enum (clientIP, clientName, responseReason, responseAnswer, question, duration) | no        | all           | which information should be logged; ignored for dnstap                                        |
+| queryLog.fields           | list enum (clientIP, clientName, responseReason, responseAnswer, question, duration, transport) | no        | all           | which information should be logged; ignored for dnstap                                        |
 | queryLog.flushInterval    | duration format                                                                      | no        | 30s           | Interval to write buffered entries in bulk to the database (mysql/postgresql/timescale/sqlite; also as soon as 1,000 are buffered) or dnstap socket batching |
 | queryLog.ignore.sudn      | bool                                                                                 | no        | false         | if true, queries answered as Special Use Domain Names (SUDN) are not logged                   |
 | queryLog.ignore.domains   | list of string                                                                       | no        |               | domains excluded from the query log; each entry is matched against the query name as an exact domain, a `*.wildcard`, or a `/regex/` (exact domains and wildcards are stored as hashes, see [Storage of entries](#storage-of-entries)) |
