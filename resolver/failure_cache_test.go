@@ -220,6 +220,29 @@ var _ = Describe("A resolution failure", func() {
 		Expect(asked()).Should(BeNumerically(">", tries))
 	})
 
+	It("that is no reply of an upstream that stays silent is waited for once while it is kept", func(ctx context.Context) {
+		// the answer comes when the query has been given up
+		server := NewMockUDPUpstreamServer().WithAnswerRR("example.com. 300 IN A 192.0.2.1").WithDelay(4 * timeout)
+		sut, _ := keeping(ctx, false, resolverFor(server.Start()))
+
+		start := time.Now()
+
+		_, err := sut.Resolve(ctx, query())
+		Expect(err).Should(HaveOccurred())
+		Expect(time.Since(start)).Should(BeNumerically(">=", timeout))
+
+		tries := server.GetCallCount()
+		Expect(tries).Should(BeNumerically(">", 0))
+
+		start = time.Now()
+
+		_, again := sut.Resolve(ctx, query())
+		Expect(again).Should(MatchError(err))
+		Expect(again).Should(MatchError(ContainSubstring("not tried again yet")))
+		Expect(time.Since(start)).Should(BeNumerically("<", timeout))
+		Expect(server.GetCallCount()).Should(Equal(tries))
+	})
+
 	It("ends when the upstream has an answer after the time for which it is kept", func(ctx context.Context) {
 		var recovered atomic.Bool
 
