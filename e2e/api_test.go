@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"time"
 
 	. "github.com/0xERR0R/blocky/helpertest"
 	"github.com/0xERR0R/blocky/util"
@@ -61,13 +60,13 @@ var _ = Describe("API endpoints", func() {
 				})
 
 				By("verifying response is served from cache (TTL decreased)", func() {
-					time.Sleep(2 * time.Second)
-
 					msg := util.NewMsgWithQuestion("cached.example.com.", A)
-					resp, err := doDNSRequest(ctx, blocky, msg)
-					Expect(err).Should(Succeed())
-					Expect(resp.Answer).Should(HaveLen(1))
-					Expect(resp.Answer[0].Header().Ttl).Should(BeNumerically("<", 300))
+					Eventually(func(g Gomega) {
+						resp, err := doDNSRequest(ctx, blocky, msg)
+						g.Expect(err).Should(Succeed())
+						g.Expect(resp.Answer).Should(HaveLen(1))
+						g.Expect(resp).Should(HaveTTL(BeNumerically("<", 300)))
+					}, "5s", "100ms").Should(Succeed())
 				})
 
 				By("flushing cache via API", func() {
@@ -82,7 +81,7 @@ var _ = Describe("API endpoints", func() {
 					resp, err := doDNSRequest(ctx, blocky, msg)
 					Expect(err).Should(Succeed())
 					Expect(resp.Answer).Should(HaveLen(1))
-					Expect(resp.Answer[0].Header().Ttl).Should(BeNumerically(">=", 295))
+					Expect(resp).Should(HaveTTL(BeNumerically("==", 300)))
 				})
 			})
 		})

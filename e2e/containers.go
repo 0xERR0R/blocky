@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,7 +33,7 @@ const (
 	postgresImage     = "postgres:15.2-alpine"
 	timescaleImage    = "timescale/timescaledb:latest-pg15"
 	mariaDBImage      = "mariadb:11"
-	mokaImage         = "ghcr.io/0xerr0r/dns-mokka:0.4.0"
+	mokaImage         = "ghcr.io/0xerr0r/dns-mokka:0.5.0"
 	staticServerImage = "halverneus/static-file-server:latest"
 	nginxImage        = "nginx:1.27-alpine"
 	blockyImage       = "blocky-e2e"
@@ -66,12 +67,12 @@ func createDNSMokkaContainer(ctx context.Context, alias string, e2eNet *testcont
 		mokaRules[fmt.Sprintf("MOKKA_RULE_%d", i)] = rule
 	}
 
-	// Only the readiness probe needs a host port. Blocky uses the Docker network for DNS.
+	// Blocky reaches DNS-Mokka over the test network. Wait for both listeners
+	// without publishing a host port or probing for a shell in the scratch image.
 	req := testcontainers.ContainerRequest{
-		Image:        mokaImage,
-		ExposedPorts: []string{"53/tcp"},
-		WaitingFor:   wait.ForListeningPort("53/tcp"),
-		Env:          mokaRules,
+		Image:      mokaImage,
+		Env:        mokaRules,
+		WaitingFor: wait.ForLog("DNS-Mokka ready").WithStartupTimeout(startupTimeout),
 	}
 
 	return startContainerWithNetwork(ctx, req, alias, e2eNet)
@@ -278,7 +279,7 @@ func buildBlockyContainerRequest(confFile string) testcontainers.ContainerReques
 
 	req := testcontainers.ContainerRequest{
 		Image:        image,
-		ExposedPorts: []string{"53/tcp", "53/udp", "4000/tcp", "4000/udp"},
+		ExposedPorts: []string{"53/tcp"},
 		Files: []testcontainers.ContainerFile{
 			{
 				HostFilePath:      confFile,
@@ -330,6 +331,16 @@ func createBlockyContainerInternal(ctx context.Context, e2eNet *testcontainers.D
 	}
 
 	req := buildBlockyContainerRequest(confFile)
+	// Host-side DNS queries use TCP. Publish the web test port only for
+	// fixtures that listen on it; proxies reach Blocky over the test network.
+	if slices.Contains(cfg.Ports.HTTP, ":4000") || slices.Contains(cfg.Ports.HTTPS, ":4000") {
+		req.ExposedPorts = append(req.ExposedPorts, "4000/tcp")
+	}
+
+	if cfg.HTTP3.Enable {
+		req.ExposedPorts = append(req.ExposedPorts, "4000/udp")
+	}
+
 	req.Files = append(req.Files, extraFiles...)
 
 	if len(binds) > 0 {

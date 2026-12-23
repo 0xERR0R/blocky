@@ -13,6 +13,7 @@ import (
 	"github.com/0xERR0R/blocky/log"
 	. "github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/creasty/defaults"
 
 	"github.com/miekg/dns"
@@ -20,6 +21,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/types"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -1083,6 +1085,57 @@ var _ = Describe("CachingResolver", func() {
 			Entry("class CH", func(req *dns.Msg) { req.Question[0].Qclass = dns.ClassCHAOS }),
 			Entry("RD flag clear", func(req *dns.Msg) { req.RecursionDesired = false }),
 		)
+	})
+
+	Describe("A query with an EDNS option without an RFC should not use the cache", func() {
+		BeforeEach(func() {
+			mockAnswer, _ = util.NewMsgWithAnswer("example.com.", 300, A, "192.0.2.1")
+		})
+
+		// Such an option is on a query because edns.forwardOptions names it, and an upstream may
+		// answer by its value, as a filter does that knows each device behind a router
+		It("is passed on for every value of the option, and its response is not cached", func() {
+			device := func(id byte) *Request {
+				request := newRequest("example.com.", A)
+				request.Req.SetEdns0(1232, false)
+				request.Req.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{id}}}
+
+				return request
+			}
+
+			By("two devices", func() {
+				Expect(sut.Resolve(ctx, device(1))).Should(HaveResponseType(ResponseTypeRESOLVED))
+				Expect(sut.Resolve(ctx, device(2))).Should(HaveResponseType(ResponseTypeRESOLVED))
+
+				Expect(m.Calls).Should(HaveLen(2))
+			})
+
+			By("a query without the option, whose response is cached", func() {
+				Expect(sut.Resolve(ctx, newRequest("example.com.", A))).Should(HaveResponseType(ResponseTypeRESOLVED))
+				Expect(sut.Resolve(ctx, newRequest("example.com.", A))).Should(HaveResponseType(ResponseTypeCACHED))
+
+				Expect(m.Calls).Should(HaveLen(3))
+			})
+
+			By("the first device again", func() {
+				Expect(sut.Resolve(ctx, device(1))).Should(HaveResponseType(ResponseTypeRESOLVED))
+
+				Expect(m.Calls).Should(HaveLen(4))
+			})
+		})
+
+		It("answers a query with an option that has an RFC from the cache", func() {
+			withDAU := func() *Request {
+				request := newRequest("example.com.", A)
+				request.Req.SetEdns0(1232, false)
+				request.Req.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_DAU{Code: dns.EDNS0DAU, AlgCode: []uint8{dns.ED25519}}}
+
+				return request
+			}
+
+			Expect(sut.Resolve(ctx, withDAU())).Should(HaveResponseType(ResponseTypeRESOLVED))
+			Expect(sut.Resolve(ctx, withDAU())).Should(HaveResponseType(ResponseTypeCACHED))
+		})
 	})
 
 	Describe("A request that is asked again should not be answered from the cache", func() {
@@ -2159,6 +2212,47 @@ var _ = Describe("CachingResolver", func() {
 			sut.FlushCaches(ctx)
 
 			Expect(totalCacheCount).Should(Receive(Equal(0)))
+		})
+
+		It("should publish the new cache size when another instance flushes its cache", func() {
+			const channel = "test_sync"
+
+			srv, err := miniredis.Run()
+			Expect(err).Should(Succeed())
+			DeferCleanup(srv.Close)
+
+			client := goredis.NewClient(&goredis.Options{Addr: srv.Addr()})
+			DeferCleanup(client.Close)
+
+			share := func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
+				return cache.NewRedisExpiringByteCache(ctx, inner, client,
+					cache.RedisOptions[[]byte]{Prefix: "test:", Channel: channel})
+			}
+
+			sut, err = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, share)
+			Expect(err).Should(Succeed())
+			sut.Next(m)
+
+			// The other instance publishes no sizes, as both would publish on the bus of this process
+			other, err := newCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, share, false)
+			Expect(err).Should(Succeed())
+			other.Next(m)
+
+			Eventually(func() int {
+				return srv.PubSubNumSub(channel)[channel]
+			}).WithTimeout(3 * time.Second).Should(Equal(2))
+
+			Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
+				Should(HaveResponseType(ResponseTypeRESOLVED))
+
+			totalCacheCount := make(chan int, 1)
+			_ = Bus().SubscribeOnce(CachingResultCacheChanged, func(d int) {
+				totalCacheCount <- d
+			})
+
+			other.FlushCaches(ctx)
+
+			Eventually(totalCacheCount).WithTimeout(3 * time.Second).Should(Receive(Equal(0)))
 		})
 	})
 

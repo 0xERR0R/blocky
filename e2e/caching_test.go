@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"context"
-	"time"
 
 	. "github.com/0xERR0R/blocky/helpertest"
 	"github.com/0xERR0R/blocky/util"
@@ -141,22 +140,15 @@ var _ = Describe("Caching configuration tests", func() {
 					for range 5 {
 						Expect(doDNSRequest(ctx, blocky, msg)).
 							Should(BeDNSRecord("prefetch.com.", A, "9.8.7.6"))
-						time.Sleep(500 * time.Millisecond) // Space out queries for prefetch detection
 					}
 				})
 
-				By("Wait for TTL to decrease below prefetch threshold (3s)", func() {
-					Eventually(func() uint32 {
+				By("Wait for the cached TTL to decrease to 3s or less", func() {
+					Eventually(func(g Gomega) {
 						resp, err := doDNSRequest(ctx, blocky, msg)
-						if err != nil {
-							return 999
-						}
-						if len(resp.Answer) > 0 {
-							return resp.Answer[0].Header().Ttl
-						}
-
-						return 999
-					}, "5s", "200ms").Should(BeNumerically("<=", 3))
+						g.Expect(err).Should(Succeed())
+						g.Expect(resp).Should(HaveTTL(BeNumerically("<=", 3)))
+					}, "5s", "200ms").Should(Succeed())
 				})
 
 				By("Terminate upstream to verify prefetch occurred", func() {

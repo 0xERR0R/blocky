@@ -563,7 +563,7 @@ rateLimit:
     - 192.168.0.0/16
 ```
 
-The limiter is a **token bucket** per client. Tokens refill at `rate` per second, capped at `burst`. Each query consumes one token. When the bucket is empty, the query is dropped.
+The limiter is a **token bucket** per client. Tokens refill at `rate` per second, capped at `burst`. Each query that reaches the resolver chain consumes one token (a message refused before it takes none: see [Queries that Blocky refuses](#queries-that-blocky-refuses)). When the bucket is empty, the query is dropped.
 
 - `rate` is the long-run sustained limit in queries/second.
 - `burst` is the bucket capacity — how many queries an idle client may spend at once before being throttled to `rate`. Optional; defaults to `rate × 2` if omitted or set to 0.
@@ -1637,6 +1637,12 @@ For blocked queries the EDE extra text carries the same reason as the query log,
 (e.g. `BLOCKED CNAME (ads: *.docler.com)`), so a client that requests EDE information learns which denylist entry caused
 the block.
 
+The EDE code of Blocky is added beside the extended DNS errors that the reply of an upstream came with, which are
+[passed on](#edns-options) with `upstream` at the start of their text: "Senders MAY include more than one EDE option"
+([RFC 8914 §3](https://www.rfc-editor.org/rfc/rfc8914#section-3)). So the answer of a
+[conditional](#conditional-dns-resolution) upstream, or a [DNS64](#dns64) answer, can have both. A failure reply of an
+upstream has only the upstream's.
+
 Configuration parameters:
 
 | Parameter  | Type | Mandatory | Default value | Description                                         |
@@ -1700,6 +1706,12 @@ that a name has: when a full cache drops that list before the answers, the name 
 cache never more than its limit. Prefetching renews an answer with the subnet that it was asked for with, and
 counts the queries that each subnet's answer is given to on their own (`caching.prefetchThreshold`).
 
+An upstream can refuse a query for its client subnet (REFUSED), for example for a prefix that is longer than it takes.
+Blocky then asks that upstream again with an ECS option that has no address, a prefix length of 0
+([RFC 7871 §7.1.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.3)), so that the upstream adds no subnet of
+Blocky's own address either. The answer is one for the queries with that very subnet: for another subnet the upstream
+is asked with it.
+
 A reply of an upstream whose ECS option names another subnet than its query had is not taken
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)), and neither is one with more than one ECS
 option to a query that has the option, or one to any query with more than one OPT record or with an OPT record
@@ -1736,6 +1748,59 @@ with the scope of that answer, or scope 0 for a reply without an answer
       ipv4Mask: 32
       ipv6Mask: 128
     ```
+
+## EDNS options
+
+An EDNS option is between the two hosts of one message
+([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)). Blocky sends an option of a client's query
+on to an upstream, and passes an option of an upstream's reply on to the client, only where the RFC of the option has a
+resolver do so:
+
+- DAU, DHU and N3U ([RFC 6975](https://www.rfc-editor.org/rfc/rfc6975#section-4.2)) go to the upstream; with
+  `dnssec.validate` they go with what Blocky's own validator supports added to the client's list
+- the key tag ([RFC 8145](https://www.rfc-editor.org/rfc/rfc8145#section-4.2)) goes to the upstream with a DNSKEY query;
+  with `dnssec.validate` the key tags of Blocky's own trust anchors for that zone go beside a client's list that differs
+- extended DNS errors ([RFC 8914](https://www.rfc-editor.org/rfc/rfc8914#section-3)) go to the client, with `upstream`
+  at the start of their text, which tells them from Blocky's own, and with no more than 200 octets of text, as
+  Blocky's own have
+
+Every other option stays on its hop: DNS cookies, the TCP keepalive timeout, padding, NSID and the other options that
+have an RFC, and every option that has none, such as a vendor's or one for local use. The client subnet is not part of
+this rule: the [ECS settings](#edns-client-subnet-options) decide about it. The OPT record of a reply is Blocky's own,
+with its payload size and the DO bit of the query.
+
+A setup that relies on an option without an RFC going through, for example a device identifier that a router adds for
+a filtering upstream, names its code:
+
+| Parameter           | Type        | Mandatory | Default value | Description                                                                                                                                |
+| ------------------- | ----------- | --------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| edns.forwardOptions | list of int | no        | empty         | Codes of EDNS options without an RFC that go to an upstream with a client's query, and back to the client with the upstream's answer to it |
+
+!!! example
+
+    ```yaml
+    edns:
+      forwardOptions:
+        - 20292
+    ```
+
+A query that carries an option that is named here is neither answered from the cache nor kept in it, as the upstream
+may answer by the value of the option. Where a router adds such an option to every query, nothing is cached for the
+clients behind it.
+
+A failure reply of an upstream passes on no option but its extended DNS errors, and a reply from the cache has no
+option of the upstream's: an OPT record is not cached
+([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)).
+
+A reply that would be longer than the client takes over UDP goes without its extended DNS errors, Blocky's own too, and
+without an option that is named here: "servers SHOULD truncate messages by dropping EDE options before dropping other
+data from packets" ([RFC 8914 §3](https://www.rfc-editor.org/rfc/rfc8914#section-3)). It has the TC bit set if it lost
+an extended DNS error, and the client that asks again over TCP gets them all. The loss of an option that is named here
+does not set it ([RFC 2181 §9](https://www.rfc-editor.org/rfc/rfc2181#section-9)).
+
+An option that has an RFC cannot be named: Blocky does with it what its RFC says. The codes that are refused follow the
+[IANA registry](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml#dns-parameters-11): when an option
+gets an RFC, a later release of Blocky refuses its code, and a configuration that names it has to drop it.
 
 ## Special Use Domain Names
 
@@ -2287,6 +2352,9 @@ DNS64 adds overhead to DNS resolution:
 
 A query that Blocky does not serve is refused, on every listener, with the RCODE that says why:
 
+- NOTIMP for a NOTIFY, which Blocky does not implement
+  ([RFC 1996 §3.12](https://www.rfc-editor.org/rfc/rfc1996#section-3.12))
+- FORMERR for a query without a question
 - FORMERR for a query with more than one OPT record
   ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1))
 - BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
@@ -2296,9 +2364,17 @@ A query that Blocky does not serve is refused, on every listener, with the RCODE
   ([RFC 6891 §6.1.2](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.2),
   [§7](https://www.rfc-editor.org/rfc/rfc6891#section-7))
 
-Such a query is not resolved, and no upstream is asked for it. It takes a token of the
-[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given
-above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+Such a query is not resolved: no upstream is asked for its name. It takes a token of the
+[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. It is refused below
+the [client name lookup](#client-name-lookup), so that the statistics have it under the name of its client: with
+`clientLookup.upstream` set, it waits for the reverse lookup of its address whenever Blocky does not hold that name,
+unless the rate limit drops it. Its reply has the question of the query, where it has one, and Blocky's own OPT record
+for a query with one. It is given above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+
+A message that is refused from its header, or that cannot be read, gets its reply, if any, before all of that, with or
+without a question: one whose header announces more than one question, more than one answer or authority record or
+more than two additional records, or one with another opcode than QUERY and NOTIFY. It takes no token of the rate
+limit and is not in the statistics.
 
 ## Healthcheck
 

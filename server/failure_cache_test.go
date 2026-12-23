@@ -23,6 +23,8 @@ func briefFailures(cfg *config.Config) (wait func()) {
 
 var _ = Describe("Server with an upstream that cannot resolve a query", func() {
 	why := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited}
+	// what the client is told of it: the error, with its source in the text (RFC 8914 section 3)
+	told := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited, ExtraText: "upstream"}
 
 	// refusing returns an upstream that answers every query with REFUSED and an extended DNS error
 	refusing := func() *resolver.MockUDPUpstreamServer {
@@ -56,7 +58,7 @@ var _ = Describe("Server with an upstream that cannot resolve a query", func() {
 			Expect(r.Rcode).Should(Equal(dns.RcodeRefused))
 			Expect(r.Id).Should(Equal(q.Id))
 			Expect(r.Question).Should(Equal(q.Question))
-			Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(Equal(why))
+			Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(Equal(told))
 		}
 
 		Expect(upstream.GetCallCount() - started).Should(Equal(1))
@@ -100,7 +102,7 @@ var _ = Describe("Server with an upstream that cannot resolve a query", func() {
 
 			Expect(r.Rcode).Should(Equal(dns.RcodeRefused))
 			Expect(r.Answer).Should(BeEmpty())
-			Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(Equal(why))
+			Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(Equal(told))
 		}
 
 		Expect(upstream.GetCallCount() - started).Should(Equal(1))

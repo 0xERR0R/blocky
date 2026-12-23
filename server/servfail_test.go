@@ -18,6 +18,8 @@ var _ = Describe("Server with an upstream that answers SERVFAIL", func() {
 	const later = 150 * time.Millisecond
 
 	ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}
+	// what the client is told of it: the error, with its source in the text (RFC 8914 section 3)
+	told := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: "upstream"}
 
 	// failing returns an upstream that answers every query with SERVFAIL and an extended DNS
 	// error, after the time that delay holds
@@ -82,7 +84,7 @@ var _ = Describe("Server with an upstream that answers SERVFAIL", func() {
 		Expect(r.Id).Should(Equal(q.Id))
 		Expect(r.Question).Should(Equal(q.Question))
 		Expect(r.Answer).Should(BeEmpty())
-		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(Equal(ede))
+		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(Equal(told))
 	}
 
 	// expectUpstreamFailure expects r to be the SERVFAIL that the upstream answered the query q with
@@ -91,7 +93,7 @@ var _ = Describe("Server with an upstream that answers SERVFAIL", func() {
 		Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
 		Expect(r.Id).Should(Equal(q.Id))
 		Expect(r.Question).Should(Equal(q.Question))
-		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(Equal(ede))
+		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](r)).Should(Equal(told))
 	}
 
 	It("passes on the SERVFAIL that the upstream answers the client's query with", func(ctx context.Context) {

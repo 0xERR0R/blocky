@@ -508,36 +508,21 @@ var _ = Describe("The reply to a client", func() {
 			Entry("for the name of the health check", config.ECS{}, "healthcheck.blocky.", one, other),
 		)
 
-		// The DNS library answers a query without a question, or with two, before the server gets
-		// it. Where the server forms that reply itself, it reads no subnet option of such a query
-		// either: the query check, which is not asked then, would refuse it.
-		DescribeTable("gets none of them back in the server's own FORMERR for its question count",
-			func(ctx context.Context, questions int) {
-				s := &Server{
-					queryResolver: resolver.NewMockChainedResolver(GinkgoT()),
-					cfg:           &config.Config{Upstreams: config.Upstreams{Timeout: config.Duration(time.Second)}},
-				}
+		// A query without a question is refused for that, and so is one that has a single subnet
+		// option: no option of a query that is refused is read.
+		It("is not given back in the FORMERR for a query without a question", func(ctx context.Context) {
+			send := serveUDP(ctx, testConfig(forSubnets().Start()))
 
-				q := new(dns.Msg)
-				for range questions {
-					q.Question = append(q.Question, dns.Question{Name: "www.example.net.", Qtype: dns.TypeA, Qclass: dns.ClassINET})
-				}
+			q := new(dns.Msg)
+			q.SetEdns0(1232, false)
+			q.IsEdns0().Option = []dns.EDNS0{one}
 
-				q.SetEdns0(1232, false)
-				q.IsEdns0().Option = []dns.EDNS0{one, other}
+			r := send(q)
 
-				w := new(recordingWriter)
-
-				ctx, request := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolUDP, q)
-				s.handleReq(ctx, request, w)
-
-				Expect(w.reply.Rcode).Should(Equal(dns.RcodeFormatError))
-				Expect(w.reply.Extra).Should(HaveLen(1))
-				Expect(w.reply.IsEdns0().Option).Should(BeEmpty())
-			},
-			Entry("without a question", 0),
-			Entry("with two questions", 2),
-		)
+			Expect(r.Rcode).Should(Equal(dns.RcodeFormatError))
+			Expect(r.Extra).Should(HaveLen(1))
+			Expect(r.IsEdns0().Option).Should(BeEmpty())
+		})
 	})
 
 	// Where an ECS setting keeps the client's option from the upstream, the query goes without

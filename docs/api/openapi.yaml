@@ -338,6 +338,9 @@ components:
           description: Start of the hour bucket. UTC (RFC 3339).
         queries:
           type: integer
+        cached:
+          type: integer
+          description: Answers from the cache in this hour, same definition as summary.cached.
         blocked:
           type: integer
           description: Real blocks in this hour, same definition as summary.blocked.
@@ -347,6 +350,7 @@ components:
       required:
         - hour
         - queries
+        - cached
         - blocked
         - filtered
     api.ListCounts:

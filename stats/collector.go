@@ -70,6 +70,7 @@ type Summary struct {
 type HourPoint struct {
 	Hour     time.Time
 	Queries  int
+	Cached   int
 	Blocked  int
 	Filtered int
 }
@@ -516,12 +517,12 @@ func perHour(buckets []*bucket) []HourPoint {
 	points := make([]HourPoint, 0, len(buckets))
 	for _, b := range buckets {
 		// Derive the point from the same function that builds the window summary, so the
-		// two can never disagree on what counts as blocked or filtered: a category added
-		// to categorize() lands in both at once, with no second switch to keep in step.
+		// two can never disagree on what counts as cached, blocked or filtered: a category
+		// added to categorize() lands in both at once, with no second switch to keep in step.
 		s := curatedSummary(b.byResponseType, b.dropped, b.errors, b.durationSumMs)
 
 		points = append(points, HourPoint{
-			Hour: b.hourStart, Queries: s.Queries, Blocked: s.Blocked, Filtered: s.Filtered,
+			Hour: b.hourStart, Queries: s.Queries, Cached: s.Cached, Blocked: s.Blocked, Filtered: s.Filtered,
 		})
 	}
 

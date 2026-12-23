@@ -101,7 +101,12 @@ func newCachingResolver(ctx context.Context,
 	}
 
 	configureCaches(ctx, c, &cfg)
-	c.subnets = &subnetCache{ExpiringCache: c.resultCache}
+	c.subnets = &subnetCache{
+		ExpiringCache: c.resultCache,
+		onClear: func(newSize int) {
+			c.publishMetricsIfEnabled(evt.CachingResultCacheChanged, newSize)
+		},
+	}
 	c.resultCache = c.subnets
 
 	compiledExclusions, err := cfg.CompileExclude()
@@ -389,6 +394,12 @@ func (r *CachingResolver) isRequestCacheable(request *model.Request) bool {
 		slices.ContainsFunc(request.Req.Question, otherClass) {
 		return false
 	}
+	// A query has an option without an RFC only where edns.forwardOptions names it, for an upstream
+	// that may answer by its value, which no entry is kept by: such a query is passed on as well.
+	withoutRFC := func(option dns.EDNS0) bool { return !util.HasEdns0OptionRFC(option.Option()) }
+	if opt := request.Req.IsEdns0(); opt != nil && slices.ContainsFunc(opt.Option, withoutRFC) {
+		return false
+	}
 	// don't cache response if name ends with any exclution
 	return !questionsMatchAnyExcludedElement(request.Req.Question, r.compiledExclusions)
 }
@@ -565,5 +576,4 @@ func (r *CachingResolver) FlushCaches(ctx context.Context) {
 
 	logger.Debug("flush caches")
 	r.resultCache.Clear()
-	r.publishMetricsIfEnabled(evt.CachingResultCacheChanged, r.resultCache.TotalCount())
 }

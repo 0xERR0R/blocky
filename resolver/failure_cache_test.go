@@ -27,6 +27,8 @@ import (
 // and with and without validation.
 var _ = Describe("A resolution failure", func() {
 	why := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited, ExtraText: "not for you"}
+	// what a client is told of it: the error, with its source in the text (RFC 8914 section 3)
+	told := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeProhibited, ExtraText: "upstream: not for you"}
 
 	// refusing answers a query with REFUSED and an extended DNS error
 	refusing := func(request *dns.Msg) *dns.Msg {
@@ -146,7 +148,7 @@ var _ = Describe("A resolution failure", func() {
 				Expect(err).Should(Succeed())
 				Expect(resp).Should(HaveReturnCode(dns.RcodeRefused))
 				Expect(resp.Res.Id).Should(Equal(request.Req.Id))
-				Expect(util.GetEdns0Option[*dns.EDNS0_EDE](resp.Res)).Should(Equal(why))
+				Expect(util.GetEdns0Option[*dns.EDNS0_EDE](resp.Res)).Should(Equal(told))
 
 				// the first is the reply of the upstream, the others come from blocky's memory
 				if n == 0 {
@@ -511,15 +513,19 @@ var _ = Describe("A resolution failure", func() {
 		again, err := sut.Resolve(ctx, query())
 		Expect(err).Should(Succeed())
 		Expect(again.Res.Rcode).Should(Equal(dns.RcodeRefused))
-		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](again.Res)).Should(Equal(why))
+		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](again.Res)).Should(Equal(told))
 	})
 
 	It("is not kept when its reply is longer than a failure reply is", func(ctx context.Context) {
 		resolver, asked := overUDP(func(request *dns.Msg) *dns.Msg {
 			reply := new(dns.Msg).SetRcode(request, dns.RcodeRefused)
-			util.SetEdns0Option(reply, &dns.EDNS0_EDE{
-				InfoCode: dns.ExtendedErrorCodeProhibited, ExtraText: strings.Repeat("no ", 200),
-			})
+
+			// three: the text of each is 200 octets at most when it comes from an upstream
+			for range 3 {
+				util.AddEdns0Option(reply, &dns.EDNS0_EDE{
+					InfoCode: dns.ExtendedErrorCodeProhibited, ExtraText: strings.Repeat("no ", 63),
+				})
+			}
 
 			return reply
 		})
