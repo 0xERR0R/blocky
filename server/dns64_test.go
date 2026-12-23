@@ -98,6 +98,8 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 	)
 
 	ede := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError}
+	// what the client is told of it: the error, with its source in the text (RFC 8914 section 3)
+	told := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: "upstream"}
 
 	// resolve returns an AAAA query for name and the response of a server to it. The upstream
 	// of the server refuses AAAA queries and answers the A query for a name that says so with
@@ -182,7 +184,7 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 		Expect(r.Rcode).Should(Equal(dns.RcodeServerFailure))
 		Expect(r.Question).Should(Equal(q.Question))
 		Expect(r.Id).Should(Equal(q.Id))
-		Expect(r.IsEdns0().Option).Should(ContainElement(ede))
+		Expect(r.IsEdns0().Option).Should(ContainElement(told))
 	})
 
 	// The bootstrap server has the IPv4 address of the upstream, and a SERVFAIL for its IPv6
@@ -203,7 +205,7 @@ var _ = Describe("DNS64 chain with an upstream that is given by name", func() {
 			Expect(r.Question).Should(Equal(q.Question))
 			Expect(r.Id).Should(Equal(q.Id))
 			Expect(r.Answer).Should(BeEmpty())
-			Expect(r.IsEdns0().Option).Should(ContainElement(ede))
+			Expect(r.IsEdns0().Option).Should(ContainElement(told))
 		},
 		Entry("before the upstream answers", bootstrapThenUpstream),
 		Entry("after the upstream answered", upstreamThenBootstrap),

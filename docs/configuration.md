@@ -1605,6 +1605,12 @@ For blocked queries the EDE extra text carries the same reason as the query log,
 (e.g. `BLOCKED CNAME (ads: *.docler.com)`), so a client that requests EDE information learns which denylist entry caused
 the block.
 
+The EDE code of Blocky is added beside the extended DNS errors that the reply of an upstream came with, which are
+[passed on](#edns-options) with `upstream` at the start of their text: "Senders MAY include more than one EDE option"
+([RFC 8914 §3](https://www.rfc-editor.org/rfc/rfc8914#section-3)). So the answer of a
+[conditional](#conditional-dns-resolution) upstream, or a [DNS64](#dns64) answer, can have both. A failure reply of an
+upstream has only the upstream's.
+
 Configuration parameters:
 
 | Parameter  | Type | Mandatory | Default value | Description                                         |
@@ -1710,6 +1716,59 @@ with the scope of that answer, or scope 0 for a reply without an answer
       ipv4Mask: 32
       ipv6Mask: 128
     ```
+
+## EDNS options
+
+An EDNS option is between the two hosts of one message
+([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)). Blocky sends an option of a client's query
+on to an upstream, and passes an option of an upstream's reply on to the client, only where the RFC of the option has a
+resolver do so:
+
+- DAU, DHU and N3U ([RFC 6975](https://www.rfc-editor.org/rfc/rfc6975#section-4.2)) go to the upstream; with
+  `dnssec.validate` they go with what Blocky's own validator supports added to the client's list
+- the key tag ([RFC 8145](https://www.rfc-editor.org/rfc/rfc8145#section-4.2)) goes to the upstream with a DNSKEY query;
+  with `dnssec.validate` the key tags of Blocky's own trust anchors for that zone go beside a client's list that differs
+- extended DNS errors ([RFC 8914](https://www.rfc-editor.org/rfc/rfc8914#section-3)) go to the client, with `upstream`
+  at the start of their text, which tells them from Blocky's own, and with no more than 200 octets of text, as
+  Blocky's own have
+
+Every other option stays on its hop: DNS cookies, the TCP keepalive timeout, padding, NSID and the other options that
+have an RFC, and every option that has none, such as a vendor's or one for local use. The client subnet is not part of
+this rule: the [ECS settings](#edns-client-subnet-options) decide about it. The OPT record of a reply is Blocky's own,
+with its payload size and the DO bit of the query.
+
+A setup that relies on an option without an RFC going through, for example a device identifier that a router adds for
+a filtering upstream, names its code:
+
+| Parameter           | Type        | Mandatory | Default value | Description                                                                                                                                |
+| ------------------- | ----------- | --------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| edns.forwardOptions | list of int | no        | empty         | Codes of EDNS options without an RFC that go to an upstream with a client's query, and back to the client with the upstream's answer to it |
+
+!!! example
+
+    ```yaml
+    edns:
+      forwardOptions:
+        - 20292
+    ```
+
+A query that carries an option that is named here is neither answered from the cache nor kept in it, as the upstream
+may answer by the value of the option. Where a router adds such an option to every query, nothing is cached for the
+clients behind it.
+
+A failure reply of an upstream passes on no option but its extended DNS errors, and a reply from the cache has no
+option of the upstream's: an OPT record is not cached
+([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)).
+
+A reply that would be longer than the client takes over UDP goes without its extended DNS errors, Blocky's own too, and
+without an option that is named here: "servers SHOULD truncate messages by dropping EDE options before dropping other
+data from packets" ([RFC 8914 §3](https://www.rfc-editor.org/rfc/rfc8914#section-3)). It has the TC bit set if it lost
+an extended DNS error, and the client that asks again over TCP gets them all. The loss of an option that is named here
+does not set it ([RFC 2181 §9](https://www.rfc-editor.org/rfc/rfc2181#section-9)).
+
+An option that has an RFC cannot be named: Blocky does with it what its RFC says. The codes that are refused follow the
+[IANA registry](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml#dns-parameters-11): when an option
+gets an RFC, a later release of Blocky refuses its code, and a configuration that names it has to drop it.
 
 ## Special Use Domain Names
 
