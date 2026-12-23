@@ -96,13 +96,17 @@ var _ = Describe("Basic functionality", func() {
 		Describe("HTTP port configuration", func() {
 			Context("when HTTP port is not defined", func() {
 				BeforeEach(func(ctx context.Context) {
-					blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
+					req := buildBlockyContainerRequest(createTempFile(dedent(`
 						upstreams:
 						  groups:
 						    default:
 						      - moka1
-						`))
+						`)))
+					// Publish the port so the request tests the absence of a listener.
+					req.ExposedPorts = append(req.ExposedPorts, "4000/tcp")
+					blocky, err = startContainerWithNetwork(ctx, req, "blocky", e2eNet)
 					Expect(err).Should(Succeed())
+					Eventually(func() error { return dialDNSPort(ctx, blocky) }).Should(Succeed())
 				})
 
 				It("does not expose HTTP service", func(ctx context.Context) {

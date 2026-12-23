@@ -633,9 +633,6 @@ var _ = Describe("Running DNS server", func() {
 						msg.Question = append(msg.Question,
 							dns.Question{Name: "second.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET})
 					}, dns.RcodeFormatError),
-					Entry("no question", func(msg *dns.Msg) {
-						msg.Question = nil
-					}, dns.RcodeFormatError),
 					Entry("opcode UPDATE", func(msg *dns.Msg) {
 						msg.Opcode = dns.OpcodeUpdate
 					}, dns.RcodeNotImplemented),
@@ -649,6 +646,34 @@ var _ = Describe("Running DNS server", func() {
 						msg.Extra = records(3)
 					}, dns.RcodeFormatError),
 				)
+
+				// The resolver chain refuses this one, on every listener, with a reply that is
+				// formed like every other.
+				It("should return what the DNS listener returns for a query without a question", func() {
+					msg = util.NewMsgWithQuestion("refused.example.", A)
+					msg.Question = nil
+					rawDNSMessage, err := msg.Pack()
+					Expect(err).Should(Succeed())
+
+					viaDNS := requestServer(ctx, msg)
+					Expect(viaDNS.Rcode).Should(Equal(dns.RcodeFormatError))
+
+					resp, err = http.Post(queryURL,
+						"application/dns-message", bytes.NewReader(rawDNSMessage))
+					Expect(err).Should(Succeed())
+					DeferCleanup(resp.Body.Close)
+
+					Expect(resp).Should(HaveHTTPStatus(http.StatusOK))
+
+					rawMsg, err := io.ReadAll(resp.Body)
+					Expect(err).Should(Succeed())
+
+					msg = new(dns.Msg)
+					Expect(msg.Unpack(rawMsg)).Should(Succeed())
+					Expect(msg.MsgHdr).Should(Equal(viaDNS.MsgHdr))
+					Expect(msg.Question).Should(BeEmpty())
+					Expect(msg.Answer).Should(BeEmpty())
+				})
 			})
 			When("DOH post request has the QR flag", func() {
 				It("should return 'Bad Request'", func() {
@@ -707,29 +732,25 @@ var _ = Describe("Running DNS server", func() {
 				})
 			})
 			When("Internal error occurs", func() {
-				BeforeEach(func() {
-					bak := sut.queryResolver
-					sut.queryResolver = nil // trigger a panic
-					DeferCleanup(func() { sut.queryResolver = bak })
-				})
-
 				It("should return 'ServFail'", func() {
+					// A server of its own, which panics without a resolver chain: the running
+					// one is not written to while its listeners serve.
+					broken := &Server{cfg: sut.cfg}
+
 					msg = util.NewMsgWithQuestion("error.", A)
 					rawDNSMessage, err := msg.Pack()
 					Expect(err).Should(Succeed())
 
-					resp, err = http.Post(queryURL,
-						"application/dns-message", bytes.NewReader(rawDNSMessage))
-					Expect(err).Should(Succeed())
-					DeferCleanup(resp.Body.Close)
+					post := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", bytes.NewReader(rawDNSMessage))
+					post.Header.Set(contentTypeHeader, dnsContentType)
 
-					Expect(resp).Should(HaveHTTPStatus(http.StatusOK))
+					answer := httptest.NewRecorder()
+					broken.dohPostRequestHandler(answer, post)
 
-					body, err := io.ReadAll(resp.Body)
-					Expect(err).Should(Succeed())
+					Expect(answer).Should(HaveHTTPStatus(http.StatusOK))
 
 					msg := new(dns.Msg)
-					Expect(msg.Unpack(body)).Should(Succeed())
+					Expect(msg.Unpack(answer.Body.Bytes())).Should(Succeed())
 					Expect(msg.Rcode).Should(Equal(dns.RcodeServerFailure))
 				})
 			})
@@ -1051,6 +1072,20 @@ var _ = Describe("Running DNS server", func() {
 				_, err = NewServer(ctx, &cfg)
 
 				Expect(err).Should(HaveOccurred())
+			})
+		})
+
+		When("EDNS options to pass on are configured", func() {
+			It("names them in the configuration that it logs", func() {
+				cfg.EDNS.ForwardOptions = []uint16{20292, 65001}
+
+				captured := installLogHook()
+				DeferCleanup(captured.uninstall)
+
+				_, err = NewServer(ctx, &cfg)
+				Expect(err).Should(Succeed())
+
+				Expect(captured.messages()).Should(ContainElement(ContainSubstring("forward options = [20292 65001]")))
 			})
 		})
 
@@ -1379,6 +1414,22 @@ var _ = Describe("Running DNS server", func() {
 			})
 		})
 
+		Context("UDP protocol with an EDNS buffer size below 512", func() {
+			It("should return minimum DNS message size", func() {
+				msg := new(dns.Msg)
+				msg.SetQuestion("example.com.", dns.TypeA)
+				msg.SetEdns0(100, false)
+
+				req := &model.Request{
+					Protocol: model.RequestProtocolUDP,
+					Req:      msg,
+				}
+
+				size := getMaxResponseSize(req)
+				Expect(size).Should(Equal(dns.MinMsgSize)) // RFC 6891 section 6.2.3
+			})
+		})
+
 		Context("UDP protocol without EDNS", func() {
 			It("should return minimum DNS message size", func() {
 				msg := new(dns.Msg)
@@ -1543,18 +1594,6 @@ var _ = Describe("Running DNS server", func() {
 			Expect(err).Should(Succeed())
 			Expect(resp.Res.Rcode).Should(Equal(dns.RcodeFormatError))
 		})
-	})
-
-	It("rejects multiple questions before calling the resolver chain", func() {
-		chain := resolver.NewMockChainedResolver(GinkgoT()) // No calls expected.
-		s := &Server{cfg: sut.cfg, queryResolver: chain}
-		msg := util.NewMsgWithQuestion("example.invalid.", A)
-		msg.Question = append(msg.Question, msg.Question[0])
-		ctx, req := newRequest(ctx, net.IPv4(127, 0, 0, 1), "", model.RequestProtocolTCP, msg)
-
-		resp, err := s.resolve(ctx, req)
-		Expect(err).Should(Succeed())
-		Expect(resp.Res.Rcode).Should(Equal(dns.RcodeFormatError))
 	})
 
 	Describe("client response normalization", func() {
@@ -1812,22 +1851,47 @@ var _ = Describe("Running DNS server", func() {
 			})
 		})
 
-		When("the client and the upstream sent other options that are between two hosts only", func() {
-			// A TCP keepalive timeout (RFC 7828), padding (RFC 7830) and the identifier of a
-			// server (NSID, RFC 5001) are between the two hosts of one hop, as a DNS Cookie is:
-			// the client's are not for an upstream, and an upstream's are not for the client. An
-			// option that is about the query passes in both directions.
+		When("the client and the upstream sent EDNS options", func() {
+			// An OPT record is between two hosts (RFC 6891 section 6.1.1). Of the client's options
+			// those reach an upstream that their RFC sends on: DAU, DHU and N3U (RFC 6975) and, in
+			// a DNSKEY query, the key tag (RFC 8145). Of an upstream's, extended DNS errors (RFC
+			// 8914) reach the client. What else passes is what edns.forwardOptions names. The
+			// client subnet (8) is left to the ecs settings, and the reply has the server's own.
 			var upstreamRequest *dns.Msg
 
-			aboutTheQuery := &dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{1}}
-
+			// options returns an option of every code of the IANA registry that is assigned, and
+			// of some that are not
 			options := func() []dns.EDNS0 {
-				return []dns.EDNS0{
-					&dns.EDNS0_TCP_KEEPALIVE{Code: dns.EDNS0TCPKEEPALIVE, Timeout: 100},
-					&dns.EDNS0_NSID{Code: dns.EDNS0NSID, Nsid: "6e73"},
-					aboutTheQuery,
-					&dns.EDNS0_PADDING{Padding: make([]byte, 8)},
+				var all []dns.EDNS0
+
+				for code := uint16(1); code <= 27; code++ {
+					if code == dns.EDNS0SUBNET {
+						all = append(all, &dns.EDNS0_SUBNET{
+							Code: code, Family: 1, SourceNetmask: 24, Address: net.ParseIP("192.0.2.0").To4(),
+						})
+
+						continue
+					}
+
+					all = append(all, &dns.EDNS0_LOCAL{Code: code, Data: []byte{1}})
 				}
+
+				for _, code := range []uint16{20292, 26946, dns.EDNS0LOCALSTART} {
+					all = append(all, &dns.EDNS0_LOCAL{Code: code, Data: []byte{1}})
+				}
+
+				return all
+			}
+
+			codesOf := func(msg *dns.Msg) []uint16 {
+				options := msg.IsEdns0().Option
+				codes := make([]uint16, 0, len(options))
+
+				for _, option := range options {
+					codes = append(codes, option.Option())
+				}
+
+				return codes
 			}
 
 			chainWithUpstreamOptions := func(req *model.Request) *dns.Msg {
@@ -1840,10 +1904,8 @@ var _ = Describe("Running DNS server", func() {
 				return res
 			}
 
-			It("sends none of them on to the upstream and passes none of the upstream's on to the client", func() {
-				s := newServerWithChain(chainWithUpstreamOptions)
-
-				clientMsg := util.NewMsgWithQuestion("example.com.", A)
+			resolveWithOptions := func(s *Server, qType dns.Type) *dns.Msg {
+				clientMsg := util.NewMsgWithQuestion("example.com.", qType)
 				clientMsg.SetEdns0(1232, false)
 				clientMsg.IsEdns0().Option = options()
 
@@ -1852,8 +1914,496 @@ var _ = Describe("Running DNS server", func() {
 				resp, err := s.resolve(ctx, req)
 				Expect(err).Should(Succeed())
 
-				Expect(upstreamRequest.IsEdns0().Option).Should(Equal([]dns.EDNS0{aboutTheQuery}))
-				Expect(resp.Res.IsEdns0().Option).Should(Equal([]dns.EDNS0{aboutTheQuery}))
+				return resp.Res
+			}
+
+			It("sends on those of the client's and passes on those of the upstream's that their RFC lets through", func() {
+				reply := resolveWithOptions(newServerWithChain(chainWithUpstreamOptions), A)
+
+				Expect(codesOf(upstreamRequest)).Should(Equal([]uint16{
+					dns.EDNS0DAU, dns.EDNS0DHU, dns.EDNS0N3U, dns.EDNS0SUBNET,
+				}))
+				Expect(codesOf(reply)).Should(Equal([]uint16{dns.EDNS0EDE, dns.EDNS0SUBNET}))
+			})
+
+			It("sends the key tag of a DNSKEY query on", func() {
+				resolveWithOptions(newServerWithChain(chainWithUpstreamOptions), dns.Type(dns.TypeDNSKEY))
+
+				Expect(codesOf(upstreamRequest)).Should(Equal([]uint16{
+					dns.EDNS0DAU, dns.EDNS0DHU, dns.EDNS0N3U, dns.EDNS0SUBNET, util.Edns0KeyTag,
+				}))
+			})
+
+			It("passes the options that edns.forwardOptions names in both directions", func() {
+				s := newServerWithChain(chainWithUpstreamOptions)
+				s.cfg.EDNS.ForwardOptions = []uint16{dns.EDNS0LOCALSTART, 20292}
+
+				reply := resolveWithOptions(s, A)
+
+				Expect(codesOf(upstreamRequest)).Should(Equal([]uint16{
+					dns.EDNS0DAU, dns.EDNS0DHU, dns.EDNS0N3U, dns.EDNS0SUBNET, 20292, dns.EDNS0LOCALSTART,
+				}))
+				Expect(codesOf(reply)).Should(Equal([]uint16{dns.EDNS0EDE, 20292, dns.EDNS0LOCALSTART, dns.EDNS0SUBNET}))
+			})
+
+			// RFC 6891 section 6.1.1: an OPT record is not forwarded, so no field of the upstream's
+			// record goes on: its payload size, its version, its flags, a second record
+			Context("when the upstream's response has two OPT records of its own", func() {
+				chainWithTwoRecords := func(req *model.Request) *dns.Msg {
+					res := chainWithUpstreamOptions(req)
+					res.IsEdns0().SetUDPSize(1232)
+					res.IsEdns0().Hdr.Ttl = 0x0101_8040 // an extended RCODE, version 1, DO and a flag without a name
+					res.Extra = append(res.Extra, dns.Copy(res.IsEdns0()))
+
+					return res
+				}
+
+				It("gives the response the one OPT record of the server", func() {
+					reply := resolveWithOptions(newServerWithChain(chainWithTwoRecords), A)
+
+					Expect(reply.Extra).Should(HaveLen(1))
+					Expect(reply.IsEdns0().UDPSize()).Should(BeNumerically("==", dns.DefaultMsgSize))
+					Expect(reply.IsEdns0().Hdr.Ttl).Should(BeZero())
+					Expect(codesOf(reply)).Should(Equal([]uint16{dns.EDNS0EDE, dns.EDNS0SUBNET}))
+				})
+
+				It("gives the response none for a client that did not use EDNS0", func() {
+					_, req := newRequest(ctx, net.ParseIP("1.2.3.4"), "", model.RequestProtocolTCP,
+						util.NewMsgWithQuestion("example.com.", A))
+
+					resp, err := newServerWithChain(chainWithTwoRecords).resolve(ctx, req)
+					Expect(err).Should(Succeed())
+					Expect(resp.Res.Extra).Should(BeEmpty())
+				})
+			})
+		})
+
+		When("the response is longer than the client takes", func() {
+			// RFC 8914 section 3: "servers SHOULD truncate messages by dropping EDE options before
+			// dropping other data from packets. Implementations SHOULD set the truncation bit when
+			// dropping EDE options." The OPT record itself stays (RFC 6891 section 7).
+			const named = dns.EDNS0LOCALSTART
+
+			extendedError := func(octets int) *dns.EDNS0_EDE {
+				return &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: strings.Repeat("e", octets)}
+			}
+
+			// chainWith returns a chain whose reply, a new message each time, has rcode and the given options
+			chainWith := func(rcode int, options ...dns.EDNS0) func(*model.Request) *dns.Msg {
+				return func(req *model.Request) *dns.Msg {
+					res := chainResponse.Copy().SetRcode(req.Req, rcode)
+					res.SetEdns0(4096, false)
+					res.IsEdns0().Option = append([]dns.EDNS0{}, options...)
+
+					return res
+				}
+			}
+
+			// resolveOver returns the reply to a query with an OPT record of size and options that
+			// came over protocol, and its length on the wire
+			resolveOver := func(
+				s *Server, protocol model.RequestProtocol, size uint16, options ...dns.EDNS0,
+			) (*dns.Msg, int) {
+				clientMsg := util.NewMsgWithQuestion("example.com.", A)
+				clientMsg.SetEdns0(size, false)
+				clientMsg.IsEdns0().Option = options
+
+				_, req := newRequest(ctx, net.ParseIP("192.0.2.1"), "", protocol, clientMsg)
+
+				resp, err := s.resolve(ctx, req)
+				Expect(err).Should(Succeed())
+
+				packed, err := resp.Res.Pack()
+				Expect(err).Should(Succeed())
+
+				return resp.Res, len(packed)
+			}
+
+			DescribeTable("has its extended errors over UDP only if it is no longer with them, and the TC bit without them",
+				func(size uint16, most, fits int) {
+					failure := func(octets int) *Server {
+						chainResponse.Answer = nil
+
+						return newServerWithChain(chainWith(dns.RcodeServerFailure, extendedError(octets)))
+					}
+
+					reply, length := resolveOver(failure(fits), model.RequestProtocolUDP, size)
+					Expect(length).Should(Equal(most))
+					Expect(util.GetEdns0Option[*dns.EDNS0_EDE](reply)).Should(Equal(extendedError(fits)))
+					Expect(reply.Truncated).Should(BeFalse())
+
+					reply, length = resolveOver(failure(fits+1), model.RequestProtocolUDP, size)
+					Expect(length).Should(BeNumerically("<", most))
+					Expect(reply.Rcode).Should(Equal(dns.RcodeServerFailure))
+					Expect(reply.IsEdns0()).ShouldNot(BeNil())
+					Expect(reply.IsEdns0().Option).Should(BeEmpty())
+					Expect(reply.Truncated).Should(BeTrue())
+
+					// over TCP, where the client asks next, they are all there
+					reply, _ = resolveOver(failure(fits+1), model.RequestProtocolTCP, size)
+					Expect(util.GetEdns0Option[*dns.EDNS0_EDE](reply)).Should(Equal(extendedError(fits + 1)))
+					Expect(reply.Truncated).Should(BeFalse())
+				},
+				Entry("512 octets", uint16(512), 512, 466),
+				Entry("1232 octets", uint16(1232), 1232, 1186),
+				Entry("less than 512 octets, which are 512 (RFC 6891 section 6.2.3)", uint16(100), 512, 466),
+			)
+
+			It("loses its extended errors before a record of its answer, and none if compression makes it fit", func() {
+				// withAnswers returns a server whose reply has that many records and an extended error
+				withAnswers := func(records int) *Server {
+					for i := len(chainResponse.Answer); i < records; i++ {
+						chainResponse.Answer = append(chainResponse.Answer, rr(fmt.Sprintf("example.com. 123 IN A 192.0.2.%d", i)))
+					}
+
+					return newServerWithChain(chainWith(dns.RcodeSuccess, extendedError(100)))
+				}
+
+				reply, length := resolveOver(withAnswers(20), model.RequestProtocolUDP, 512)
+				Expect(length).Should(BeNumerically("<=", 512))
+				Expect(reply.Answer).Should(HaveLen(20))
+				Expect(util.GetEdns0Option[*dns.EDNS0_EDE](reply)).Should(Equal(extendedError(100)))
+				Expect(reply.Truncated).Should(BeFalse())
+
+				reply, length = resolveOver(withAnswers(24), model.RequestProtocolUDP, 512)
+				Expect(length).Should(BeNumerically("<=", 512))
+				Expect(reply.Answer).Should(HaveLen(24))
+				Expect(reply.IsEdns0().Option).Should(BeEmpty())
+				Expect(reply.Truncated).Should(BeTrue())
+			})
+
+			It("keeps the client subnet, which a reply mirrors", func() {
+				chainResponse.Answer = nil
+				subnet := &dns.EDNS0_SUBNET{
+					Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP("198.51.100.0").To4(),
+				}
+
+				s := newServerWithChain(chainWith(dns.RcodeServerFailure, extendedError(600)))
+
+				reply, length := resolveOver(s, model.RequestProtocolUDP, 512, subnet)
+				Expect(length).Should(BeNumerically("<=", 512))
+				Expect(reply.IsEdns0().Option).Should(Equal([]dns.EDNS0{subnet}))
+				Expect(reply.Truncated).Should(BeTrue())
+			})
+
+			// RFC 2181 section 9: "The TC bit should not be set merely because some extra information
+			// could have been included, but there was insufficient room."
+			It("loses an option that edns.forwardOptions names too, with the TC bit only for an extended error", func() {
+				option := &dns.EDNS0_LOCAL{Code: named, Data: make([]byte, 600)}
+
+				s := newServerWithChain(chainWith(dns.RcodeSuccess, option))
+				s.cfg.EDNS.ForwardOptions = []uint16{named}
+
+				reply, length := resolveOver(s, model.RequestProtocolUDP, 512, &dns.EDNS0_LOCAL{Code: named, Data: []byte{1}})
+				Expect(length).Should(BeNumerically("<=", 512))
+				Expect(reply.Answer).Should(HaveLen(1))
+				Expect(reply.IsEdns0().Option).Should(BeEmpty())
+				Expect(reply.Truncated).Should(BeFalse())
+
+				reply, _ = resolveOver(s, model.RequestProtocolTCP, 512, &dns.EDNS0_LOCAL{Code: named, Data: []byte{1}})
+				Expect(reply.IsEdns0().Option).Should(Equal([]dns.EDNS0{option}))
+				Expect(reply.Truncated).Should(BeFalse())
+
+				s = newServerWithChain(chainWith(dns.RcodeSuccess, option, extendedError(10)))
+				s.cfg.EDNS.ForwardOptions = []uint16{named}
+
+				reply, length = resolveOver(s, model.RequestProtocolUDP, 512, &dns.EDNS0_LOCAL{Code: named, Data: []byte{1}})
+				Expect(length).Should(BeNumerically("<=", 512))
+				Expect(reply.Answer).Should(HaveLen(1))
+				Expect(reply.IsEdns0().Option).Should(BeEmpty())
+				Expect(reply.Truncated).Should(BeTrue())
+			})
+		})
+
+		When("the query or the response has an EDNS Client Subnet option", func() {
+			// The upstream answers a query that has a subnet with the scope of its answer. The
+			// subnet is the client's, as it came or under a shorter prefix, or one that blocky
+			// added from ecs.ipv4Mask.
+			subnet := func(scope uint8) *dns.EDNS0_SUBNET {
+				return &dns.EDNS0_SUBNET{
+					Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, SourceScope: scope,
+					Address: net.ParseIP("192.0.2.0").To4(),
+				}
+			}
+
+			address := func(ip string) *dns.EDNS0_SUBNET {
+				return &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 32, Address: net.ParseIP(ip).To4()}
+			}
+
+			// scoped returns the option of the client as a reply has it, with the given scope
+			scoped := func(option *dns.EDNS0_SUBNET, scope uint8) *dns.EDNS0_SUBNET {
+				own := *option
+				own.SourceScope = scope
+
+				return &own
+			}
+
+			chainWithUpstreamSubnet := func(req *model.Request) *dns.Msg {
+				res := chainResponse.SetReply(req.Req)
+				res.SetEdns0(4096, false)
+				util.SetEdns0Option(res, subnet(24))
+
+				return res
+			}
+
+			// resolveThrough returns the response to a query of the client 192.0.2.1 with the
+			// option clientSubnet, or without one, as the server forms it from what chain returns
+			resolveThrough := func(chain func(*model.Request) *dns.Msg, clientSubnet *dns.EDNS0_SUBNET) *model.Response {
+				s := newServerWithChain(chain)
+
+				clientMsg := util.NewMsgWithQuestion("example.com.", A)
+				clientMsg.SetEdns0(1232, false)
+				if clientSubnet != nil {
+					util.SetEdns0Option(clientMsg, clientSubnet)
+				}
+
+				_, req := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolUDP, clientMsg)
+
+				resp, err := s.resolve(ctx, req)
+				Expect(err).Should(Succeed())
+
+				return resp
+			}
+
+			resolveWith := func(clientSubnet *dns.EDNS0_SUBNET) *model.Response {
+				return resolveThrough(chainWithUpstreamSubnet, clientSubnet)
+			}
+
+			It("passes the upstream's on, with its scope, to a client that sent one", func() {
+				resp := resolveWith(subnet(0))
+
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(subnet(24)))
+			})
+
+			It("does not pass it on to a client that sent none, and keeps the OPT record", func() {
+				resp := resolveWith(nil)
+
+				Expect(resp.Res).ShouldNot(HaveEdnsOption(dns.EDNS0SUBNET))
+				Expect(resp.Res.IsEdns0()).ShouldNot(BeNil())
+			})
+
+			It("passes none of two on to a client that sent none", func() {
+				resp := resolveThrough(func(req *model.Request) *dns.Msg {
+					res := chainResponse.SetReply(req.Req)
+					res.SetEdns0(4096, false)
+					res.IsEdns0().Option = []dns.EDNS0{subnet(24), subnet(0)}
+
+					return res
+				}, nil)
+
+				Expect(resp.Res).ShouldNot(HaveEdnsOption(dns.EDNS0SUBNET))
+				Expect(resp.Res.IsEdns0()).ShouldNot(BeNil())
+			})
+
+			It("returns the client's own option with that scope when blocky sent the subnet on under a shorter prefix", func() {
+				resp := resolveWith(address("192.0.2.77"))
+
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(scoped(address("192.0.2.77"), 24)))
+			})
+
+			// chainWith returns a chain whose reply has the ECS option answered, or none
+			chainWith := func(answered *dns.EDNS0_SUBNET) func(*model.Request) *dns.Msg {
+				return func(req *model.Request) *dns.Msg {
+					res := chainResponse.SetReply(req.Req)
+					res.SetEdns0(4096, false)
+
+					if answered != nil {
+						util.SetEdns0Option(res, answered)
+					}
+
+					return res
+				}
+			}
+
+			// RFC 7871 §7.3: "In a response to a query that specified only SOURCE PREFIX-LENGTH for
+			// privacy masking, the FAMILY and ADDRESS fields MUST contain the appropriate non-zero
+			// information that the Authoritative Nameserver used to generate the answer"
+			DescribeTable("tells a query that names a prefix and no address the address of its answer, with that scope",
+				func(family uint16, prefix uint8, zeros, used net.IP) {
+					masked := &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: prefix, Address: zeros}
+					answered := &dns.EDNS0_SUBNET{
+						Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: prefix, SourceScope: prefix, Address: used,
+					}
+
+					resp := resolveThrough(chainWith(answered), masked)
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(answered))
+				},
+				Entry("of an IPv4 prefix", uint16(1), uint8(24), net.IPv4zero.To4(), net.ParseIP("192.0.2.0").To4()),
+				Entry("of an IPv6 prefix", uint16(2), uint8(56), net.IPv6zero, net.ParseIP("2001:db8:f00d::")),
+			)
+
+			// told returns the option that tells address under prefix, with scope
+			told := func(address string, prefix, scope uint8) *dns.EDNS0_SUBNET {
+				family, ip := uint16(1), net.ParseIP(address).To4()
+				if strings.Contains(address, ":") {
+					family, ip = 2, net.ParseIP(address)
+				}
+
+				return &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: prefix, SourceScope: scope, Address: ip}
+			}
+
+			// RFC 7871 §6: the source prefix of a reply "mirrors the same value as in the queries"
+			DescribeTable("tells such a query, under its own prefix, the address and the scope of an answer for another prefix",
+				func(masked, answered, reply *dns.EDNS0_SUBNET) {
+					resp := resolveThrough(chainWith(answered), masked)
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(reply))
+				},
+				Entry("a shorter one, IPv4", told("0.0.0.0", 24, 0), told("192.0.0.0", 16, 16), told("192.0.0.0", 24, 16)),
+				Entry("a shorter one, IPv6", told("::", 64, 0), told("2001:db8:f00d::", 56, 56), told("2001:db8:f00d::", 64, 56)),
+				Entry("a longer one: the address within its prefix", told("0.0.0.0", 16, 0), subnet(24), told("192.0.0.0", 16, 24)),
+			)
+
+			// RFC 7871 §7.3.1: a scope that is longer than the source prefix is for that subnet's queries alone
+			It("has the scope of an upstream's answer for a part of the option's network, which is longer than its prefix", func() {
+				resp := resolveThrough(chainWith(subnet(24)), told("192.0.0.0", 16, 0))
+
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(told("192.0.0.0", 16, 24)))
+			})
+
+			DescribeTable("says the scope 0, for every address, only of a reply that is tied to no network",
+				func(masked *dns.EDNS0_SUBNET, reply func(req *model.Request) *dns.Msg, told *dns.EDNS0_SUBNET) {
+					resp := resolveThrough(reply, masked)
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(told))
+				},
+				Entry("no option in the reply: no subnet went upstream", told("0.0.0.0", 16, 0), chainWith(nil), told("0.0.0.0", 16, 0)),
+				Entry("the upstream's answer has the scope 0", address("192.0.2.77"), chainWith(subnet(0)),
+					scoped(address("192.0.2.77"), 0)),
+				Entry("a reply without an answer, which still tells its address (RFC 7871 §7.4)", told("0.0.0.0", 24, 0),
+					func(req *model.Request) *dns.Msg {
+						res := new(dns.Msg).SetRcode(req.Req, dns.RcodeNameError)
+						res.SetEdns0(4096, false)
+						util.SetEdns0Option(res, subnet(24))
+
+						return res
+					}, told("192.0.2.0", 24, 0)),
+			)
+
+			DescribeTable("says the prefix of the subnet that went upstream, and no more than the option's own, "+
+				"when the answer was made for another network than the option names",
+				func(own, answered *dns.EDNS0_SUBNET, scope uint8) {
+					resp := resolveThrough(chainWith(answered), own)
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(scoped(own, scope)))
+				},
+				Entry("a subnet that a mask set in the place of the client's", address("198.51.100.77"), subnet(24), uint8(24)),
+				Entry("a subnet that has none of the option's address bits, answered for a network of the upstream's choice",
+					told("::ffff:198.51.100.8", 128, 0), told("2001:db8:f00d::", 56, 56), uint8(56)),
+				Entry("a shorter option than that subnet", told("198.51.0.0", 16, 0), subnet(24), uint8(16)),
+				Entry("an option of the other address family: its whole prefix", told("2001:db8::", 56, 0), subnet(24), uint8(56)),
+				Entry("an option with a prefix of 0 that went upstream in the IPv4 family: that prefix, as from the cache",
+					told("::", 0, 0), told("0.0.0.0", 0, 24), uint8(0)),
+				Entry("such an option that went upstream in the IPv6 family", told("0.0.0.0", 0, 0), told("::", 0, 56), uint8(0)),
+			)
+
+			DescribeTable("returns the client's own option with the scope 0 for a reply that does not depend on a subnet",
+				func(reply func(req *model.Request) *dns.Msg) {
+					resp := resolveThrough(reply, address("198.51.100.77"))
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(scoped(address("198.51.100.77"), 0)))
+				},
+				Entry("an answer without the option, as an upstream gives that got no subnet", func(req *model.Request) *dns.Msg {
+					res := chainResponse.SetReply(req.Req)
+					res.SetEdns0(4096, false)
+
+					return res
+				}),
+				Entry("an answer without an OPT record, as the cache and blocky's own answers have none", func(req *model.Request) *dns.Msg {
+					return chainResponse.SetReply(req.Req)
+				}),
+				Entry("a failure reply", func(req *model.Request) *dns.Msg {
+					return new(dns.Msg).SetRcode(req.Req, dns.RcodeRefused)
+				}),
+			)
+
+			DescribeTable("returns the client's own option with its whole prefix as the scope when blocky answered for that address",
+				func(reply func(req *model.Request) *dns.Msg) {
+					// what ecs.useAsClient does: the address of the option is the client
+					asClient := func(req *model.Request) *dns.Msg {
+						req.ClientIP = net.ParseIP("192.0.2.77")
+
+						return reply(req)
+					}
+
+					resp := resolveThrough(asClient, address("192.0.2.77"))
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(scoped(address("192.0.2.77"), 32)))
+				},
+				Entry("with an answer of its own", func(req *model.Request) *dns.Msg {
+					return chainResponse.SetReply(req.Req)
+				}),
+				Entry("with an upstream's answer for a wider network", chainWithUpstreamSubnet),
+			)
+
+			// RFC 7871 §6: "FAMILY, 2 octets, indicates the family of the address contained in the option"
+			When("an option of the IPv6 family has an IPv4-mapped address", func() {
+				mapped := func(ip string, prefix, scope uint8) *dns.EDNS0_SUBNET {
+					return &dns.EDNS0_SUBNET{
+						Code: dns.EDNS0SUBNET, Family: 2, SourceNetmask: prefix, SourceScope: scope, Address: net.ParseIP(ip),
+					}
+				}
+
+				It("has the scope of an upstream's answer for its subnet, an IPv6 one", func() {
+					resp := resolveThrough(chainWith(mapped("::ffff:192.0.2.0", 120, 120)), mapped("::ffff:192.0.2.0", 120, 0))
+
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(mapped("::ffff:192.0.2.0", 120, 120)))
+				})
+
+				DescribeTable("names the client's address only when ecs.useAsClient took it for that",
+					func(useAsClient bool, scope uint8) {
+						s := newServerWithChain(func(req *model.Request) *dns.Msg {
+							if useAsClient {
+								req.ClientIP = net.ParseIP("::ffff:192.0.2.1")
+							}
+
+							return chainResponse.SetReply(req.Req)
+						})
+						s.cfg.ECS.UseAsClient = useAsClient
+
+						clientMsg := util.NewMsgWithQuestion("example.com.", A)
+						clientMsg.SetEdns0(1232, false)
+						util.SetEdns0Option(clientMsg, mapped("::ffff:192.0.2.1", 128, 0))
+
+						_, req := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolUDP, clientMsg)
+
+						resp, err := s.resolve(ctx, req)
+						Expect(err).Should(Succeed())
+						Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).
+							Should(Equal(mapped("::ffff:192.0.2.1", 128, scope)))
+					},
+					Entry("with it, the whole prefix is the scope", true, uint8(128)),
+					Entry("without it, the query came from an IPv4 address: the scope 0", false, uint8(0)),
+				)
+			})
+
+			It("returns the option of a client that tells no subnet, a prefix of no bits", func() {
+				// what "dig +subnet=0" sends: an address family of 0, no prefix and no address
+				noSubnet := &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET}
+
+				resp := resolveThrough(func(req *model.Request) *dns.Msg {
+					res := chainResponse.SetReply(req.Req)
+					res.SetEdns0(4096, false)
+					util.SetEdns0Option(res, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET})
+
+					return res
+				}, noSubnet)
+
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](resp.Res)).Should(Equal(noSubnet))
+			})
+
+			It("gives the server's own SERVFAIL the option of the query, with the scope 0", func() {
+				clientMsg := util.NewMsgWithQuestion("example.com.", A)
+				clientMsg.SetEdns0(1232, false)
+				util.SetEdns0Option(clientMsg, address("198.51.100.77"))
+
+				_, req := newRequest(ctx, net.ParseIP("192.0.2.1"), "", model.RequestProtocolUDP, clientMsg)
+
+				reply := newClientQuery(req).failureReply()
+
+				Expect(reply.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](reply)).Should(Equal(scoped(address("198.51.100.77"), 0)))
 			})
 		})
 

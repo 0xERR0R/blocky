@@ -563,11 +563,13 @@ rateLimit:
     - 192.168.0.0/16
 ```
 
-The limiter is a **token bucket** per client. Tokens refill at `rate` per second, capped at `burst`. Each query consumes one token. When the bucket is empty, the query is dropped.
+The limiter is a **token bucket** per client. Tokens refill at `rate` per second, capped at `burst`. Each query that reaches the resolver chain consumes one token (a message refused before it takes none: see [Queries that Blocky refuses](#queries-that-blocky-refuses)). When the bucket is empty, the query is dropped.
 
 - `rate` is the long-run sustained limit in queries/second.
 - `burst` is the bucket capacity — how many queries an idle client may spend at once before being throttled to `rate`. Optional; defaults to `rate × 2` if omitted or set to 0.
 - `ipv6Prefix` defaults to `/64` because residential IPv6 typically allocates a `/64` per subscriber; aggregating by `/64` keeps an attacker from cheaply rotating source addresses within their own subnet.
+
+With the limiter enabled, a query for the [health check name](#healthcheck) is answered above it for a probe alone: a query to a DNS listener from a loopback address, which is this host's, or from an address in `allowlist`. It takes no token and is never dropped, unless Blocky refuses it (see [Queries that Blocky refuses](#queries-that-blocky-refuses)). A full bucket store, which a flood from source addresses that are not real can cause, must not make a Blocky that serves fail its own liveness probe and be restarted. Every other query for the name, and so every one over HTTP (DoH and `/api/query`), is a query like any other: the limiter treats it like any query of its address, and it waits for the [client name lookup](#client-name-lookup) where one is configured. With the limiter, a probe therefore asks a DNS listener, and one on another host belongs in `allowlist`. Without the limiter the name is answered first for every address, on every listener.
 
 **Example — `rate: 100, burst: 200`:**
 
@@ -806,6 +808,10 @@ When a CNAME record is defined and a query matches that record, blocky will:
 The target resolution in step 2 goes through the regular resolver chain. If
 [rebinding protection](#dns-rebinding-protection) is enabled and the target resolves to a
 private IP via the general upstreams, add the target name to its allowlist.
+
+The query for the target is the client's query with the name of the target: its flags (RD, CD, AD), the DO bit and
+its EDNS options, such as an [ECS option](#edns-client-subnet-options), go to the upstream as they do for a name
+without a CNAME.
 
 The query for the CNAME is answered with what the resolution of the target ends with, as a client gets it that
 follows the CNAME itself ([RFC 6604 §3](https://www.rfc-editor.org/rfc/rfc6604#section-3)):
@@ -1207,7 +1213,7 @@ With following parameters you can tune the caching behavior:
 | caching.minTime               | duration format | no        | 0 (use TTL)   | How long a response must be cached (min value). If <=0, use response's TTL, if >0 use this value, if TTL is smaller. Not used for a response whose answer or authority section has DNSSEC signatures (RRSIG records, which [DNSSEC validation](#dnssec-validation) requests with every query): such a response is cached for no longer than the smallest TTL of the records of these two sections, each signature counted with no more than the TTL that its zone signed and the time until it expires                                                                                                                                                                                                                                                                                            |
 | caching.maxTime               | duration format | no        | 0 (use TTL)   | How long a response must be cached (max value). If <0, do not cache responses. If 0, use TTL. If > 0, use this value, if TTL is greater                                                                                                                                                                                                                                                                        |
 | caching.maxItemsCount         | int             | no        | 0 (unlimited) | Max number of cache entries (responses) to be kept in cache (soft limit). Default (0): unlimited. Useful on systems with limited amount of RAM.                                                                                                                                                                                                                                                                |
-| caching.prefetching           | bool            | no        | false         | if true, blocky will preload DNS results for often used queries (default: names queried more than 5 times in a 2 hour time window). Results in cache will be loaded again on their expire (TTL). This improves the response time for often used queries, but significantly increases external traffic. It is recommended to increase "minTime" to reduce the number of prefetch queries to external resolvers. |
+| caching.prefetching           | bool            | no        | false         | if true, blocky will preload DNS results for often used queries (default: names queried more than 5 times in a 2 hour time window). Results in cache will be loaded again on their expire (TTL). This improves the response time for often used queries, but significantly increases external traffic. It is recommended to increase "minTime" to reduce the number of prefetch queries to external resolvers. With more than the `default` [upstream group](#upstream-groups) nothing is preloaded: a preload has no client, and the cache does not keep which group gave an answer. Blocky warns of it at start; `blocky_prefetches_total` and `blocky_prefetch_hits_total` stay at 0, and the names are still counted (`blocky_prefetch_domain_name_cache_entries`). |
 | caching.prefetchExpires       | duration format | no        | 2h            | Prefetch track time window                                                                                                                                                                                                                                                                                                                                                                                     |
 | caching.prefetchThreshold     | int             | no        | 5             | Name queries threshold for prefetch                                                                                                                                                                                                                                                                                                                                                                            |
 | caching.prefetchMaxItemsCount | int             | no        | 0 (unlimited) | Max number of domains to be kept in cache for prefetching (soft limit). Default (0): unlimited. Useful on systems with limited amount of RAM.                                                                                                                                                                                                                                                                  |
@@ -1637,6 +1643,12 @@ For blocked queries the EDE extra text carries the same reason as the query log,
 (e.g. `BLOCKED CNAME (ads: *.docler.com)`), so a client that requests EDE information learns which denylist entry caused
 the block.
 
+The EDE code of Blocky is added beside the extended DNS errors that the reply of an upstream came with, which are
+[passed on](#edns-options) with `upstream` at the start of their text: "Senders MAY include more than one EDE option"
+([RFC 8914 §3](https://www.rfc-editor.org/rfc/rfc8914#section-3)). So the answer of a
+[conditional](#conditional-dns-resolution) upstream, or a [DNS64](#dns64) answer, can have both. A failure reply of an
+upstream has only the upstream's.
+
 Configuration parameters:
 
 | Parameter  | Type | Mandatory | Default value | Description                                         |
@@ -1661,6 +1673,80 @@ EDNS Client Subnet (ECS) configuration parameters:
 | ecs.ipv4Mask    | int  | no        | 0             | Add ECS option for IPv4 requests if mask is greater than zero (max value 32)                  |
 | ecs.ipv6Mask    | int  | no        | 0             | Add ECS option for IPv6 requests if mask is greater than zero (max value 128)                 |
 
+If `ecs.useAsClient` or a mask is set and `ecs.forward` is not, the ECS option of a client's own query is not sent on
+to the upstream. It is removed, and a mask for the address family of the client sets the subnet of the client's
+address in its place. An option with a prefix length of 0 names no subnet and asks that none be added: it is sent on
+with every setting, with the address family of the upstream's address
+([RFC 7871 §7.1.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.2)). An option that is sent on has a scope of 0,
+whatever scope the client gave it ([RFC 7871 §6](https://www.rfc-editor.org/rfc/rfc7871#section-6)).
+
+The address family of an option is the one that its FAMILY field names
+([RFC 7871 §6](https://www.rfc-editor.org/rfc/rfc7871#section-6)). An IPv4-mapped address in an option of the IPv6
+family is an IPv6 address: `ecs.ipv6Mask` sets its subnet, also when `ecs.useAsClient` took it for the client's.
+
+The option of a client is sent on with `ecs.forward`, and when no `ecs` option is set at all. A query that goes to the
+upstream with an ECS option, the client's own or the one that a mask sets, gets an answer that the upstream may give
+for that subnet only. The [cache](#caching) keeps an answer for the network that it is for, which the scope of its
+reply says ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1)):
+
+- With a scope above 0 it is for the network of that many bits of the subnet. A scope that is longer than the prefix of
+  the subnet makes it an answer for the queries with that very subnet.
+- With a scope of 0 it is for every subnet of the address family, and without an ECS option in the reply for all
+  clients, also for those whose query goes without the option
+  ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)).
+- A reply that has no record in its answer section (NXDOMAIN, or no data of the type) is tied to no network, whatever
+  scope it has: it is for all clients too ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1),
+  [§7.4](https://www.rfc-editor.org/rfc/rfc7871#section-7.4)).
+- The answer to a query with a prefix length of 0 is one for such queries only, and so is the answer to a query
+  without the option, or with one that is not sent on, for the queries without it.
+- A subnet that has a prefix and no address bits names no network: the upstream answers such a query for one that it
+  chose ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)). With a scope above 0 its answer is one
+  for such queries only, and such a query gets no answer that a subnet with address bits got with a scope above 0.
+
+A query gets the answer to a query with its own subnet, or else the one for the longest network that holds its
+subnet ([RFC 7871 §7.3.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.2)), and asks the upstream if there is
+none. For one name and type the answers of 100 subnets of each address family are kept
+([RFC 7871 §11.3](https://www.rfc-editor.org/rfc/rfc7871#section-11.3)): the answer for a further subnet is not kept
+until one of them has expired. Each is an entry of the cache (`caching.maxItemsCount`), and so is the list of them
+that a name has: when a full cache drops that list before the answers, the name can keep more for a time, and the
+cache never more than its limit. Prefetching renews an answer with the subnet that it was asked for with, and
+counts the queries that each subnet's answer is given to on their own (`caching.prefetchThreshold`).
+
+An upstream can refuse a query for its client subnet (REFUSED), for example for a prefix that is longer than it takes.
+Blocky then asks that upstream again with an ECS option that has no address, a prefix length of 0
+([RFC 7871 §7.1.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.3)), so that the upstream adds no subnet of
+Blocky's own address either. The answer is one for the queries with that very subnet: for another subnet the upstream
+is asked with it.
+
+A reply of an upstream whose ECS option names another subnet than its query had is not taken
+([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)), and neither is one with more than one ECS
+option to a query that has the option, or one to any query with more than one OPT record or with an OPT record
+outside its additional section ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)): that
+upstream has given no reply to the query. Of a reply to a query without the option no ECS option is read.
+
+The reply to a query without an ECS option has none, and the reply to a query with an ECS option has that option
+([RFC 7871 §7.2.2](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.2)). A query that Blocky
+[refuses](#queries-that-blocky-refuses) for its OPT record gets Blocky's own OPT record, without the option. The scope
+of the option is never wider than the network within which blocky gives the same answer to another client
+([RFC 7871 §7.2.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.2.1)):
+
+- the whole prefix, when the option names, with a full prefix, the address of the client that blocky answered: the
+  address that the query came from, or the one that `ecs.useAsClient` took from the option. What blocky does by
+  client, such as blocking, is for that address alone;
+- 0, which says every address of the family, only where the answer is tied to no network: no subnet went to the
+  upstream, the upstream's answer has a scope of 0, or the reply has no answer, as a failure to any other client;
+- that of the upstream's answer, when that was made for the network of the option, a part of it or one around it:
+  with `ecs.forward`, or with a mask and an option for the client's own network, also when the answer comes from
+  the cache;
+- the prefix of the subnet that went to the upstream, and no more than the option's own, when the answer was made
+  for another network than the option names: a mask's subnet in the place of the client's, or a subnet that has
+  none of the option's address bits left, and for an option of the other address family its whole prefix.
+
+An option that names a prefix and no address is told the address that its answer was made for, within its prefix,
+with the scope of that answer, or scope 0 for a reply without an answer
+([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): the subnet that a mask sent, or with
+`ecs.forward` the address in the upstream's reply.
+
 !!! example
 
     ```yaml
@@ -1669,6 +1755,59 @@ EDNS Client Subnet (ECS) configuration parameters:
       ipv6Mask: 128
     ```
 
+## EDNS options
+
+An EDNS option is between the two hosts of one message
+([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)). Blocky sends an option of a client's query
+on to an upstream, and passes an option of an upstream's reply on to the client, only where the RFC of the option has a
+resolver do so:
+
+- DAU, DHU and N3U ([RFC 6975](https://www.rfc-editor.org/rfc/rfc6975#section-4.2)) go to the upstream; with
+  `dnssec.validate` they go with what Blocky's own validator supports added to the client's list
+- the key tag ([RFC 8145](https://www.rfc-editor.org/rfc/rfc8145#section-4.2)) goes to the upstream with a DNSKEY query;
+  with `dnssec.validate` the key tags of Blocky's own trust anchors for that zone go beside a client's list that differs
+- extended DNS errors ([RFC 8914](https://www.rfc-editor.org/rfc/rfc8914#section-3)) go to the client, with `upstream`
+  at the start of their text, which tells them from Blocky's own, and with no more than 200 octets of text, as
+  Blocky's own have
+
+Every other option stays on its hop: DNS cookies, the TCP keepalive timeout, padding, NSID and the other options that
+have an RFC, and every option that has none, such as a vendor's or one for local use. The client subnet is not part of
+this rule: the [ECS settings](#edns-client-subnet-options) decide about it. The OPT record of a reply is Blocky's own,
+with its payload size and the DO bit of the query.
+
+A setup that relies on an option without an RFC going through, for example a device identifier that a router adds for
+a filtering upstream, names its code:
+
+| Parameter           | Type        | Mandatory | Default value | Description                                                                                                                                |
+| ------------------- | ----------- | --------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| edns.forwardOptions | list of int | no        | empty         | Codes of EDNS options without an RFC that go to an upstream with a client's query, and back to the client with the upstream's answer to it |
+
+!!! example
+
+    ```yaml
+    edns:
+      forwardOptions:
+        - 20292
+    ```
+
+A query that carries an option that is named here is neither answered from the cache nor kept in it, as the upstream
+may answer by the value of the option. Where a router adds such an option to every query, nothing is cached for the
+clients behind it.
+
+A failure reply of an upstream passes on no option but its extended DNS errors, and a reply from the cache has no
+option of the upstream's: an OPT record is not cached
+([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1)).
+
+A reply that would be longer than the client takes over UDP goes without its extended DNS errors, Blocky's own too, and
+without an option that is named here: "servers SHOULD truncate messages by dropping EDE options before dropping other
+data from packets" ([RFC 8914 §3](https://www.rfc-editor.org/rfc/rfc8914#section-3)). It has the TC bit set if it lost
+an extended DNS error, and the client that asks again over TCP gets them all. The loss of an option that is named here
+does not set it ([RFC 2181 §9](https://www.rfc-editor.org/rfc/rfc2181#section-9)).
+
+An option that has an RFC cannot be named: Blocky does with it what its RFC says. The codes that are refused follow the
+[IANA registry](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml#dns-parameters-11): when an option
+gets an RFC, a later release of Blocky refuses its code, and a configuration that names it has to drop it.
+
 ## Special Use Domain Names
 
 SUDN (Special Use Domain Names) are always enabled by default as they are required by various RFCs.
@@ -1676,26 +1815,40 @@ Some RFCs have optional recommendations, which are configurable as described bel
 However, you can completely deactivate the blocking of SUDN by setting enable to false.
 Warning! You should only disable this if your upstream DNS server is local, as it shouldn't be disabled for remote upstreams.
 
-This includes reverse lookups for addresses that have no names in the public DNS
-([RFC 6303](https://www.rfc-editor.org/rfc/rfc6303)): private and shared IPv4 addresses, IPv4 and IPv6 link-local
-addresses, locally assigned IPv6 unique local addresses (`fd00::/8`), the documentation prefixes `192.0.2.0/24`,
-`198.51.100.0/24`, `203.0.113.0/24` and `2001:db8::/32`, `0.0.0.0/8`, `255.255.255.255` and `::`. They are answered
-locally with NXDOMAIN and never forwarded upstream. The loopback addresses `127.0.0.1` and `::1` have the name
-`localhost.`, and the rest of `127.0.0.0/8` is NXDOMAIN as well. If a local server has names for such addresses, for
-example the router of a LAN, map the reverse zone to it with [`conditional`](#conditional-dns-resolution).
-
 This also covers [RFC 9462 (Discovery of Designated Resolvers)](https://www.rfc-editor.org/rfc/rfc9462): queries
 for any name in `resolver.arpa.` (e.g. `_dns.resolver.arpa.`) are answered locally with NODATA and never
 forwarded upstream. Without this, stub resolvers (notably recent iOS/Android) can pick up a DDR answer from the
 upstream and silently upgrade to that upstream, bypassing blocky.
 
-The locally-served zones `home.arpa.` ([RFC 8375](https://www.rfc-editor.org/rfc/rfc8375)) and `service.arpa.`
-([RFC 9665](https://www.rfc-editor.org/rfc/rfc9665), used by Thread and Matter devices) are answered locally as
-empty zones: NODATA at the zone apex, NXDOMAIN for every name below it. Only DS queries for the zone apex are
-forwarded, so DNSSEC-validating clients receive the parent zone's proof that the zones are unsigned. If a local
-server answers these zones, for example a router or a Thread border router acting as SRP registrar for
-`default.service.arpa.`, map the zone to it with [`conditional`](#conditional-dns-resolution). Conditional mappings
-take precedence over this handling, so the rest of the special-use domain protection stays enabled.
+The following zones from the [IANA Locally-Served DNS Zones
+registry](https://www.iana.org/assignments/locally-served-dns-zones/) are answered locally as empty zones ([RFC
+6303](https://www.rfc-editor.org/rfc/rfc6303)): the private and shared IPv4 reverse zones (`10.in-addr.arpa.`,
+`16.172.in-addr.arpa.` to `31.172.in-addr.arpa.`, `168.192.in-addr.arpa.`, `64.100.in-addr.arpa.` to
+`127.100.in-addr.arpa.`), the link-local reverse zones (`254.169.in-addr.arpa.`, `8.e.f.ip6.arpa.` to
+`b.e.f.ip6.arpa.`), the loopback reverse zones (`127.in-addr.arpa.` and the zone of `::1`), the other reverse zones of
+the registry (`0.in-addr.arpa.`, `255.255.255.255.in-addr.arpa.`, the zone of `::`, `d.f.ip6.arpa.` for locally assigned
+unique local addresses, and the documentation prefixes `2.0.192.in-addr.arpa.`, `100.51.198.in-addr.arpa.`,
+`113.0.203.in-addr.arpa.` and `8.b.d.0.1.0.0.2.ip6.arpa.`), `home.arpa.` ([RFC
+8375](https://www.rfc-editor.org/rfc/rfc8375)) and `service.arpa.` ([RFC 9665](https://www.rfc-editor.org/rfc/rfc9665),
+used by Thread and Matter devices). The zone apex holds only an SOA record, every name below it is NXDOMAIN, and
+negative answers carry the zone's SOA with a TTL of 5 minutes, so downstream caches can cache them. In the loopback
+reverse zones, the reverse names of `127.0.0.1` and `::1` hold `PTR localhost.`, and they and the names above them
+exist. A name in these zones that [custom DNS](#custom-dns) or the [hosts file](#hosts-file) has records for exists,
+including the reverse name of its address and a name that a custom DNS `rewrite` maps to it: queries for its other types
+get NODATA instead. The names above it in the zone exist as well, and so do the names above a zone mapped with
+`conditional`, directly or through a `rewrite`, and the keys of a `rewrite` of `conditional` or custom DNS with the
+names above them: they get NODATA rather than NXDOMAIN. For `home.arpa.` and `service.arpa.`, DS queries for the zone
+apex are forwarded, as their RFCs require, so DNSSEC-validating clients receive the parent zone's proof that the zones
+are unsigned. For the reverse zones they are answered locally with NODATA, because many public resolvers answer them
+without that proof. DNSSEC-validating clients behind blocky need these reverse zones as negative trust anchors or local
+zones, which most validators configure by default.
+
+If a local server answers one of these zones, for example a router for the reverse zone of its LAN, or a Thread border
+router acting as SRP registrar for `default.service.arpa.`, map the zone to it with
+[`conditional`](#conditional-dns-resolution). Conditional mappings take precedence over this handling, so the rest of
+the special-use domain protection stays enabled. With `fallbackUpstream`, a query that the mapped server fails to answer
+(no reply, SERVFAIL or REFUSED) gets that failure rather than the zone's negative answer, which downstream caches would
+keep after the server has recovered. Custom DNS with `fallbackUpstream` does the same for an alias whose target fails.
 
 Configuration parameters:
 
@@ -2061,7 +2214,8 @@ DNS64 (RFC 6147) enables IPv6-only clients to access IPv4-only services by synth
 When DNS64 is enabled, Blocky will:
 
 - Intercept AAAA queries and check if native IPv6 records exist
-- If no native AAAA records are found, query for A records
+- If no native AAAA records are found, query for A records, with the client's own query: its flags and its EDNS
+  options, such as an [ECS option](#edns-client-subnet-options), go to the upstream as they do with the AAAA query
 - Synthesize AAAA records by embedding IPv4 addresses into configured IPv6 prefixes
 - Return synthesized AAAA records with proper TTL and DNSSEC handling
 - Preserve CNAME/DNAME chains in synthesized responses
@@ -2166,6 +2320,13 @@ You can configure a custom exclusion set using the `dns64.exclusionSet` paramete
         - 64:ff9b::/96   # Includes configured prefix
     ```
 
+### Lookups that fail
+
+DNS64 asks for the AAAA records and, if there are none, for the A records:
+
+- **The AAAA lookup**: NXDOMAIN is returned. Any other RCODE but SERVFAIL counts as an empty answer and leads to the A lookup (RFC 6147 Section 5.1.2). SERVFAIL ends the query, and so does a lookup without a reply, which counts as SERVFAIL (Section 5.1.3). Section 5.1.2 would go on to the A lookup after these too. Blocky does not: a SERVFAIL may be a failure of validation, at Blocky or at the upstream, which Section 5.5 answers with SERVFAIL
+- **The A lookup**: a reply with any RCODE but NOERROR is returned for the AAAA question (Section 5.1.6), one above 15 as SERVFAIL. A lookup without a reply ends the query in SERVFAIL (Sections 5.1.3 and 5.1.6)
+
 ### DNSSEC Handling
 
 DNS64 handles DNSSEC as follows:
@@ -2195,25 +2356,77 @@ DNS64 adds overhead to DNS resolution:
 
 A query that Blocky does not serve is refused, on every listener, with the RCODE that says why:
 
+- NOTIMP for a NOTIFY, which Blocky does not implement
+  ([RFC 1996 §3.12](https://www.rfc-editor.org/rfc/rfc1996#section-3.12))
+- FORMERR for a query without a question
 - FORMERR for a query with more than one OPT record
   ([RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.1))
 - BADVERS, with an OPT record of version 0, for a query in another EDNS version than 0
   ([RFC 6891 §6.1.3](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3))
+- FORMERR for a query with more than one [ECS option](#edns-client-subnet-options): the order of options has no
+  meaning, so none of them is the subnet that the query is for
+  ([RFC 6891 §6.1.2](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.2),
+  [§7](https://www.rfc-editor.org/rfc/rfc6891#section-7))
 
-Such a query is not resolved, and no upstream is asked for it. It takes a token of the
-[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. Its reply is given
-above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+Such a query is not resolved: no upstream is asked for its name. It takes a token of the
+[rate limit](#rate-limiting-per-client-ip) and is in the [statistics](#statistics) as `REJECTED`. It is refused below
+the [client name lookup](#client-name-lookup), so that the statistics have it under the name of its client: with
+`clientLookup.upstream` set, it waits for the reverse lookup of its address whenever Blocky does not hold that name,
+unless the rate limit drops it. Its reply has the question of the query, where it has one, and Blocky's own OPT record
+for a query with one. It is given above the query log and the metrics, like that of `filtering` and `fqdnOnly`.
+
+A message that is refused from its header, or that cannot be read, gets its reply, if any, before all of that, with or
+without a question: one whose header announces more than one question, more than one answer or authority record or
+more than two additional records, or one with another opcode than QUERY and NOTIFY. It takes no token of the rate
+limit and is not in the statistics.
 
 ## Healthcheck
 
 Blocky responds to a dedicated `healthcheck.blocky` DNS query that is
-designed for container liveness probes. The handler is registered on
-the DNS listeners created by Blocky (UDP, TCP, DoT) and responds to any
-query type with `NOERROR` and an empty answer section. It does **not**
-go through the resolver chain, so it stays cheap and is unaffected by
-upstream health. A query for it that Blocky
-[refuses](#queries-that-blocky-refuses) goes through the resolver chain
-and is refused like any other.
+designed for container liveness probes. It is answered on every
+listener (UDP, TCP, DoT, DoH) and for any query type with `NOERROR` and
+an empty answer section. No upstream is asked for it, and it is not in
+the query log or the metrics. A query for it that Blocky
+[refuses](#queries-that-blocky-refuses), such as one in EDNS version 1,
+is refused like any other.
+
+Without a [rate limit](#rate-limiting-per-client-ip), which is the
+default, the name is answered at the head of the resolver chain, before
+anything else, for every address: it is not in the statistics and waits
+for no lookup, so it stays cheap and is unaffected by upstream health.
+
+With the rate limit enabled, that holds for a probe alone: a query to a
+DNS listener (UDP, TCP or DoT) from a loopback address, which is one
+from this host, or from an address in the limit's `allowlist`. It takes
+no token and is never dropped. `blocky healthcheck` and the
+`HEALTHCHECK` of the container image ask a DNS listener from a loopback
+address, unless `ports.dns` names an address that is not one.
+
+That is for a reason of security. The limiter keeps a bounded number of
+buckets, and a flood from source addresses that are not real can fill
+them; every address that is new is dropped then. Were the probe dropped
+too, such a flood would make a Blocky that serves fail its own liveness
+probe and be restarted.
+
+Every other query for the name is then a query like any other for the
+limit and the statistics: unless its address is in `allowlist`, it
+takes a token and is dropped when the bucket of its address is empty,
+or when the store is full and holds no bucket for it. A reply to every
+address above the limiter would be a reply without a limit, and over
+UDP the source address of a query can be forged. A reply over UDP is no
+larger than the query, so nothing is amplified. Over HTTP (DoH and
+`/api/query`) the name is never a probe's then, because a reverse proxy
+on this host asks from a loopback address for callers that are not this
+host.
+
+Like every query, it is then answered below the
+[client name lookup](#client-name-lookup), so that the statistics have
+it under the name of its client: with `clientLookup.upstream` set, it
+waits for the reverse lookup of its address whenever Blocky does not
+hold that name, and a probe can fail while that upstream does not
+answer. With a rate limit, a probe therefore asks a DNS listener, and
+one on another host, or one that asks another address of this host than
+a loopback one, belongs in `rateLimit.allowlist`.
 
 !!! example
 

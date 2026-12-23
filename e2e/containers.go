@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,9 +16,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/0xERR0R/blocky/config"
-	"github.com/0xERR0R/blocky/util"
 	"github.com/avast/retry-go/v5"
-	"github.com/miekg/dns"
 	"github.com/moby/moby/api/types/container"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -34,7 +33,7 @@ const (
 	postgresImage     = "postgres:15.2-alpine"
 	timescaleImage    = "timescale/timescaledb:latest-pg15"
 	mariaDBImage      = "mariadb:11"
-	mokaImage         = "ghcr.io/0xerr0r/dns-mokka:0.4.0"
+	mokaImage         = "ghcr.io/0xerr0r/dns-mokka:0.5.0"
 	staticServerImage = "halverneus/static-file-server:latest"
 	nginxImage        = "nginx:1.27-alpine"
 	blockyImage       = "blocky-e2e"
@@ -68,26 +67,28 @@ func createDNSMokkaContainer(ctx context.Context, alias string, e2eNet *testcont
 		mokaRules[fmt.Sprintf("MOKKA_RULE_%d", i)] = rule
 	}
 
+	// Blocky reaches DNS-Mokka over the test network. Wait for both listeners
+	// without publishing a host port or probing for a shell in the scratch image.
 	req := testcontainers.ContainerRequest{
-		Image:        mokaImage,
-		ExposedPorts: []string{"53/tcp", "53/udp"},
-		WaitingFor:   wait.ForExposedPort(),
-		Env:          mokaRules,
+		Image:      mokaImage,
+		Env:        mokaRules,
+		WaitingFor: wait.ForLog("DNS-Mokka ready").WithStartupTimeout(startupTimeout),
 	}
 
 	return startContainerWithNetwork(ctx, req, alias, e2eNet)
 }
 
-// createHTTPServerContainer creates a static HTTP server container that serves one file with the given lines
-// and is attached to the test network under the given alias.
-// It is automatically terminated when the test is finished.
-//
-// The file is served via a bind-mounted host directory so that the host file's
-// modification time is visible inside the container. This allows Go's
-// http.FileServer (used by halverneus/static-file-server) to emit a valid
-// Last-Modified header and return 304 for conditional requests.
-func createHTTPServerContainer(ctx context.Context, alias string, e2eNet *testcontainers.DockerNetwork,
+// createHTTPServerContainer serves a single file at http://httpserver:8080 on the test network.
+func createHTTPServerContainer(ctx context.Context, e2eNet *testcontainers.DockerNetwork,
 	filename string, lines ...string,
+) (testcontainers.Container, error) {
+	return createHTTPServerWithFiles(ctx, "httpserver", e2eNet, map[string][]string{filename: lines})
+}
+
+// Bind-mount the files so http.FileServer sees their modification times and
+// can return Last-Modified and 304 responses for conditional requests.
+func createHTTPServerWithFiles(ctx context.Context, alias string, e2eNet *testcontainers.DockerNetwork,
+	files map[string][]string,
 ) (testcontainers.Container, error) {
 	dir, err := os.MkdirTemp("", "blocky_e2e_httpdir-")
 	Expect(err).Should(Succeed())
@@ -96,17 +97,10 @@ func createHTTPServerContainer(ctx context.Context, alias string, e2eNet *testco
 		return os.RemoveAll(dir)
 	})
 
-	f, err := os.OpenFile(filepath.Join(dir, filename), os.O_CREATE|os.O_WRONLY, modeWorldReadable)
-	Expect(err).Should(Succeed())
-	for i, l := range lines {
-		if i != 0 {
-			_, err = f.WriteString("\n")
-			Expect(err).Should(Succeed())
-		}
-		_, err = f.WriteString(l)
+	for filename, lines := range files {
+		err := os.WriteFile(filepath.Join(dir, filename), []byte(strings.Join(lines, "\n")), modeWorldReadable)
 		Expect(err).Should(Succeed())
 	}
-	Expect(f.Close()).Should(Succeed())
 
 	req := testcontainers.ContainerRequest{
 		Image:        staticServerImage,
@@ -285,7 +279,7 @@ func buildBlockyContainerRequest(confFile string) testcontainers.ContainerReques
 
 	req := testcontainers.ContainerRequest{
 		Image:        image,
-		ExposedPorts: []string{"53/tcp", "53/udp", "4000/tcp", "4000/udp"},
+		ExposedPorts: []string{"53/tcp"},
 		Files: []testcontainers.ContainerFile{
 			{
 				HostFilePath:      confFile,
@@ -337,6 +331,16 @@ func createBlockyContainerInternal(ctx context.Context, e2eNet *testcontainers.D
 	}
 
 	req := buildBlockyContainerRequest(confFile)
+	// Host-side DNS queries use TCP. Publish the web test port only for
+	// fixtures that listen on it; proxies reach Blocky over the test network.
+	if slices.Contains(cfg.Ports.HTTP, ":4000") || slices.Contains(cfg.Ports.HTTPS, ":4000") {
+		req.ExposedPorts = append(req.ExposedPorts, "4000/tcp")
+	}
+
+	if cfg.HTTP3.Enable {
+		req.ExposedPorts = append(req.ExposedPorts, "4000/udp")
+	}
+
 	req.Files = append(req.Files, extraFiles...)
 
 	if len(binds) > 0 {
@@ -428,15 +432,18 @@ func checkBlockyReadiness(ctx context.Context, cfg *config.Config, container tes
 		retry.DelayType(retry.BackOffDelay),
 		retry.Delay(time.Second)).Do(
 		func() error {
-			_, err = doDNSRequest(ctx, container, util.NewMsgWithQuestion("healthcheck.blocky.", dns.Type(dns.TypeA)))
+			// The health check of the container has shown that Blocky answers. A connection shows
+			// that the port is mapped, and it is no query: one for the health check name from
+			// this address would take a token of a rate limit and be in the statistics.
+			err = dialDNSPort(ctx, container)
 			if err != nil {
-				return fmt.Errorf("DNS request failed: %w", err)
+				return fmt.Errorf("DNS port is not reachable: %w", err)
 			}
 
 			return nil
 		})
 	if err != nil {
-		return fmt.Errorf("can't perform the DNS healthcheck request: %w", err)
+		return fmt.Errorf("can't connect to the DNS port: %w", err)
 	}
 
 	for _, httpPort := range cfg.Ports.HTTP {

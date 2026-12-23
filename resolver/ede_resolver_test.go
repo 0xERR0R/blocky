@@ -276,6 +276,39 @@ var _ = Describe("EdeResolver", func() {
 				Should(WithTransform(extractEdeOption, HaveField("InfoCode", Equal(dns.ExtendedErrorCodeForgedAnswer))))
 		})
 
+		// RFC 8914 section 3: "Senders MAY include more than one EDE option"
+		DescribeTable("adds the extended error of the response type beside those that the reply of an upstream came with",
+			func(rType ResponseType, rcode int, has ...dns.EDNS0) {
+				reply := new(dns.Msg)
+				reply.Rcode = rcode
+				reply.SetEdns0(4096, false)
+				reply.IsEdns0().Option = append([]dns.EDNS0{}, has...)
+
+				next := &mockResolver{}
+				next.On("Resolve", mock.Anything).Return(&Response{Res: reply, RType: rType, Reason: "Test"}, nil)
+				sut.Next(next)
+
+				resp, err := sut.Resolve(ctx, newRequest("example.com.", A))
+				Expect(err).Should(Succeed())
+
+				own := &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeForgedAnswer, ExtraText: "Test"}
+				Expect(resp.Res.IsEdns0().Option).Should(Equal(append(append([]dns.EDNS0{}, has...), own)))
+			},
+			Entry("the answer of a conditional upstream", ResponseTypeCONDITIONAL, dns.RcodeSuccess,
+				&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeStaleAnswer, ExtraText: "upstream"}),
+			Entry("the NXDOMAIN of a conditional upstream", ResponseTypeCONDITIONAL, dns.RcodeNameError,
+				&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeStaleNXDOMAINAnswer, ExtraText: "upstream"}),
+			Entry("an answer that came with two", ResponseTypeCONDITIONAL, dns.RcodeSuccess,
+				&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeStaleAnswer, ExtraText: "upstream"},
+				&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNoReachableAuthority, ExtraText: "upstream: a text"}),
+			Entry("an answer that came with one of the same code", ResponseTypeCONDITIONAL, dns.RcodeSuccess,
+				&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeForgedAnswer, ExtraText: "upstream"}),
+			Entry("a DNS64 answer, which has those of the A reply", ResponseTypeSYNTHESIZED, dns.RcodeSuccess,
+				&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeStaleAnswer, ExtraText: "upstream"}),
+			Entry("a reply of customDNS that came with one", ResponseTypeCUSTOMDNS, dns.RcodeSuccess,
+				&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeStaleAnswer, ExtraText: "upstream"}),
+		)
+
 		It("gives a SERVFAIL of the DNSSEC resolver that has no extended error DNSSEC Bogus", func() {
 			failed := new(dns.Msg)
 			failed.Rcode = dns.RcodeServerFailure
@@ -360,5 +393,49 @@ var _ = Describe("EdeResolver", func() {
 				Expect(hook.Calls).ShouldNot(BeEmpty())
 			})
 		})
+	})
+})
+
+var _ = Describe("The extended DNS errors of an upstream's reply", func() {
+	// RFC 8914 section 3: the client takes an option of a reply for one of the resolver that sent
+	// it, so an extended error that is passed on says in its text that it is another's
+	It("are marked as an upstream's, with the text that they came with", func() {
+		nsid := &dns.EDNS0_NSID{Code: dns.EDNS0NSID, Nsid: "6e73"}
+
+		reply := new(dns.Msg)
+		reply.SetEdns0(1232, false)
+		reply.IsEdns0().Option = []dns.EDNS0{
+			&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: "no reply from 192.0.2.53"},
+			nsid,
+			&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNoReachableAuthority},
+		}
+
+		Expect(attributed(reply)).Should(BeIdenticalTo(reply))
+		Expect(reply.IsEdns0().Option).Should(Equal([]dns.EDNS0{
+			&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: "upstream: no reply from 192.0.2.53"},
+			nsid,
+			&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNoReachableAuthority, ExtraText: "upstream"},
+		}))
+	})
+
+	// RFC 8914 section 3: "implementers and operators creating EDE options SHOULD avoid lengthy
+	// EXTRA-TEXT contents"
+	It("have a text no longer than that of blocky's own, cut at a character", func() {
+		reply := new(dns.Msg)
+		reply.SetEdns0(1232, false)
+		reply.IsEdns0().Option = []dns.EDNS0{
+			&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeNetworkError, ExtraText: strings.Repeat("e", 189) + "é and more"},
+		}
+
+		attributed(reply)
+
+		Expect(util.GetEdns0Option[*dns.EDNS0_EDE](reply).ExtraText).Should(Equal("upstream: " + strings.Repeat("e", 189)))
+	})
+
+	It("leaves a reply without an OPT record as it is", func() {
+		reply := new(dns.Msg)
+
+		Expect(attributed(reply)).Should(BeIdenticalTo(reply))
+		Expect(reply.Extra).Should(BeEmpty())
 	})
 })

@@ -2,9 +2,11 @@ package resolver
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net"
 	"net/netip"
+	"slices"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
@@ -17,9 +19,6 @@ import (
 const (
 	// WellKnownDNS64Prefix Well-known DNS64 prefix (RFC 6052)
 	WellKnownDNS64Prefix = "64:ff9b::/96"
-
-	// DNS constants
-	edns0BufferSize = 4096 // RFC 6891 standard EDNS0 buffer size
 
 	// RFC 6147 §5.1.7: TTL limit of a synthesized AAAA RR when the AAAA response has no SOA
 	noSOASynthesisTTL = 600
@@ -113,16 +112,25 @@ func (r *DNS64Resolver) Resolve(ctx context.Context, request *model.Request) (*m
 
 	// Pass query to next resolver
 	response, err := r.next.Resolve(ctx, request)
-	// RFC 6147 §5.1.2: return a name error and treat any other RCODE as an
-	// empty answer, also one above 15. SERVFAIL is returned as well, on purpose:
-	// it may be a validation failure (§5.5), blocky's or the upstream's.
-	if err != nil || response.Res.Rcode == dns.RcodeNameError || response.Res.Rcode == dns.RcodeServerFailure {
+	if err != nil {
 		return response, err
 	}
 
-	// Check if response has AAAA records that are NOT all in exclusion set.
+	// RFC 6147 §5.1.4: an AAAA record in the exclusion set is never returned,
+	// whatever the RCODE: this response may be returned below as it is, or by
+	// the fallbacks of the synthesis.
+	response = r.withoutExcludedAAAA(response, logger)
+
+	// RFC 6147 §5.1.2: return a name error and treat any other RCODE as an
+	// empty answer, also one above 15. SERVFAIL is returned as well, on purpose:
+	// it may be a validation failure (§5.5), blocky's or the upstream's.
+	if response.Res.Rcode == dns.RcodeNameError || response.Res.Rcode == dns.RcodeServerFailure {
+		return response, nil
+	}
+
 	// Only for NOERROR: the answer section of any other RCODE counts as empty.
-	if response.Res.Rcode == dns.RcodeSuccess && r.hasValidAAAARecords(response, logger) {
+	// If no AAAA record is left, the answer counts as empty too.
+	if response.Res.Rcode == dns.RcodeSuccess && len(util.ExtractRecords[*dns.AAAA](response.Res)) > 0 {
 		logger.Debug("existing valid AAAA found, skipping synthesis")
 
 		return response, nil
@@ -134,42 +142,36 @@ func (r *DNS64Resolver) Resolve(ctx context.Context, request *model.Request) (*m
 	return r.synthesizeFromA(ctx, request, response, logger)
 }
 
-// hasValidAAAARecords checks if response has any AAAA records not in exclusion set
-func (r *DNS64Resolver) hasValidAAAARecords(response *model.Response, logger *logrus.Entry) bool {
-	aaaaRecords := util.ExtractRecords[*dns.AAAA](response.Res)
-	if len(aaaaRecords) == 0 {
-		logger.Debug("no AAAA records in response")
+// withoutExcludedAAAA returns the response without its AAAA records in the
+// exclusion set. The AAAA RRset that is left no longer matches its signature,
+// so its RRSIGs are dropped and AD is cleared, as for a synthesized RRset.
+func (r *DNS64Resolver) withoutExcludedAAAA(response *model.Response, logger *logrus.Entry) *model.Response {
+	isExcluded := func(rr dns.RR) bool {
+		aaaa, ok := rr.(*dns.AAAA)
 
-		return false
+		return ok && r.isInExclusionSet(aaaa.AAAA)
 	}
 
-	logger.Debugf("found %d AAAA record(s), checking exclusion set", len(aaaaRecords))
+	if !slices.ContainsFunc(response.Res.Answer, isExcluded) {
+		return response
+	}
 
-	// Check if all AAAA records are in exclusion set
-	allExcluded := true
-	excludedCount := 0
-
-	for _, aaaa := range aaaaRecords {
-		if r.isInExclusionSet(aaaa.AAAA) {
+	filtered := *response
+	filtered.Res = response.Res.Copy()
+	filtered.Res.Answer = slices.DeleteFunc(filtered.Res.Answer, func(rr dns.RR) bool {
+		if aaaa, ok := rr.(*dns.AAAA); ok && r.isInExclusionSet(aaaa.AAAA) {
 			logger.Debugf("AAAA record %s is in exclusion set", aaaa.AAAA)
-			excludedCount++
-		} else {
-			allExcluded = false
 
-			break
+			return true
 		}
-	}
 
-	if allExcluded {
-		logger.Debugf("all %d AAAA record(s) in exclusion set, will synthesize", excludedCount)
+		sig, ok := rr.(*dns.RRSIG)
 
-		return false
-	}
+		return ok && sig.TypeCovered == dns.TypeAAAA
+	})
+	filtered.Res.AuthenticatedData = false
 
-	logger.Debugf("%d of %d AAAA record(s) not in exclusion set, using original response",
-		len(aaaaRecords)-excludedCount, len(aaaaRecords))
-
-	return true
+	return &filtered
 }
 
 // isInExclusionSet checks if an IPv6 address is in the exclusion set
@@ -203,31 +205,23 @@ func (r *DNS64Resolver) synthesizeFromA(
 	aaaaResponse *model.Response,
 	logger *logrus.Entry,
 ) (*model.Response, error) {
-	// Create new A query for same name
-	aReq := util.NewMsgWithQuestion(originalRequest.Req.Question[0].Name, dns.Type(dns.TypeA))
-
-	// Copy DNSSEC flags from original AAAA query
-	if originalRequest.Req.IsEdns0() != nil {
-		aReq.SetEdns0(edns0BufferSize, originalRequest.Req.IsEdns0().Do())
-	}
-	aReq.CheckingDisabled = originalRequest.Req.CheckingDisabled
-	aReq.RecursionDesired = originalRequest.Req.RecursionDesired
-
-	// Resolve the A input in the same client view and retain the cache retry state.
-	aRequest := *originalRequest
-	aRequest.Req = aReq
+	// The A query is the client's AAAA query with the other type: its flags and its OPT record
+	// go with it, so the address that is synthesized from is the one this client gets for the
+	// name. It is resolved in the same client view and retains the cache retry state.
+	aQuestion := originalRequest.Req.Question[0]
+	aQuestion.Qtype = dns.TypeA
 
 	// Send A query through next resolver
-	aResponse, err := r.next.Resolve(ctx, &aRequest)
+	aResponse, err := r.next.Resolve(ctx, requestFor(originalRequest, aQuestion))
 	if err != nil {
-		logger.Debugf("A query failed: %v", err)
-
-		return aaaaResponse, nil // Return original AAAA response
+		// RFC 6147 §5.1.6: an error of the A query is the basis of the answer, and a query
+		// without a reply is a server failure (§5.1.3): no "no AAAA record" for a client to keep.
+		return nil, fmt.Errorf("the A query of DNS64 got no reply: %w", err)
 	}
 
-	// Handle RCODE. One above 15 is a failure of the server, as SERVFAIL is (RFC 6147 §5.1.6).
-	if aResponse.Res.Rcode == dns.RcodeServerFailure || aResponse.Res.Rcode == dns.RcodeNameError ||
-		aResponse.Res.Rcode > maxHeaderRcode {
+	// Handle RCODE. RFC 6147 §5.1.6: an error of the A query is the basis of the answer, so its
+	// reply ends the AAAA query, whatever its RCODE.
+	if aResponse.Res.Rcode != dns.RcodeSuccess {
 		// Preserve the denial, including any alias chain to the nonexistent name.
 		// Only the ID and question belong to the original AAAA transaction.
 		failure := *aResponse
@@ -239,13 +233,6 @@ func (r *DNS64Resolver) synthesizeFromA(
 		}
 
 		return &failure, nil
-	}
-
-	if aResponse.Res.Rcode != dns.RcodeSuccess {
-		// Other RCODEs: treat as empty response (alternative behavior from RFC 6147 Section 5.1.2)
-		logger.Debugf("A query returned RCODE %d, treating as empty", aResponse.Res.Rcode)
-
-		return aaaaResponse, nil
 	}
 
 	// Extract A records from response

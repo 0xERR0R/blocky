@@ -35,7 +35,7 @@ var _ = Describe("DNSSECResolver", func() {
 			ctx := context.Background()
 			mockUpstream := &mockResolver{}
 
-			sut, _ := NewDNSSECResolver(ctx, config.DNSSEC{Validate: false}, mockUpstream)
+			sut, _ := NewDNSSECResolver(ctx, config.DNSSEC{Validate: false}, config.ECS{}, mockUpstream)
 			expectValidResolverType(sut)
 		})
 	})
@@ -51,7 +51,7 @@ var _ = Describe("DNSSECResolver", func() {
 	Describe("NewDNSSECResolver", func() {
 		When("DNSSEC validation is disabled", func() {
 			It("should create resolver without validator", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
 				Expect(err).Should(Succeed())
 				Expect(resolver).ShouldNot(BeNil())
 
@@ -68,7 +68,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("should create resolver with validator", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
 				Expect(err).Should(Succeed())
 				Expect(resolver).ShouldNot(BeNil())
 
@@ -88,7 +88,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("should create resolver with custom trust anchors", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
 				Expect(err).Should(Succeed())
 				Expect(resolver).ShouldNot(BeNil())
 
@@ -108,7 +108,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("should return error", func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
 				Expect(err).Should(HaveOccurred())
 				Expect(resolver).Should(BeNil())
 			})
@@ -139,7 +139,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			JustBeforeEach(func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
 				Expect(err).Should(Succeed())
 
 				sut, _ = resolver.(*DNSSECResolver)
@@ -175,7 +175,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			JustBeforeEach(func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
 				Expect(err).Should(Succeed())
 
 				sut, _ = resolver.(*DNSSECResolver)
@@ -438,7 +438,7 @@ var _ = Describe("DNSSECResolver", func() {
 
 		When("upstream resolver returns error", func() {
 			JustBeforeEach(func() {
-				resolver, err := NewDNSSECResolver(ctx, sutConfig, mockUpstream)
+				resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
 				Expect(err).Should(Succeed())
 
 				sut, _ = resolver.(*DNSSECResolver)
@@ -461,7 +461,7 @@ var _ = Describe("DNSSECResolver", func() {
 		})
 
 		JustBeforeEach(func() {
-			resolver, err := NewDNSSECResolver(ctx, sutConfig, mockUpstream)
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
 			Expect(err).Should(Succeed())
 
 			sut, _ = resolver.(*DNSSECResolver)
@@ -485,7 +485,7 @@ var _ = Describe("DNSSECResolver", func() {
 		})
 
 		JustBeforeEach(func() {
-			resolver, err := NewDNSSECResolver(ctx, sutConfig, mockUpstream)
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
 			Expect(err).Should(Succeed())
 
 			sut, _ = resolver.(*DNSSECResolver)
@@ -534,6 +534,37 @@ var _ = Describe("DNSSECResolver", func() {
 			Expect(opt).ShouldNot(BeNil())
 			Expect(opt.UDPSize()).Should(Equal(uint16(8192)))
 			Expect(opt.Do()).Should(BeTrue())
+		})
+	})
+
+	Describe("the DAU, DHU and N3U options of a client's query", func() {
+		BeforeEach(func() {
+			sutConfig.Validate = true
+		})
+
+		JustBeforeEach(func() {
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
+			Expect(err).Should(Succeed())
+
+			sut, _ = resolver.(*DNSSECResolver)
+			sut.Next(mockUpstream)
+		})
+
+		// RFC 6975 section 4.2.1: a resolver that validates sends each on with the union of the
+		// client's list and its own
+		It("go on with what the validator supports added to the client's list", func() {
+			req := util.NewMsgWithQuestion("example.com.", A)
+			req.SetEdns0(4096, true)
+			req.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_DAU{Code: dns.EDNS0DAU, AlgCode: []uint8{dns.ED448}}}
+
+			response, _ := util.NewMsgWithAnswer("example.com.", 300, A, "192.0.2.1")
+			mockUpstream.On("Resolve", mock.Anything).Return(&model.Response{Res: response}, nil)
+
+			_, err := sut.Resolve(ctx, &model.Request{Req: req, Protocol: model.RequestProtocolUDP})
+			Expect(err).Should(Succeed())
+
+			Expect(req.IsEdns0().Option).Should(HaveLen(1))
+			Expect(req.IsEdns0().Option[0].(*dns.EDNS0_DAU).AlgCode).Should(ContainElements(dns.ED448, dns.ED25519))
 		})
 	})
 
@@ -590,7 +621,7 @@ var _ = Describe("DNSSECResolver", func() {
 		})
 
 		JustBeforeEach(func() {
-			resolver, err := NewDNSSECResolver(ctx, sutConfig, mockUpstream)
+			resolver, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
 			Expect(err).Should(Succeed())
 
 			sut, _ = resolver.(*DNSSECResolver)
@@ -825,7 +856,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("bounds both delivery and cache reuse by the signed TTL despite a higher cache minimum", func() {
-				cache, err := NewCachingResolver(ctx, config.Caching{MinCachingTime: config.Duration(time.Hour)}, sutConfig, nil)
+				cache, err := NewCachingResolver(ctx, config.Caching{MinCachingTime: config.Duration(time.Hour)}, sutConfig, config.ECS{}, nil)
 				Expect(err).Should(Succeed())
 
 				cache.Next(mockUpstream)
@@ -1095,7 +1126,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("asks the upstream, not the cache below, which then holds the second reply", func() {
-				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, nil)
+				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, nil)
 				Expect(err).Should(Succeed())
 
 				cache.Next(mockUpstream)
@@ -1120,7 +1151,7 @@ var _ = Describe("DNSSECResolver", func() {
 			DescribeTable("refuses a question that failed twice without asking, for a second the first time",
 				func(cached bool) {
 					if cached {
-						cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, nil)
+						cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, nil)
 						Expect(err).Should(Succeed())
 
 						cache.Next(mockUpstream)
@@ -1368,6 +1399,35 @@ var _ = Describe("DNSSECResolver", func() {
 
 				Expect(others).Should(Equal(2))
 				Expect(asked[dns.TypeA]).Should(Equal(8))
+			})
+
+			// RFC 7871 §7.3.1: a reply is one for the client subnet of its query, and so is the failure
+			// of its validation, whether the client or a mask put the subnet into the query.
+			It("refuses a query for the failure of one that went to the upstream with the same client subnet", func() {
+				sut.ecs = config.ECS{IPv4Mask: 24}
+
+				// Two replies fail validation, and a third one is authentic
+				replies = []*dns.Msg{{Answer: []dns.RR{a}}, {Answer: []dns.RR{a}}, {Answer: signed(a)}}
+
+				from := func(address string) *model.Request {
+					return &model.Request{Req: util.NewMsgWithQuestion("example.com.", A), ClientIP: net.ParseIP(address)}
+				}
+
+				resp, err := sut.Resolve(ctx, from("192.0.2.1"))
+				Expect(err).Should(Succeed())
+				told(resp)
+				Expect(asked[dns.TypeA]).Should(Equal(2))
+
+				// A client of that subnet is refused without a query, and one of another subnet is asked for
+				resp, err = sut.Resolve(ctx, from("192.0.2.200"))
+				Expect(err).Should(Succeed())
+				told(resp)
+				Expect(asked[dns.TypeA]).Should(Equal(2))
+
+				resp, err = sut.Resolve(ctx, from("198.51.100.1"))
+				Expect(err).Should(Succeed())
+				Expect(resp.Res.AuthenticatedData).Should(BeTrue())
+				Expect(asked[dns.TypeA]).Should(Equal(3))
 			})
 
 			// RFC 9520 §3.2: nothing is sent for a query that matches a cached failure. That holds for
@@ -1662,7 +1722,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("asks again for every query if the cache below cannot hold the second reply", func() {
-				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, nil)
+				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, nil)
 				Expect(err).Should(Succeed())
 
 				cache.Next(mockUpstream)
@@ -1684,7 +1744,7 @@ var _ = Describe("DNSSECResolver", func() {
 			// upstream answer. It has no RRSIG, so for a name of a signed zone it fails validation.
 			// Asked again, the question goes past the cache, and DNS64 makes the answer anew.
 			It("asks again for an answer of DNS64 that the cache below holds, which is made anew", func() {
-				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, nil)
+				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, nil)
 				Expect(err).Should(Succeed())
 
 				dns64 := NewDNS64Resolver(config.DNS64{Enable: true})
@@ -1738,7 +1798,7 @@ var _ = Describe("DNSSECResolver", func() {
 				JustBeforeEach(func() {
 					// Without a time for negative answers the cache does not hold the denial
 					negative := config.Duration(30 * time.Minute)
-					cache, err := NewCachingResolver(ctx, config.Caching{CacheTimeNegative: negative}, sutConfig, nil)
+					cache, err := NewCachingResolver(ctx, config.Caching{CacheTimeNegative: negative}, sutConfig, config.ECS{}, nil)
 					Expect(err).Should(Succeed())
 
 					dns64 = NewDNS64Resolver(config.DNS64{Enable: true})
@@ -1815,7 +1875,7 @@ var _ = Describe("DNSSECResolver", func() {
 				// A resolver that may make one upstream query for a validation has none left for the DS
 				// RRset of the delegation
 				sutConfig.MaxUpstreamQueries = 1
-				frugal, err := NewDNSSECResolver(ctx, sutConfig, mockUpstream)
+				frugal, err := NewDNSSECResolver(ctx, sutConfig, config.ECS{}, mockUpstream)
 				Expect(err).Should(Succeed())
 
 				frugal.Next(mockUpstream)

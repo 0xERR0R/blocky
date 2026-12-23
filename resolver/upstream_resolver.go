@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -42,6 +43,14 @@ const (
 	// connPoolIdleTimeout discards pooled connections idle longer than this,
 	// before an upstream is likely to have closed them.
 	connPoolIdleTimeout = 30 * time.Second
+
+	// dohPingInterval and dohPingTimeout have HTTP/2 ping a connection that received
+	// nothing for the interval, and close it when the ping gets no answer in time.
+	// Without that, a connection whose path went away without a close, as after a
+	// change of the WAN address, is used until TCP gives up on it, and every query
+	// sent on it times out.
+	dohPingInterval = 5 * time.Second
+	dohPingTimeout  = 2 * time.Second
 
 	// upstreamUDPBufferFloor is the minimum EDNS0 UDP buffer (bytes) blocky advertises to plain-DNS
 	// upstreams, independent of what the client requested. 1232 is the DNS-flag-day-2020 value: big
@@ -201,6 +210,10 @@ func createUpstreamClient(cfg upstreamConfig) upstreamClient {
 	case config.NetProtocolHttps:
 		transport := util.DefaultHTTPTransport()
 		transport.TLSClientConfig = &tlsConfig
+		// set on http.DefaultTransport once that was used, and the copy of it would keep
+		// this transport on HTTP/1.1
+		transport.TLSNextProto = nil
+		transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: dohPingInterval, PingTimeout: dohPingTimeout}
 
 		return &httpUpstreamClient{
 			userAgent: cfg.UserAgent,
@@ -510,7 +523,8 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 		tcpResp, tcpRTT, tcpErr := r.tcpClient.ExchangeContext(ctx, msg, upstreamURL)
 		if tcpErr != nil {
 			return nil, 0, fmt.Errorf(
-				"UDP response question section doesn't match the request and TCP fallback failed: %w", tcpErr)
+				"UDP response question section doesn't match the request and TCP fallback failed: %w", tcpErr,
+			)
 		}
 
 		resp, rtt = tcpResp, tcpRTT
@@ -572,11 +586,22 @@ func paddedQuery(msg *dns.Msg, sizeIgnored bool) *dns.Msg {
 	return query
 }
 
-// isReplyTo reports whether reply is the reply of an upstream to query: a response with the
-// ID and the opcode of the query (RFC 1035 §4.1.1) and with its question (RFC 5452 §9.1).
-// Resolve asks it of what every transport returns.
+// hasStrayOptRecord reports whether msg has an OPT record outside its additional section, the
+// one place where "The OPT RR MAY be placed" (RFC 6891 §6.1.1). No reader takes such a record
+// for the OPT record of the message: it would be kept and passed on as a record of the answer.
+func hasStrayOptRecord(msg *dns.Msg) bool {
+	isOPT := func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeOPT }
+
+	return slices.ContainsFunc(msg.Answer, isOPT) || slices.ContainsFunc(msg.Ns, isOPT)
+}
+
+// isReplyTo reports whether reply is the reply of an upstream to query: a response with the ID
+// and the opcode of the query (RFC 1035 §4.1.1), with its question (RFC 5452 §9.1), with no other
+// client subnet than it (RFC 7871 §7.3) and with no OPT record but one in its additional section
+// (RFC 6891 §6.1.1). Resolve asks it of what every transport returns.
 func isReplyTo(query, reply *dns.Msg) bool {
-	if !reply.Response || reply.Id != query.Id || reply.Opcode != query.Opcode {
+	if !reply.Response || reply.Id != query.Id || reply.Opcode != query.Opcode ||
+		util.HasMultipleOptRecords(reply) || hasStrayOptRecord(reply) || !answersSubnetOf(query, reply) {
 		return false
 	}
 
@@ -688,53 +713,23 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 		return nil, fmt.Errorf("failed to resolve upstream IPs for %s: %w", r.cfg.String(), err)
 	}
 
-	var (
-		resp *dns.Msg
-		ip   net.IP
-	)
+	resp, err := r.ask(ctx, logger, ips, request, request.Req)
 
-	err = retry.New(
-		retry.Context(ctx),
-		retry.Attempts(retryAttempts),
-		retry.DelayType(retry.FixedDelay),
-		retry.Delay(1*time.Millisecond),
-		retry.LastErrorOnly(true),
-		retry.RetryIf(isTimeout),
-		retry.OnRetry(func(n uint, err error) {
-			logger.WithFields(logrus.Fields{
-				logFieldUpstream: r.cfg.String(),
-				"upstream_ip":    ip.String(),
-				"question":       util.QuestionToString(request.Req.Question),
-				"attempt":        fmt.Sprintf("%d/%d", n+1, retryAttempts),
-			}).Debugf("%s, retrying...", err)
+	// RFC 7871 §7.1.3: "If the Forwarding Resolver receives a REFUSED response when it sends a
+	// query that includes a non-zero ADDRESS, it MUST retry with no ADDRESS."
+	if subnet := refusedSubnet(request.Req, resp); err == nil && subnet != nil {
+		logger.WithField(logFieldUpstream, r.cfg.String()).Debug("client subnet refused, asking again with no address")
 
-			ips.Next()
-		})).Do(
-		func() error {
-			ip = ips.Current()
-			upstreamURL := r.upstreamClient.fmtURL(ip, r.cfg.Port, r.cfg.Path)
+		// "no ADDRESS set, i.e., SOURCE PREFIX-LENGTH is set to 0" (§7.1.2): sentTo makes that option
+		again := request.Req.Copy()
+		util.GetEdns0Option[*dns.EDNS0_SUBNET](again).SourceNetmask = 0
 
-			ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout.ToDuration())
-			defer cancel()
+		resp, err = r.ask(ctx, logger, ips, request, again)
+		if err == nil {
+			forSubnetAlone(resp, subnet)
+		}
+	}
 
-			response, rtt, err := r.exchange(ctx, request.Req, upstreamURL)
-			if err != nil {
-				return fmt.Errorf("can't resolve request via upstream server %s (%s): %w", r.cfg, upstreamURL, err)
-			}
-
-			// Where a reply is compared with its query, whatever transport it came over. Over DoH
-			// and DoQ its ID is compared before that, when it is unpacked (unpackReplyWithID0).
-			// Asking again would not help, so neither is a timeout for the retry above.
-			if !isReplyTo(request.Req, response) {
-				return fmt.Errorf("upstream server %s (%s) sent a message that is not the reply to the query",
-					r.cfg, upstreamURL)
-			}
-
-			resp = response
-			r.logResponse(logger, request, response, ip, rtt)
-
-			return nil
-		})
 	if err != nil {
 		return nil, fmt.Errorf("all %d attempts to resolve via upstream %s failed: %w", retryAttempts, r.cfg.String(), err)
 	}
@@ -745,12 +740,61 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 		resp = failureFor(request.Req, resp)
 	}
 
-	return &model.Response{Res: resp, Reason: r.reason}, nil
+	return &model.Response{Res: attributed(resp), Reason: r.reason}, nil
 }
 
-// exchange sends msg to the upstream at upstreamURL, padded if the transport is encrypted. The
-// reply to a query without an OPT record is returned without one (RFC 6891 §7): the record that
-// the padding or, over UDP, the buffer floor (udpRequestWithBufferFloor) added was for the upstream.
+// ask sends query, the query of request or one in its place, to the upstream, at the next of its
+// addresses if one gives no reply in time, and returns the reply to it
+func (r *UpstreamResolver) ask(
+	ctx context.Context, logger *logrus.Entry, ips *IPSet, request *model.Request, query *dns.Msg,
+) (resp *dns.Msg, err error) {
+	var ip net.IP
+
+	err = retry.New(
+		retry.Context(ctx),
+		retry.Attempts(retryAttempts),
+		retry.DelayType(retry.FixedDelay),
+		retry.Delay(1*time.Millisecond),
+		retry.LastErrorOnly(true),
+		retry.RetryIf(isTimeout),
+		retry.OnRetry(func(n uint, err error) {
+			r.logRetry(logger, request, ip, n, err)
+			ips.Next()
+		}),
+	).Do(
+		func() error {
+			ip = ips.Current()
+			upstreamURL := r.upstreamClient.fmtURL(ip, r.cfg.Port, r.cfg.Path)
+
+			ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout.ToDuration())
+			defer cancel()
+
+			sent := sentTo(query, ip) // its ECS option may depend on the transport
+			response, rtt, err := r.exchange(ctx, sent, upstreamURL)
+			if err != nil {
+				return fmt.Errorf("can't resolve request via upstream server %s (%s): %w", r.cfg, upstreamURL, err)
+			}
+
+			// Where a reply is compared with its query, whatever transport it came over. Over DoH
+			// and DoQ its ID is compared before that, when it is unpacked (unpackReplyWithID0).
+			// Asking again would not help, so neither is a timeout for the retry above.
+			if !isReplyTo(sent, response) {
+				return fmt.Errorf("upstream server %s (%s) sent a message that is not the reply to the query",
+					r.cfg, upstreamURL)
+			}
+
+			resp = takenFor(sent, response)
+			r.logResponse(logger, request, response, ip, rtt)
+
+			return nil
+		},
+	)
+
+	return resp, err
+}
+
+// exchange sends msg to the upstream at upstreamURL, padded if the transport is encrypted. What
+// came for it is returned as it came: isReplyTo is asked of that, before takenFor takes a record out.
 func (r *UpstreamResolver) exchange(
 	ctx context.Context, msg *dns.Msg, upstreamURL string,
 ) (*dns.Msg, time.Duration, error) {
@@ -759,12 +803,18 @@ func (r *UpstreamResolver) exchange(
 		query = paddedQuery(msg, r.cfg.Net != config.NetProtocolTcpTls)
 	}
 
-	response, rtt, err := r.upstreamClient.callExternal(ctx, query, upstreamURL)
-	if err == nil && msg.IsEdns0() == nil {
-		util.RemoveEdns0Record(response)
-	}
+	return r.upstreamClient.callExternal(ctx, query, upstreamURL)
+}
 
-	return response, rtt, err
+func (r *UpstreamResolver) logRetry(
+	logger *logrus.Entry, request *model.Request, ip net.IP, n uint, err error,
+) {
+	logger.WithFields(logrus.Fields{
+		logFieldUpstream: r.cfg.String(),
+		"upstream_ip":    ip.String(),
+		"question":       util.QuestionToString(request.Req.Question),
+		"attempt":        fmt.Sprintf("%d/%d", n+1, retryAttempts),
+	}).Debugf("%s, retrying...", err)
 }
 
 func (r *UpstreamResolver) logResponse(

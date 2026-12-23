@@ -315,6 +315,8 @@ type Config struct {
 	EDE EDE `yaml:"ede"`
 	// EDNS Client Subnet options.
 	ECS ECS `yaml:"ecs"`
+	// EDNS options that are passed on between clients and upstreams.
+	EDNS EDNS `yaml:"edns"`
 	// Special Use Domain Names (SUDN) blocking configuration.
 	SUDN SUDN `yaml:"specialUseDomains"`
 	// DNS64 synthesis configuration for IPv6-only clients (RFC 6147).
@@ -1037,12 +1039,21 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 		return err
 	}
 
+	if cfg.Caching.IsEnabled() && cfg.Caching.Prefetching && len(cfg.Upstreams.Groups) > 1 {
+		logger.Warn("Prefetching is enabled but there is more than one upstream group. " +
+			"No answer is reloaded: a reload has no client, whose group it could ask.")
+	}
+
 	// DNS64 validation
 	if err := cfg.DNS64.validate(logger, &cfg.Filtering, &cfg.Caching); err != nil {
 		return err
 	}
 
 	if err := cfg.RateLimit.validate(); err != nil {
+		return err
+	}
+
+	if err := cfg.EDNS.validate(); err != nil {
 		return err
 	}
 

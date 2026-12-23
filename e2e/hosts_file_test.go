@@ -25,6 +25,7 @@ var _ = Describe("Hosts file resolver", func() {
 
 		_, err = createDNSMokkaContainer(ctx, "moka", e2eNet,
 			`A fallback.example/NOERROR("A 9.9.9.9 300")`,
+			`A loopback.example/NOERROR()`,
 		)
 		Expect(err).Should(Succeed())
 	})
@@ -91,7 +92,7 @@ var _ = Describe("Hosts file resolver", func() {
 	Describe("HTTP-served hosts file", func() {
 		When("hosts file is served via HTTP", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "hosts.txt",
+				_, err = createHTTPServerContainer(ctx, e2eNet, "hosts.txt",
 					"172.16.0.1 webserver.example",
 				)
 				Expect(err).Should(Succeed())
@@ -119,11 +120,6 @@ var _ = Describe("Hosts file resolver", func() {
 	Describe("Custom TTL", func() {
 		When("hostsTTL is configured", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "hosts.txt",
-					"192.168.1.1 myhost.example",
-				)
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					upstreams:
 					  groups:
@@ -131,7 +127,8 @@ var _ = Describe("Hosts file resolver", func() {
 					      - moka
 					hostsFile:
 					  sources:
-					    - http://httpserver:8080/hosts.txt
+					    - |
+					      192.168.1.1 myhost.example
 					  hostsTTL: 2m
 					`))
 				Expect(err).Should(Succeed())
@@ -152,12 +149,6 @@ var _ = Describe("Hosts file resolver", func() {
 	Describe("Loopback filtering", func() {
 		When("filterLoopback is enabled", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "hosts.txt",
-					"127.0.0.1 loopback.example",
-					"192.168.1.1 normal.example",
-				)
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					upstreams:
 					  groups:
@@ -165,7 +156,9 @@ var _ = Describe("Hosts file resolver", func() {
 					      - moka
 					hostsFile:
 					  sources:
-					    - http://httpserver:8080/hosts.txt
+					    - |
+					      127.0.0.1 loopback.example
+					      192.168.1.1 normal.example
 					  filterLoopback: true
 					`))
 				Expect(err).Should(Succeed())
@@ -190,11 +183,6 @@ var _ = Describe("Hosts file resolver", func() {
 	Describe("Exact host resolution", func() {
 		When("a hosts file entry exists", func() {
 			BeforeEach(func(ctx context.Context) {
-				_, err = createHTTPServerContainer(ctx, "httpserver", e2eNet, "hosts.txt",
-					"192.168.1.1 myhost.example",
-				)
-				Expect(err).Should(Succeed())
-
 				blocky, err = createBlockyContainerFromString(ctx, e2eNet, dedent(`
 					upstreams:
 					  groups:
@@ -202,7 +190,7 @@ var _ = Describe("Hosts file resolver", func() {
 					      - moka
 					hostsFile:
 					  sources:
-					    - http://httpserver:8080/hosts.txt
+					    - "192.168.1.1 myhost.example\n"
 					`))
 				Expect(err).Should(Succeed())
 			})

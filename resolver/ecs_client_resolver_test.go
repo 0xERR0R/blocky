@@ -131,11 +131,15 @@ var _ = Describe("ECS as client across the resolver chain (issue #2140)", func()
 		upstream.On("Resolve", mock.Anything).
 			Return(&Response{Res: answer, RType: ResponseTypeRESOLVED, Reason: "Test"}, nil)
 
+		var ecsCfg config.ECS
+		Expect(defaults.Set(&ecsCfg)).Should(Succeed())
+		ecsCfg.UseAsClient = true
+
 		// caching resolver (enabled with defaults)
 		var cachingCfg config.Caching
 		Expect(defaults.Set(&cachingCfg)).Should(Succeed())
 
-		caching, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, nil)
+		caching, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, ecsCfg, nil)
 		Expect(err).Should(Succeed())
 		caching.Next(upstream)
 
@@ -148,10 +152,6 @@ var _ = Describe("ECS as client across the resolver chain (issue #2140)", func()
 		clientNames.Next(caching)
 
 		// ECS-as-client runs ABOVE the client-name lookup and the cache
-		var ecsCfg config.ECS
-		Expect(defaults.Set(&ecsCfg)).Should(Succeed())
-		ecsCfg.UseAsClient = true
-
 		ecsClient = NewECSClientResolver(ecsCfg).(*ECSClientResolver)
 		ecsClient.Next(clientNames)
 	})

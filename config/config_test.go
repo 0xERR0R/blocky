@@ -208,6 +208,9 @@ var _ = Describe("Config", func() {
 			Entry("rebinding protection",
 				[]string{"rebindingProtection:", "  allowedDomains: [\"  \"]"},
 				"allowedDomains[0] must not be empty"),
+			Entry("EDNS options",
+				[]string{"edns:", "  forwardOptions: [65001, 10]"},
+				"edns.forwardOptions: option 10 is handled as its RFC says"),
 		)
 	})
 
@@ -1802,6 +1805,39 @@ var _ = Describe("TLSVersion", func() {
 			Expect(v).Should(Equal(TLSVersion(tls.VersionTLS13)))
 		})
 	})
+})
+
+var _ = Describe("Config with prefetching", func() {
+	var c *Config
+
+	suiteBeforeEach()
+
+	BeforeEach(func() {
+		c = new(Config)
+		Expect(defaults.Set(c)).Should(Succeed())
+
+		c.Caching.Prefetching = true
+		c.Upstreams.Groups = UpstreamGroups{"default": {{Host: "192.0.2.1"}}, "192.0.2.77": {{Host: "192.0.2.2"}}}
+	})
+
+	const warning = "Prefetching is enabled but there is more than one upstream group"
+
+	It("warns that no answer is reloaded with more than one upstream group", func() {
+		Expect(c.validate(logger)).Should(Succeed())
+		Expect(hook.Messages).Should(ContainElement(ContainSubstring(warning)))
+	})
+
+	DescribeTable("does not warn",
+		func(change func()) {
+			change()
+
+			Expect(c.validate(logger)).Should(Succeed())
+			Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring(warning)))
+		},
+		Entry("with one upstream group", func() { delete(c.Upstreams.Groups, "192.0.2.77") }),
+		Entry("without prefetching", func() { c.Caching.Prefetching = false }),
+		Entry("without a cache", func() { c.Caching.MaxCachingTime = Duration(-1) }),
+	)
 })
 
 var _ = Describe("Config with RateLimit", func() {

@@ -1,9 +1,12 @@
 package server
 
 import (
+	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/0xERR0R/blocky/model"
+	"github.com/0xERR0R/blocky/resolver"
 	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
 )
@@ -37,6 +40,16 @@ type clientQuery struct {
 	// hadEdns0 records whether the query carried an OPT record.
 	hadEdns0 bool
 
+	// subnet is the EDNS Client Subnet option of the query, or nil if it has none. The ECS
+	// resolver may put one of its own in its place (ecs.ipv4Mask, ecs.ipv6Mask), or send the
+	// client's on under a shorter prefix.
+	subnet *dns.EDNS0_SUBNET
+
+	// client is the address of the client that the query was answered for, in its address family,
+	// once it is answered (see resolveQuery): that of the connection, or the one of the subnet
+	// option if the resolver chain took that for the client (ecs.useAsClient).
+	client netip.Addr
+
 	// wantsDNSSEC is the state of the EDNS0 DO bit in the query.
 	wantsDNSSEC bool
 
@@ -67,6 +80,13 @@ func newClientQuery(request *model.Request) clientQuery {
 		question = request.Req.Question[0]
 	}
 
+	// A query that is refused for its OPT record is answered with the server's own: no subnet
+	// option is read from a record of another version, or from one that names no one subnet.
+	subnet := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+	if _, refused := resolver.RefusalRcode(request.Req); refused {
+		subnet = nil
+	}
+
 	return clientQuery{
 		id:               request.Req.Id,
 		opcode:           request.Req.Opcode,
@@ -75,6 +95,7 @@ func newClientQuery(request *model.Request) clientQuery {
 		checkingDisabled: request.Req.CheckingDisabled,
 		maxResponseSize:  getMaxResponseSize(request),
 		hadEdns0:         opt != nil,
+		subnet:           subnet,
 		wantsDNSSEC:      do,
 		wantsAD:          do || request.Req.AuthenticatedData,
 		recursionDesired: request.Req.RecursionDesired,
@@ -83,9 +104,13 @@ func newClientQuery(request *model.Request) clientQuery {
 }
 
 // asked reports whether res has the question of the query: its name, in any letter case, its
-// type and its class.
+// type and its class. A query without a question has a reply without one.
 func (q clientQuery) asked(res *dns.Msg) bool {
-	if !q.hasQuestion || len(res.Question) != 1 {
+	if !q.hasQuestion {
+		return len(res.Question) == 0
+	}
+
+	if len(res.Question) != 1 {
 		return false
 	}
 
@@ -124,7 +149,7 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 	// The question keeps the letter case of the query (RFC 4343 §4.1 has no case folding on
 	// output): a client that compares the question, or randomizes the case of the name it asks
 	// for, discards a reply under another spelling.
-	if q.asked(res) {
+	if q.hasQuestion && q.asked(res) {
 		res.Question[0] = q.question
 	}
 
@@ -145,39 +170,13 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 		util.StripDNSSECRecords(res, q.qType)
 	}
 
-	if !q.hadEdns0 {
-		// don't return an OPT record to a client that didn't use EDNS0 (RFC 6891 section 7)
-		util.RemoveEdns0Record(res)
-	} else if opt := res.IsEdns0(); opt != nil {
-		// Blocky doesn't implement DNS Cookies (RFC 7873), so a Server Cookie in the response is
-		// one an upstream issued for blocky itself, and blocky can't validate it when the client
-		// returns it. Passing it on also makes the presence of a cookie depend on which upstream
-		// answered and on whether the answer came from the cache (stored without an OPT record),
-		// and a client that tracks cookie support per server address — c-ares does — discards the
-		// cookieless answers of such a flip-flopping server as spoofed. An upstream's TCP
-		// keepalive timeout, its padding and its identifier (NSID) are between it and blocky in
-		// the same way, as every option of one hop is, and go no further either.
-		util.RemoveEdns0HopOptions(res)
+	q.setOwnEdns0(res)
 
-		// RFC 3225 §3: the DO bit of the query is copied into the response
-		opt.SetDo(q.wantsDNSSEC)
+	q.setSubnet(res)
 
-		// Not every OPT reaching this point is the upstream's: util.SetEdns0Option, which the EDE
-		// resolver uses to annotate cache hits and blocked answers, builds one without a class
-		// field. RFC 6891 §6.2.4 makes a peer read that zero as 512 and shrink its buffer to match.
-		if opt.UDPSize() == 0 {
-			opt.SetUDPSize(dns.DefaultMsgSize)
-		}
-	} else {
-		// RFC 6891 §6.1.1: a response to an EDNS0 query must carry an OPT record. Cache hits
-		// are served from bytes packed without one; resolvers such as systemd-resolved read
-		// its absence as a server without EDNS0 support and downgrade.
-		res.SetEdns0(dns.DefaultMsgSize, q.wantsDNSSEC)
-	}
+	q.fit(res)
 
-	res.Truncate(q.maxResponseSize)
-
-	// Truncate turns compression off when the message fits uncompressed. Compress anyway: some
+	// fit turns compression off when the message fits uncompressed. Compress anyway: some
 	// stub resolvers drop uncompressed answers, and a forwarder in front of blocky may relay the
 	// answer to a client with a smaller buffer than the one it advertised.
 	res.Compress = true
@@ -188,16 +187,111 @@ func (q clientQuery) normalizeResponse(res *dns.Msg) {
 	}
 }
 
+// fit makes res no longer than the client takes it. What goes first are the options of its OPT
+// record but the client subnet (RFC 8914 §3: "servers SHOULD truncate messages by dropping EDE
+// options before dropping other data"); Truncate keeps that record whole.
+func (q clientQuery) fit(res *dns.Msg) {
+	// as Truncate begins: most replies fit, and without compression
+	res.Compress = false
+	if res.Len() <= q.maxResponseSize {
+		return
+	}
+
+	res.Compress = true
+
+	if opt := res.IsEdns0(); opt != nil && len(opt.Option) > 0 && res.Len() > q.maxResponseSize {
+		// the TC bit is for an extended error that goes (RFC 8914 §3), not for another option: "The
+		// TC bit should not be set merely because some extra information could have been included"
+		// (RFC 2181 §9)
+		hasEDE := slices.ContainsFunc(opt.Option, func(o dns.EDNS0) bool { return o.Option() == dns.EDNS0EDE })
+		util.KeepEdns0Options(res, func(code uint16) bool { return code == dns.EDNS0SUBNET })
+		res.Truncated = res.Truncated || hasEDE
+	}
+
+	res.Truncate(q.maxResponseSize)
+}
+
+// setOwnEdns0 takes every OPT record off res, as an upstream's is not forwarded (RFC 6891 §6.1.1),
+// and gives it blocky's own if the query had one (§7): blocky's payload size, version 0 and no
+// flag but the DO bit of the query (RFC 3225 §3), with the options that res came with.
+func (q clientQuery) setOwnEdns0(res *dns.Msg) {
+	var options []dns.EDNS0
+	if opt := res.IsEdns0(); opt != nil {
+		options = opt.Option
+	}
+
+	res.Extra = slices.DeleteFunc(res.Extra, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeOPT })
+
+	if q.hadEdns0 {
+		res.SetEdns0(dns.DefaultMsgSize, q.wantsDNSSEC).IsEdns0().Option = options
+	}
+}
+
+// setSubnet makes the ECS option of res the one for the query (RFC 7871 §7.2.2): none for a
+// query without the option, and for a query with it the option of the query, with the scope
+// of this reply (see subnetScope) and, where it named none, the address of that answer.
+func (q clientQuery) setSubnet(res *dns.Msg) {
+	answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](res)
+
+	if q.subnet == nil {
+		if answered != nil {
+			util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](res)
+		}
+
+		return
+	}
+
+	own := *q.subnet
+	own.SourceScope = q.subnetScope(answered, len(res.Answer) > 0)
+
+	// "In a response to a query that specified only SOURCE PREFIX-LENGTH for privacy masking, the
+	// FAMILY and ADDRESS fields MUST contain the appropriate non-zero information" (RFC 7871 §7.3)
+	if answered != nil {
+		if address := resolver.ToldAddress(q.subnet, answered); address != nil {
+			own.Address = address
+		}
+	}
+
+	util.SetEdns0Option(res, &own)
+}
+
+// subnetScope returns the scope of the reply to a query with a subnet option (RFC 7871 §7.2.1).
+// It is never wider than the network within which blocky gives that answer to another client,
+// and 0, which says every address of the family, only where the answer is tied to no network.
+func (q clientQuery) subnetScope(answered *dns.EDNS0_SUBNET, hasAnswer bool) uint8 {
+	named := resolver.ClientSubnet(q.subnet)
+
+	switch {
+	case named.IsSingleIP() && named.Addr() == q.client:
+		// blocky answered for that very address of a client
+		return q.subnet.SourceNetmask
+	case answered == nil || answered.SourceScope == 0 || !hasAnswer:
+		// no subnet went upstream, its answer is for every address, or there is none (§7.3, §7.4)
+		return 0
+	case answered.Family != q.subnet.Family:
+		// an answer for a subnet of the other address family names no network of this one
+		return q.subnet.SourceNetmask
+	case resolver.ToldAddress(q.subnet, answered) != nil || named.Overlaps(resolver.ClientSubnet(answered)):
+		// the answer was made for the network of the option, a part of it or one around it, or
+		// for the network that the reply tells an option without an address
+		return answered.SourceScope
+	}
+
+	// The answer was made for another network than the option names. Blocky gives it to the
+	// queries that go upstream with the same subnet: no more of the option counts than its prefix.
+	return min(q.subnet.SourceNetmask, answered.SourceNetmask)
+}
+
 // For TCP, TLS, the DoH transports and API this returns 64k
-// For UDP returns EDNS UDP size or if not present, 512
+// For UDP returns EDNS UDP size or if not present, 512, and no less than that: "Values lower
+// than 512 MUST be treated as equal to 512" (RFC 6891 §6.2.3)
 func getMaxResponseSize(req *model.Request) int {
 	if req.Protocol != model.RequestProtocolUDP {
 		return dns.MaxMsgSize
 	}
 
-	edns := req.Req.IsEdns0()
-	if edns != nil && edns.UDPSize() > 0 {
-		return int(edns.UDPSize())
+	if edns := req.Req.IsEdns0(); edns != nil {
+		return max(int(edns.UDPSize()), dns.MinMsgSize)
 	}
 
 	return dns.MinMsgSize

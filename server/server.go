@@ -411,9 +411,9 @@ type listenerOptions struct {
 func createDNSServer(ctx context.Context, network, address string, tlsCfg *tls.Config, opts listenerOptions,
 ) (*dns.Server, error) {
 	srv := &dns.Server{
-		Addr:    address,
-		Net:     network,
-		Handler: dns.NewServeMux(),
+		Addr:          address,
+		Net:           network,
+		MsgAcceptFunc: acceptQuery,
 		NotifyStartedFunc: func() {
 			logger().Infof("%s server is up and running on address %s", strings.ToUpper(network), address)
 		},
@@ -497,12 +497,24 @@ const queryStackSize = 8 << 10
 // chain, and when the query is sent to an upstream. The goroutine of a packet the
 // server ignores or rejects keeps its stack.
 func acceptUDPQuery(dh dns.Header) dns.MsgAcceptAction {
-	action := dns.DefaultMsgAcceptFunc(dh)
+	action := acceptQuery(dh)
 	if action == dns.MsgAccept {
 		util.GrowStack[[queryStackSize]byte]()
 	}
 
 	return action
+}
+
+// acceptQuery is what a DNS listener lets through: what the DNS library's default does, and a
+// message without a question, which the resolver chain refuses below the rate limiter. No more:
+// the library's FORMERR for what it cannot unpack has every question that it read, at any length.
+func acceptQuery(dh dns.Header) dns.MsgAcceptAction {
+	if dh.Qdcount == 0 {
+		// judged by the rest of its header, as the default judges a message with its question
+		dh.Qdcount = 1
+	}
+
+	return dns.DefaultMsgAcceptFunc(dh)
 }
 
 func createTLSServer(ctx context.Context, address string, tlsCfg *tls.Config, opts listenerOptions,
@@ -594,7 +606,8 @@ func createQueryResolver(
 	hostsFile, hfErr := resolver.NewHostsFileResolver(ctx, cfg.HostsFile, bootstrap)
 	// client name resolution consults local reverse sources (custom DNS, hosts file) before the rDNS upstream
 	clientNames, cnErr := resolver.NewClientNamesResolver(
-		ctx, cfg.ClientLookup, cfg.Upstreams, bootstrap, customDNS, hostsFile)
+		ctx, cfg.ClientLookup, cfg.Upstreams, bootstrap, customDNS, hostsFile,
+	)
 	decorator := cacheDecorator
 	if !cfg.Caching.IsEnabled() {
 		decorator = nil
@@ -602,9 +615,9 @@ func createQueryResolver(
 
 	// cfg.DNSSEC gates the DO bit on prefetch reloads (they bypass the DNSSEC
 	// resolver above the cache).
-	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, decorator)
+	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, cfg.ECS, decorator)
 	// Pass upstreamTree to DNSSEC resolver so it can query for DNSKEY/DS records
-	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, upstreamTree)
+	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, cfg.ECS, upstreamTree)
 
 	multiErr := multierror.Append(
 		multierror.Prefix(utErr, "upstream tree resolver: "),
@@ -621,6 +634,10 @@ func createQueryResolver(
 	}
 
 	r := resolver.Chain(
+		// The health check name: without a rate limit for every query, with one for a probe alone,
+		// a query to a DNS listener from this host or the allowlist. Unreal source addresses can
+		// fill the limiter's bucket store, and a Blocky that serves must not fail its probe then.
+		resolver.NewProbeResolver(cfg.RateLimit),
 		resolver.NewStatsResolver(ctx, cfg.Statistics),
 		// stays above the ECS and client-name lookups: its bucket key must remain the
 		// connection's source IP. Keyed on the ECS address instead (ecs.useAsClient), the
@@ -639,8 +656,12 @@ func createQueryResolver(
 		// client's other queries are attributed to its name
 		clientNames,
 		// with filtering and fqdnOnly, which answer on their own as it does: a refusal takes a
-		// token of the rate limit and is recorded under the client's name
+		// token of the rate limit and is recorded under the client's name. No resolver below
+		// it gets a query without its one question.
 		resolver.NewQueryCheckResolver(),
+		// with a rate limit, the health check name for every query that is no probe: counted and
+		// limited like any query
+		resolver.NewHealthCheckResolver(),
 		resolver.NewFilteringResolver(cfg.Filtering),
 		resolver.NewFQDNOnlyResolver(cfg.FQDNOnly),
 		resolver.NewEDEResolver(cfg.EDE),
@@ -674,20 +695,15 @@ func createQueryResolver(
 }
 
 func (s *Server) registerDNSHandlers(ctx context.Context) {
+	// No mux in between: it refuses a query without a question itself.
 	for _, server := range s.dnsServers {
-		//nolint:forcetypeassert // handler is always *dns.ServeMux; set during server construction
-		handler := server.Handler.(*dns.ServeMux)
-
 		// The transport is a static property of the listener: a server on "tcp-tls" only ever
 		// sees DNS over TLS, one on "udp" only DNS over UDP. It is known here, at wiring time,
 		// and passed to every request the server receives.
 		protocol := requestProtocolFromNetwork(server.Net)
 
-		handler.HandleFunc(".", func(w dns.ResponseWriter, m *dns.Msg) {
+		server.Handler = dns.HandlerFunc(func(w dns.ResponseWriter, m *dns.Msg) {
 			s.OnRequest(ctx, w, m, protocol)
-		})
-		handler.HandleFunc("healthcheck.blocky", func(w dns.ResponseWriter, m *dns.Msg) {
-			s.OnHealthCheck(ctx, w, m, protocol)
 		})
 	}
 }
@@ -721,6 +737,11 @@ func (s *Server) printConfiguration() {
 
 	logger().Info("listeners:")
 	log.WithIndent(logger(), "  ", s.cfg.Ports.LogConfig)
+
+	if s.cfg.EDNS.IsEnabled() {
+		logger().Info("EDNS:")
+		log.WithIndent(logger(), "  ", s.cfg.EDNS.LogConfig)
+	}
 
 	if len(s.http3PacketConns) > 0 {
 		logger().Info("HTTP/3:")
@@ -975,7 +996,17 @@ func newRequestFromHTTP(
 		clientID = extractClientIDFromHost(req.Host)
 	}
 
-	return newRequest(ctx, clientIP, clientID, protocol, msg)
+	return newHTTPRequest(ctx, clientIP, clientID, protocol, msg)
+}
+
+// newHTTPRequest returns the request of a query that came over HTTP: by DoH or the API.
+func newHTTPRequest(
+	ctx context.Context, clientIP net.IP, clientID string, protocol model.RequestProtocol, msg *dns.Msg,
+) (context.Context, *model.Request) {
+	ctx, request := newRequest(ctx, clientIP, clientID, protocol, msg)
+	request.FromHTTP = true
+
+	return ctx, request
 }
 
 // http3ProtoMajor is the ProtoMajor of requests served over HTTP/3 (RFC 9114).
@@ -1093,57 +1124,44 @@ func (s *Server) resolveQuery(
 
 	defer cancel()
 
-	// An option that is between two hosts only (a DNS Cookie, a TCP keepalive timeout, padding,
-	// NSID) is not sent on to an upstream, which is another host. The OPT record and its other
-	// options are kept. Every query that a resolver makes for the client is made from this one.
-	util.RemoveEdns0HopOptions(request.Req)
+	// An OPT record is not forwarded (RFC 6891 §6.1.1): an option of the client's query goes on
+	// to an upstream only if its RFC sends it on or edns.forwardOptions names it. Every query
+	// that a resolver makes for the client is made from this one.
+	util.KeepEdns0Options(request.Req, func(code uint16) bool {
+		return s.leavesEdns0Option(code) || util.ForwardsEdns0QueryOption(code, query.qType)
+	})
 
-	switch {
-	case len(request.Req.Question) != 1:
-		m := new(dns.Msg)
-		m.SetRcode(request.Req, dns.RcodeFormatError)
-
-		log.FromCtx(ctx).Debug("expected exactly one DNS question")
-
-		response = &model.Response{Res: m, RType: model.ResponseTypeCUSTOMDNS, Reason: "CUSTOM DNS"}
-	default:
-		var err error
-
-		// An error means that there is no reply: an upstream's failure reply is a response
-		response, err = s.queryResolver.Resolve(ctx, request)
-		if err != nil {
-			return nil, fmt.Errorf("query resolution failed: %w", err)
-		}
-
-		// a reply to another question is not passed on under the client's
-		if !query.asked(response.Res) {
-			return nil, fmt.Errorf("query resolution ended with a reply to another question: %s",
-				util.QuestionToString(response.Res.Question))
-		}
+	// Every query goes to the resolver chain: the server answers none before it. An error means
+	// that there is no reply: an upstream's failure reply is a response
+	response, err := s.queryResolver.Resolve(ctx, request)
+	if err != nil {
+		return nil, fmt.Errorf("query resolution failed: %w", err)
 	}
+
+	// a reply to another question is not passed on under the client's
+	if !query.asked(response.Res) {
+		return nil, fmt.Errorf("query resolution ended with a reply to another question: %s",
+			util.QuestionToString(response.Res.Question))
+	}
+
+	// the client as the resolver chain took it, which the scope of a subnet option depends on
+	query.client = resolver.ClientAddress(&s.cfg.ECS, query.subnet, request.ClientIP)
+
+	// the same for an option of an upstream's reply on its way to the client
+	util.KeepEdns0Options(response.Res, func(code uint16) bool {
+		return s.leavesEdns0Option(code) || util.ForwardsEdns0ReplyOption(code)
+	})
 
 	query.normalizeResponse(response.Res)
 
 	return response, nil
 }
 
-// OnHealthCheck Handler for docker health check. Just returns OK code without delegating to resolver chain
-func (s *Server) OnHealthCheck(ctx context.Context, w dns.ResponseWriter, request *dns.Msg,
-	protocol model.RequestProtocol,
-) {
-	// a query that blocky refuses for its OPT record is answered as for any name
-	if util.HasMultipleOptRecords(request) || util.HasUnsupportedEdns0Version(request) {
-		s.OnRequest(ctx, w, request, protocol)
-
-		return
-	}
-
-	resp := new(dns.Msg)
-	resp.SetReply(request)
-	resp.Rcode = dns.RcodeSuccess
-
-	err := w.WriteMsg(resp)
-	util.LogOnError(ctx, "can't write message: ", err)
+// leavesEdns0Option reports whether the option with the given code is not for the server to take
+// off a message: one that edns.forwardOptions names, and the client subnet, which the ecs settings
+// decide about in the resolver chain and which the reply gets anew (see clientQuery.setSubnet).
+func (s *Server) leavesEdns0Option(code uint16) bool {
+	return code == dns.EDNS0SUBNET || s.cfg.EDNS.Forwards(code)
 }
 
 // clientIPFromAddr extracts the client IP from the address a DNS request arrived on.
