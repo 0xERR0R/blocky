@@ -264,6 +264,9 @@ func (r *BlockingResolver) RefreshLists(ctx context.Context) error {
 func (r *BlockingResolver) retrieveAllBlockingGroups() []string {
 	result := slices.Collect(maps.Keys(r.cfg.Denylists))
 
+	// a group with only allowlist entries blocks as well: everything not on its lists
+	result = slices.AppendSeq(result, maps.Keys(r.allowlistOnlyGroups))
+
 	result = append(result, "default")
 	slices.Sort(result)
 
