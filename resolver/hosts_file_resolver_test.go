@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"time"
 
@@ -489,6 +490,45 @@ var _ = Describe("HostsFileResolver", func() {
 		It("returns the hostname and its aliases for a known IPv6 address", func() {
 			Expect(sut.LookupReverse(net.ParseIP("faaf:faaf:faaf:faaf::1"))).
 				Should(ConsistOf("ipv6host", "ipv6host.local.lan"))
+		})
+
+		When("several lines have the same IP", func() {
+			BeforeEach(func() {
+				tmpFile = tmpDir.CreateStringFile("hosts-same-ip.txt",
+					"192.168.178.10 nas.lan nas",
+					"192.168.178.10 media.lan",
+					"192.168.178.10 Backup.lan nas",
+					"192.168.178.11 media.lan",
+				)
+
+				sutConfig.Sources = config.NewBytesSources(tmpFile.Path)
+			})
+
+			It("returns the names of all lines", func() {
+				Expect(sut.LookupReverse(net.ParseIP("192.168.178.10"))).
+					Should(Equal([]string{"nas.lan", "nas", "media.lan", "backup.lan"}))
+				Expect(sut.LookupReverse(net.ParseIP("192.168.178.11"))).
+					Should(Equal([]string{"media.lan"}))
+			})
+		})
+
+		When("a block list maps many names to one IP", func() {
+			BeforeEach(func() {
+				lines := make([]string, 0, 200)
+				for i := range 200 {
+					lines = append(lines, fmt.Sprintf("0.0.0.0 ads%d.example.com", i))
+				}
+
+				tmpFile = tmpDir.CreateStringFile("hosts-block-list.txt", lines...)
+
+				sutConfig.Sources = config.NewBytesSources(tmpFile.Path)
+			})
+
+			It("returns the first 100 names", func() {
+				names := sut.LookupReverse(net.IPv4zero)
+				Expect(names).Should(HaveLen(100))
+				Expect(names[0]).Should(Equal("ads0.example.com"))
+			})
 		})
 
 		It("returns nil for an unknown IP", func() {

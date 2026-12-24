@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/0xERR0R/blocky/helpertest"
@@ -92,6 +93,20 @@ var _ = Describe("FileWriter", func() {
 					return len(readCsv(tmpDir.JoinPath(
 						time.Now().Format("2006-01-02") + "_client2.log")))
 				}).Should(Equal(1))
+			})
+		})
+		When("a client has many names", func() {
+			It("should shorten the file name", func() {
+				writer, err = NewCSVWriter(tmpDir.Path, true, 0)
+				Expect(err).Should(Succeed())
+
+				writer.Write(&LogEntry{
+					ClientNames: []string{strings.Repeat("a", 150), strings.Repeat("b", 150)},
+					Start:       time.Now(),
+				})
+
+				Expect(tmpDir.JoinPath(time.Now().Format("2006-01-02") + "_" +
+					strings.Repeat("a", 150) + "-" + strings.Repeat("b", 49) + ".log")).Should(BeAnExistingFile())
 			})
 		})
 		When("Cleanup is called", func() {
