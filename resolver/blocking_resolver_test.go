@@ -1712,6 +1712,19 @@ var _ = Describe("BlockingResolver", Label("blockingResolver"), func() {
 			}
 		})
 
+		When("Disable blocking is called and the group \"default\" has only an allowlist", func() {
+			BeforeEach(func() {
+				sutConfig.Allowlists = map[string][]config.BytesSource{
+					"default": config.NewBytesSources(group1File.Path),
+				}
+			})
+
+			It("should list that group once in the status", func() {
+				Expect(sut.DisableBlocking(ctx, 0, []string{})).Should(Succeed())
+				Expect(sut.BlockingStatus().DisabledGroups).Should(HaveExactElements("default", "defaultGroup", "group1"))
+			})
+		})
+
 		When("Disable blocking is called with wrong group name", func() {
 			It("should fail", func() {
 				err := sut.DisableBlocking(context.TODO(), 500*time.Millisecond, []string{"unknownGroupName"})

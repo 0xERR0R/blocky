@@ -270,7 +270,8 @@ func (r *BlockingResolver) retrieveAllBlockingGroups() []string {
 	result = append(result, "default")
 	slices.Sort(result)
 
-	return result
+	// a list can have the name "default" too
+	return slices.Compact(result)
 }
 
 // EnableBlocking enables the blocking against the denylists
