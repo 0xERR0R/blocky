@@ -4570,6 +4570,7 @@ never served to another.</p>
 <span class="w">  </span><span class="nt">rewrite</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">home</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">lan</span>
 <span class="w">    </span><span class="nt">example.com</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">example-rewrite.com</span>
+<span class="w">    </span><span class="nt">edge.example.com</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">edge.example.com</span>
 <span class="w">  </span><span class="nt">mapping</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">printer.lan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.3</span>
 <span class="w">    </span><span class="nt">example-rewrite.com</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1.2.3.4</span>
@@ -4577,7 +4578,13 @@ never served to another.</p>
 </div>
 <p>With this configuration:
 - A query for <code>printer.home</code> will be rewritten to <code>printer.lan</code> and return <code>192.168.178.3</code>
-- A query for <code>sub.example.com</code> will be rewritten to <code>sub.example-rewrite.com</code> and return <code>1.2.3.4</code></p>
+- A query for <code>sub.example.com</code> will be rewritten to <code>sub.example-rewrite.com</code> and return <code>1.2.3.4</code>
+- <code>edge.example.com</code> and <code>vpn.edge.example.com</code> will keep their original names.</p>
+<p>For both <code>customDNS.rewrite</code> and <code>conditional.rewrite</code>, the most specific matching suffix wins, regardless of rule order.
+A rule normally rewrites only subdomains, so <code>example.com</code> itself stays unchanged. To exempt a domain and its subdomains
+from a broader rule, map it to itself as shown above. A more specific rule can still override that exception.
+Rewrite keys and targets are case-insensitive and may end with a dot. Blocky rejects conflicting targets for the same
+key, including different spellings such as <code>Example.com.</code> and <code>example.com</code>.</p>
 <h3 id="zone-file">Zone File</h3>
 <p>For more complex configurations, you can use the <code>zone</code> parameter to define a <abbr title="Domain Name System">DNS</abbr> zone file:</p>
 <div class="admonition example">
