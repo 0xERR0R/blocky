@@ -150,17 +150,13 @@ func resolveConfigPath() {
 // setListenAddresses points the commands at the server's first HTTP and DNS listen addresses
 func setListenAddresses(ports config.Ports) error {
 	if len(ports.HTTP) != 0 {
-		split := strings.Split(ports.HTTP[0], ":")
-
-		lastIdx := len(split) - 1
-
-		apiHost = strings.Join(split[:lastIdx], ":")
-
-		port, err := config.ConvertPort(split[lastIdx])
+		host, port, err := splitListenAddress(ports.HTTP[0])
 		if err != nil {
-			return fmt.Errorf("can't convert port '%s' to number (1 - 65535): %w", split[lastIdx], err)
+			return fmt.Errorf("can't parse HTTP listen address '%s': %w", ports.HTTP[0], err)
 		}
 
+		// a URL needs the % before the zone of an IPv6 address escaped
+		apiHost = strings.ReplaceAll(host, "%", "%25")
 		apiPort = port
 	}
 

@@ -138,6 +138,15 @@ var _ = Describe("root command", func() {
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).Should(ContainSubstring("can't convert port"))
 		})
+
+		It("should reject an IPv6 HTTP address without brackets", func() {
+			configPath = tmpDir.CreateStringFile("config_with_bare_ipv6",
+				"ports:",
+				"  http: '::1:8080'",
+			).Path
+
+			Expect(initConfig()).Should(MatchError(ContainSubstring("can't parse HTTP listen address '::1:8080'")))
+		})
 	})
 
 	Describe("apiURL function", func() {
@@ -156,6 +165,26 @@ var _ = Describe("root command", func() {
 			url := apiURL()
 			Expect(url).Should(Equal("http://127.0.0.1:8080/api"))
 		})
+
+		DescribeTable("should return the URL of the HTTP listen address in the config",
+			func(listenAddress, expectedURL string) {
+				keepGlobals()
+
+				configPath = NewTmpFolder("apiURL").CreateStringFile("config.yml",
+					"ports:",
+					"  http: '"+listenAddress+"'",
+				).Path
+
+				Expect(initConfig()).Should(Succeed())
+				Expect(apiURL()).Should(Equal(expectedURL))
+			},
+			Entry("port", "8080", "http://:8080/api"),
+			Entry("IPv4", "127.0.0.1:8080", "http://127.0.0.1:8080/api"),
+			Entry("host name", "localhost:8080", "http://localhost:8080/api"),
+			Entry("IPv6", "[::1]:8080", "http://[::1]:8080/api"),
+			Entry("all IPv6 addresses", "[::]:8080", "http://[::]:8080/api"),
+			Entry("IPv6 with a zone", "[fe80::1%eth0]:8080", "http://[fe80::1%25eth0]:8080/api"),
+		)
 	})
 
 	Describe("printOkOrError function", func() {
