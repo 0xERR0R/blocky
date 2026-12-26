@@ -1576,6 +1576,9 @@ Parsing is handled not by Blocky, but third-party libraries, therefore the full 
 
 You can enable resolving of entries, located in local hosts file.
 
+If several lines have the same IP address, a reverse lookup of that address returns the names of all of them. Once an
+address has 100 names, its further lines are left out.
+
 Configuration parameters:
 
 | Parameter                | Type                           | Mandatory | Default value | Description                                     |

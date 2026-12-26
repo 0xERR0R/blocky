@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -19,6 +20,9 @@ import (
 const (
 	// reduce initial capacity so we don't waste memory if there are less entries than before
 	memReleaseFactor = 2
+
+	// a hosts file that is used as a block list can map many thousands of names to one address
+	maxReverseNames = 100
 )
 
 type HostsFileEntry = parsers.HostsFileEntry
@@ -97,7 +101,7 @@ func (r *HostsFileResolver) handleReverseDNS(hosts splitHostsFileData, request *
 	return model.NewResponseWithAnswers(request, answers, model.ResponseTypeHOSTSFILE, "HOSTS FILE")
 }
 
-// lookupHostNames returns the host name and its aliases mapped to the given IP by the
+// lookupHostNames returns the host names and aliases mapped to the given IP by the
 // loaded hosts files, or nil if there is no match. Loopback addresses are skipped when
 // FilterLoopback is enabled. Only in-memory data is consulted (no network I/O).
 func (r *HostsFileResolver) lookupHostNames(hosts splitHostsFileData, ip net.IP) []string {
@@ -106,23 +110,8 @@ func (r *HostsFileResolver) lookupHostNames(hosts splitHostsFileData, ip net.IP)
 		return nil
 	}
 
-	// search only in the hosts with an IP version that matches the question
-	hostsData := hosts.v4
-	if ip.To4() == nil {
-		hostsData = hosts.v6
-	}
-
-	for host, hostData := range hostsData.hosts {
-		if hostData.IP.Equal(ip) {
-			names := make([]string, 0, len(hostData.Aliases)+1)
-			names = append(names, host)
-			names = append(names, hostData.Aliases...)
-
-			return names
-		}
-	}
-
-	return nil
+	// return a copy so callers can't mutate the index
+	return slices.Clone(hosts.reverseNames[string(ip.To16())])
 }
 
 // LookupReverse returns the host names mapped to the given IP by the loaded hosts
@@ -257,8 +246,6 @@ func (r *HostsFileResolver) parseFile(
 // stores hosts file data for IP versions separately
 //
 // Makes finding an IP for a question faster.
-// Especially reverse lookups where we have to iterate through
-// all the known hosts.
 type splitHostsFileData struct {
 	v4 hostsFileData
 	v6 hostsFileData
@@ -268,12 +255,18 @@ type splitHostsFileData struct {
 	// zones, and the ancestors of those and of their names in `arpa` (see
 	// indexArpaNames).
 	arpaNames map[string]struct{}
+
+	// reverseNames holds the names on all lines of an address, in the order in which
+	// they were loaded. The key is the 16-byte form of the address.
+	reverseNames map[string][]string
 }
 
 func newSplitHostsDataWithSameCapacity(other splitHostsFileData) splitHostsFileData {
 	return splitHostsFileData{
 		v4: newHostsDataWithSameCapacity(other.v4),
 		v6: newHostsDataWithSameCapacity(other.v6),
+
+		reverseNames: make(map[string][]string, len(other.reverseNames)/memReleaseFactor),
 	}
 }
 
@@ -350,6 +343,30 @@ func (d splitHostsFileData) add(entry *parsers.HostsFileEntry) {
 	} else {
 		d.v6.add(entry)
 	}
+
+	d.addReverseNames(entry)
+}
+
+// addReverseNames adds the names of the entry to those of its address. Once an address
+// has maxReverseNames names, further entries are left out.
+func (d splitHostsFileData) addReverseNames(entry *parsers.HostsFileEntry) {
+	key := string(entry.IP.To16())
+
+	names := d.reverseNames[key]
+	if len(names) >= maxReverseNames {
+		return
+	}
+
+	for _, name := range append([]string{entry.Name}, entry.Aliases...) {
+		// queries are looked up by their lower case name
+		name = strings.ToLower(name)
+
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+
+	d.reverseNames[key] = names
 }
 
 type hostsFileData struct {
@@ -358,8 +375,7 @@ type hostsFileData struct {
 }
 
 type hostData struct {
-	IP      net.IP
-	Aliases []string
+	IP net.IP
 }
 
 func newHostsDataWithSameCapacity(other hostsFileData) hostsFileData {
@@ -387,13 +403,9 @@ func (d hostsFileData) getIP(hostname string) net.IP {
 
 func (d hostsFileData) add(entry *parsers.HostsFileEntry) {
 	// queries are looked up by their lower case name
-	name := strings.ToLower(entry.Name)
-	aliases := make([]string, len(entry.Aliases))
-
-	for i, alias := range entry.Aliases {
-		aliases[i] = strings.ToLower(alias)
-		d.aliases[aliases[i]] = entry.IP
+	for _, alias := range entry.Aliases {
+		d.aliases[strings.ToLower(alias)] = entry.IP
 	}
 
-	d.hosts[name] = hostData{entry.IP, aliases}
+	d.hosts[strings.ToLower(entry.Name)] = hostData{entry.IP}
 }
