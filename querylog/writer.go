@@ -10,22 +10,23 @@ import (
 )
 
 type LogEntry struct {
-	Start          time.Time
-	ClientIP       string
-	ClientNames    []string
-	DurationMs     int64
-	ResponseReason string
-	ResponseType   string
-	ResponseCode   string
-	QuestionType   string
-	QuestionName   string
-	Answer         string
-	BlockyInstance string
-	QueryWire      []byte
-	ResponseWire   []byte
-	QueryTime      time.Time
-	ResponseTime   time.Time
-	SocketProtocol model.RequestProtocol
+	Start             time.Time
+	ClientIP          string
+	ClientNames       []string
+	DurationMs        int64
+	ResponseReason    string
+	ResponseType      string
+	ResponseCode      string
+	QuestionType      string
+	QuestionName      string
+	Answer            string
+	BlockyInstance    string
+	QueryWire         []byte
+	ResponseWire      []byte
+	QueryTime         time.Time
+	ResponseTime      time.Time
+	SocketProtocol    model.RequestProtocol
+	RenderedTransport string
 }
 
 type Writer interface {

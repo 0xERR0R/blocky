@@ -282,11 +282,11 @@ func (q clientQuery) subnetScope(answered *dns.EDNS0_SUBNET, hasAnswer bool) uin
 	return min(q.subnet.SourceNetmask, answered.SourceNetmask)
 }
 
-// For TCP returns 64k
+// For TCP, TLS, the DoH transports and API this returns 64k
 // For UDP returns EDNS UDP size or if not present, 512, and no less than that: "Values lower
 // than 512 MUST be treated as equal to 512" (RFC 6891 §6.2.3)
 func getMaxResponseSize(req *model.Request) int {
-	if req.Protocol == model.RequestProtocolTCP {
+	if req.Protocol != model.RequestProtocolUDP {
 		return dns.MaxMsgSize
 	}
 

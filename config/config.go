@@ -147,7 +147,7 @@ func (s InitStrategy) Do(ctx context.Context, init func(context.Context) error, 
 }
 
 // QueryLogField data field to be logged
-// ENUM(clientIP,clientName,responseReason,responseAnswer,question,duration)
+// ENUM(clientIP,clientName,responseReason,responseAnswer,question,duration,transport)
 type QueryLogField string
 
 // ProxyProtocolType is a TCP listener family that requires a PROXY protocol header.

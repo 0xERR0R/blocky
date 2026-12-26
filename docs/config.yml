@@ -277,7 +277,7 @@ queryLog:
   creationAttempts: 1
   # optional: Time between the creation attempts, default: 2s
   creationCooldown: 2s
-  # optional: Which fields should be logged. You can choose one or more from: clientIP, clientName, responseReason, responseAnswer, question, duration. If not defined, it logs all fields
+  # optional: Which fields should be logged. You can choose one or more from: clientIP, clientName, responseReason, responseAnswer, question, duration, transport. If not defined, it logs all fields
   fields:
     - clientIP
     - duration

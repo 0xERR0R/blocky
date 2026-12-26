@@ -371,11 +371,15 @@ func (r *QueryLoggingResolver) createLogEntry(request *model.Request, response *
 
 		case config.QueryLogFieldDuration:
 			entry.DurationMs = durationMs
+
+		case config.QueryLogFieldTransport:
+			entry.RenderedTransport = strings.ToLower(request.Protocol.String())
 		}
 	}
 
 	if r.cfg.Type == config.QueryLogTypeDnstap {
 		var err error
+		entry.SocketProtocol = request.Protocol
 		entry.ClientNames = request.ClientNames
 		entry.QueryWire, err = request.Req.Pack()
 		if err != nil {
@@ -391,7 +395,6 @@ func (r *QueryLoggingResolver) createLogEntry(request *model.Request, response *
 		}
 		entry.QueryTime = request.RequestTS
 		entry.ResponseTime = start.Add(time.Duration(durationMs) * time.Millisecond)
-		entry.SocketProtocol = request.Protocol
 		entry.ClientIP = request.ClientIP.String()
 	}
 

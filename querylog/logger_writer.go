@@ -40,6 +40,7 @@ func LogEntryFields(entry *LogEntry) logrus.Fields {
 		"answer":          entry.Answer,
 		"duration_ms":     entry.DurationMs,
 		"instance":        entry.BlockyInstance,
+		"transport":       entry.RenderedTransport,
 	})
 }
 

@@ -34,6 +34,23 @@ func bufferFullLogMessages(hook *log.MockLoggerHook) []string {
 }
 
 var _ = Describe("DnstapWriter", func() {
+	Describe("requestProtocol", func() {
+		DescribeTable("maps the transport of a request to the dnstap socket protocol",
+			func(protocol model.RequestProtocol, expected dnstap.SocketProtocol) {
+				got, err := requestProtocol(protocol)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(got).Should(Equal(expected))
+			},
+			Entry("UDP stays UDP", model.RequestProtocolUDP, dnstap.SocketProtocol_UDP),
+			Entry("TCP stays TCP", model.RequestProtocolTCP, dnstap.SocketProtocol_TCP),
+			Entry("DNS over TLS reports DOT", model.RequestProtocolTLS, dnstap.SocketProtocol_DOT),
+			Entry("plaintext HTTP is reported as DOH", model.RequestProtocolHTTP, dnstap.SocketProtocol_DOH),
+			Entry("DoH over HTTPS reports DOH", model.RequestProtocolHTTPS, dnstap.SocketProtocol_DOH),
+			Entry("DoH over HTTP/3 reports DOH", model.RequestProtocolHTTP3, dnstap.SocketProtocol_DOH),
+			Entry("synthetic API queries fall back to TCP", model.RequestProtocolAPI, dnstap.SocketProtocol_TCP),
+		)
+	})
+
 	Describe("parseDnstapTarget", func() {
 		It("parses unix: prefix", func() {
 			addr, err := parseDnstapTarget("unix:/var/run/dnstap.sock")
@@ -98,7 +115,7 @@ var _ = Describe("DnstapWriter", func() {
 	)
 
 	DescribeTable("marshalDnstapFrame",
-		func(clientNames []string, expectedExtra string) {
+		func(clientNames []string, expectedExtra string, protocol model.RequestProtocol, expectedSocketProtocol dnstap.SocketProtocol) {
 			query := new(dns.Msg)
 			query.SetQuestion("example.com.", dns.TypeA)
 			queryWire, err := query.Pack()
@@ -115,7 +132,7 @@ var _ = Describe("DnstapWriter", func() {
 			frame, err := marshalDnstapFrame(&LogEntry{
 				ClientIP:       "192.168.1.1",
 				ClientNames:    clientNames,
-				SocketProtocol: model.RequestProtocolUDP,
+				SocketProtocol: protocol,
 				QueryWire:      queryWire,
 				ResponseWire:   responseWire,
 				QueryTime:      queryTime,
@@ -131,7 +148,7 @@ var _ = Describe("DnstapWriter", func() {
 			Expect(dt.GetMessage().GetQueryMessage()).Should(Equal(queryWire))
 			Expect(dt.GetMessage().GetResponseMessage()).Should(Equal(responseWire))
 			Expect(dt.GetMessage().GetSocketFamily()).Should(Equal(dnstap.SocketFamily_INET))
-			Expect(dt.GetMessage().GetSocketProtocol()).Should(Equal(dnstap.SocketProtocol_UDP))
+			Expect(dt.GetMessage().GetSocketProtocol()).Should(Equal(expectedSocketProtocol))
 			Expect(net.IP(dt.GetMessage().GetQueryAddress()).String()).Should(Equal("192.168.1.1"))
 			Expect(dt.GetMessage().GetQueryTimeSec()).Should(Equal(uint64(1_700_000_000)))
 			Expect(dt.GetMessage().GetQueryTimeNsec()).Should(Equal(uint32(123)))
@@ -144,13 +161,44 @@ var _ = Describe("DnstapWriter", func() {
 		},
 		Entry("with no client names",
 			nil,
-			""),
+			"",
+			model.RequestProtocolUDP,
+			dnstap.SocketProtocol_UDP),
 		Entry("with one client name",
 			[]string{"client1.example"},
-			`{"clientNames":["client1.example"]}`),
+			`{"clientNames":["client1.example"]}`,
+			model.RequestProtocolUDP,
+			dnstap.SocketProtocol_UDP),
 		Entry("with multiple client names",
 			[]string{"client1.example", "client2.example"},
-			`{"clientNames":["client1.example","client2.example"]}`),
+			`{"clientNames":["client1.example","client2.example"]}`,
+			model.RequestProtocolUDP,
+			dnstap.SocketProtocol_UDP),
+		Entry("DNS over TLS marshals as DOT",
+			nil,
+			"",
+			model.RequestProtocolTLS,
+			dnstap.SocketProtocol_DOT),
+		Entry("DoH over HTTPS marshals as DOH",
+			nil,
+			"",
+			model.RequestProtocolHTTPS,
+			dnstap.SocketProtocol_DOH),
+		Entry("DoH over plaintext HTTP marshals as DOH",
+			nil,
+			"",
+			model.RequestProtocolHTTP,
+			dnstap.SocketProtocol_DOH),
+		Entry("DoH over HTTP/3 marshals as DOH",
+			nil,
+			"",
+			model.RequestProtocolHTTP3,
+			dnstap.SocketProtocol_DOH),
+		Entry("synthetic API queries marshal as TCP",
+			nil,
+			"",
+			model.RequestProtocolAPI,
+			dnstap.SocketProtocol_TCP),
 	)
 
 	Describe("NewDnstapWriter", func() {
@@ -183,42 +231,53 @@ var _ = Describe("DnstapWriter", func() {
 			Expect(err).Should(Succeed())
 		})
 
-		It("delivers a CLIENT_RESPONSE frame to a listening unix socket", func() {
-			sockPath := filepath.Join(GinkgoT().TempDir(), "dnstap.sock")
+		DescribeTable("delivers a CLIENT_RESPONSE frame to a listening unix socket",
+			func(protocol model.RequestProtocol, expectedSocketProtocol dnstap.SocketProtocol) {
+				sockPath := filepath.Join(GinkgoT().TempDir(), "dnstap.sock")
 
-			listener, err := net.Listen("unix", sockPath)
-			Expect(err).Should(Succeed())
+				listener, err := net.Listen("unix", sockPath)
+				Expect(err).Should(Succeed())
+				DeferCleanup(listener.Close)
 
-			received := make(chan []byte, 1)
-			input := dnstap.NewFrameStreamSockInput(listener)
+				writer, err := NewDnstapWriter("unix:"+sockPath, time.Millisecond, "test-instance")
+				Expect(err).Should(Succeed())
+				DeferCleanup(func() { Expect(writer.Close()).Should(Succeed()) })
 
-			go input.ReadInto(received)
+				writer.Write(&LogEntry{
+					ClientIP:       "192.168.1.1",
+					SocketProtocol: protocol,
+					QueryWire:      queryWire,
+					ResponseWire:   responseWire,
+					QueryTime:      time.Unix(1_700_000_000, 0),
+					ResponseTime:   time.Unix(1_700_000_000, 0),
+				})
 
-			writer, err := NewDnstapWriter("unix:"+sockPath, time.Millisecond, "test-instance")
-			Expect(err).Should(Succeed())
+				conn, err := listener.Accept()
+				Expect(err).Should(Succeed())
+				DeferCleanup(conn.Close)
 
-			DeferCleanup(func() {
-				Expect(writer.Close()).Should(Succeed())
-				_ = listener.Close()
-			})
+				Expect(conn.SetReadDeadline(time.Now().Add(5 * time.Second))).Should(Succeed())
 
-			writer.Write(&LogEntry{
-				ClientIP:       "192.168.1.1",
-				SocketProtocol: model.RequestProtocolUDP,
-				QueryWire:      queryWire,
-				ResponseWire:   responseWire,
-				QueryTime:      time.Unix(1_700_000_000, 0),
-				ResponseTime:   time.Unix(1_700_000_000, 0),
-			})
+				reader, err := dnstap.NewReader(conn, &dnstap.ReaderOptions{Bidirectional: true})
+				Expect(err).Should(Succeed())
 
-			var raw []byte
-			Eventually(received, "5s").Should(Receive(&raw))
+				buf := make([]byte, dnstap.MaxPayloadSize)
+				n, err := reader.ReadFrame(buf)
+				Expect(err).Should(Succeed())
 
-			var dt dnstap.Dnstap
-			Expect(proto.Unmarshal(raw, &dt)).Should(Succeed())
-			Expect(dt.GetMessage().GetType()).Should(Equal(dnstap.Message_CLIENT_RESPONSE))
-			Expect(dt.GetMessage().GetQueryMessage()).Should(Equal(queryWire))
-		})
+				var dt dnstap.Dnstap
+				Expect(proto.Unmarshal(buf[:n], &dt)).Should(Succeed())
+				Expect(dt.GetMessage().GetType()).Should(Equal(dnstap.Message_CLIENT_RESPONSE))
+				Expect(dt.GetMessage().GetQueryMessage()).Should(Equal(queryWire))
+				Expect(dt.GetMessage().GetSocketProtocol()).Should(Equal(expectedSocketProtocol))
+			},
+			Entry("UDP", model.RequestProtocolUDP, dnstap.SocketProtocol_UDP),
+			Entry("DNS over TLS", model.RequestProtocolTLS, dnstap.SocketProtocol_DOT),
+			Entry("DoH over HTTPS", model.RequestProtocolHTTPS, dnstap.SocketProtocol_DOH),
+			Entry("DoH over plaintext HTTP", model.RequestProtocolHTTP, dnstap.SocketProtocol_DOH),
+			Entry("DoH over HTTP/3", model.RequestProtocolHTTP3, dnstap.SocketProtocol_DOH),
+			Entry("synthetic API query", model.RequestProtocolAPI, dnstap.SocketProtocol_TCP),
+		)
 
 		It("does not block the caller when the collector is unreachable", func() {
 			// No listener at this path: the run goroutine's WriteFrame blocks on a

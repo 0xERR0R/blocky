@@ -758,7 +758,8 @@
               "responseReason",
               "responseAnswer",
               "question",
-              "duration"
+              "duration",
+              "transport"
             ]
           },
           "type": "array",
