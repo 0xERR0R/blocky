@@ -72,15 +72,20 @@ func addRewriteArpaNames(names map[string]struct{}, rewriteMap map[string]string
 // well (RFC 8020).
 func addRewrittenArpaAncestors(names map[string]struct{}, rewriteMap map[string]string, mapped iter.Seq[string]) {
 	for key, target := range rewriteMap {
-		key, target = util.ExtractDomainOnly(key), util.ExtractDomainOnly(target)
-
 		if !inArpa(key) {
 			continue
 		}
 
 		for name := range mapped {
-			if prefix, ok := belowTarget(name, target); ok {
-				addArpaAncestors(names, prefix+"."+key)
+			prefix, ok := belowTarget(name, target)
+			if !ok {
+				continue
+			}
+
+			// A more specific rule may shadow this mapping.
+			candidate := prefix + "." + key
+			if _, matched := rewriteDomain(candidate, rewriteMap); matched == key {
+				addArpaAncestors(names, candidate)
 			}
 		}
 	}
@@ -106,7 +111,8 @@ func belowTarget(name, target string) (string, bool) {
 	return strings.CutSuffix(name, "."+target)
 }
 
-// rewriteDomain applies rewrite rules to a domain name
+// rewriteDomain checks suffixes from most to least specific. Only an identity
+// rule matches the name itself, so it can exempt a whole subtree.
 func rewriteDomain(domain string, rewriteMap map[string]string) (string, string) {
 	if len(rewriteMap) == 0 {
 		return domain, ""
@@ -114,10 +120,23 @@ func rewriteDomain(domain string, rewriteMap map[string]string) (string, string)
 
 	domain = strings.ToLower(domain)
 
-	for k, v := range rewriteMap {
-		if prefix, ok := strings.CutSuffix(domain, "."+k); ok {
-			return prefix + "." + v, k
+	for start := 0; start < len(domain); {
+		key := domain[start:]
+		if target, ok := rewriteMap[key]; ok {
+			if target == key {
+				return domain, key
+			}
+			if start > 0 {
+				return domain[:start] + target, key
+			}
 		}
+
+		// Match literal dots, including escaped ones, just as belowTarget does.
+		dot := strings.IndexByte(key, '.')
+		if dot < 0 {
+			break
+		}
+		start += dot + 1
 	}
 
 	return domain, ""
