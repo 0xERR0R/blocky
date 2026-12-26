@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"testing"
 
 	"github.com/0xERR0R/blocky/log"
 
@@ -12,6 +13,17 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/sirupsen/logrus"
 )
+
+func BenchmarkRewriteDomain(b *testing.B) {
+	rules := map[string]string{"example.com": "example.net", "edge.example.com": "edge.example.com"}
+	for _, name := range []string{"www.example.com", "vpn.edge.example.com", "other.org"} {
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				rewriteDomain(name, rules)
+			}
+		})
+	}
+}
 
 var _ = Describe("RewriteHelper", func() {
 	var (
@@ -31,6 +43,23 @@ var _ = Describe("RewriteHelper", func() {
 	})
 
 	Describe("rewriteDomain", func() {
+		DescribeTable("uses the most specific matching suffix", func(domain, want string) {
+			rules := map[string]string{
+				"example.com":          "example.net",
+				"edge.example.com":     "edge.example.com",
+				"dev.edge.example.com": "internal.test",
+			}
+
+			result, _ := rewriteDomain(domain, rules)
+			Expect(result).To(Equal(want))
+		},
+			Entry("exempts the exact identity name", "edge.example.com", "edge.example.com"),
+			Entry("exempts its descendants", "vpn.edge.example.com", "vpn.edge.example.com"),
+			Entry("allows a narrower rewrite", "app.dev.edge.example.com", "app.internal.test"),
+			Entry("still rewrites siblings", "otheredge.example.com", "otheredge.example.net"),
+			Entry("matches across escaped dots", `vpn\.edge.example.com`, `vpn\.edge.example.com`),
+		)
+
 		When("domain matches rewrite rule exactly", func() {
 			It("should not rewrite (exact matches without subdomain are not supported)", func() {
 				// The rewriteDomain function only rewrites if domain has suffix ".original"

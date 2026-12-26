@@ -743,6 +743,7 @@ With the optional `rewrite` parameter, you can replace part of a domain query wi
       rewrite:
         home: lan
         example.com: example-rewrite.com
+        edge.example.com: edge.example.com
       mapping:
         printer.lan: 192.168.178.3
         example-rewrite.com: 1.2.3.4
@@ -751,6 +752,11 @@ With the optional `rewrite` parameter, you can replace part of a domain query wi
 With this configuration:
 - A query for `printer.home` will be rewritten to `printer.lan` and return `192.168.178.3`
 - A query for `sub.example.com` will be rewritten to `sub.example-rewrite.com` and return `1.2.3.4`
+- `edge.example.com` and `vpn.edge.example.com` will keep their original names.
+
+For both `customDNS.rewrite` and `conditional.rewrite`, the most specific matching suffix wins, regardless of rule order.
+A rule normally rewrites only subdomains, so `example.com` itself stays unchanged. To exempt a domain and its subdomains
+from a broader rule, map it to itself as shown above. A more specific rule can still override that exception.
 
 ### Zone File
 
