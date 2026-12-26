@@ -285,6 +285,58 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 		})
 	})
 
+	When("a conditional rewrite has an identity exception", func() {
+		var upstreamName *atomic.Value
+
+		BeforeEach(func() {
+			upstreamName = new(atomic.Value)
+			upstream := NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+				name := request.Question[0].Name
+				upstreamName.Store(name)
+				response, _ := util.NewMsgWithAnswer(name, 123, A, "10.0.0.1")
+
+				return response
+			})
+			sutConfig.Mapping.Upstreams = map[string][]config.Upstream{"example.net": {upstream.Start()}}
+			sutConfig.Rewrite = map[string]string{
+				"example.com":      "example.net",
+				"edge.example.com": "edge.example.com",
+			}
+		})
+
+		It("sends the rewritten sibling upstream and restores the original question and answer", func() {
+			req := newRequest("www.example.com.", A)
+			resp, err := sut.Resolve(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(upstreamName.Load()).To(Equal("www.example.net."))
+			Expect(m.Calls).To(BeEmpty())
+			Expect(req.Req.Question[0].Name).To(Equal("www.example.com."))
+			Expect(resp.Res.Question[0].Name).To(Equal("www.example.com."))
+			Expect(resp).To(BeDNSRecord("www.example.com.", A, "10.0.0.1"))
+		})
+
+		DescribeTable("delegates the original query exactly once", func(name string) {
+			upstreamName.Store("")
+			m.ResponseFn = func(msg *dns.Msg) *dns.Msg {
+				Expect(msg.Question[0].Name).To(Equal(name))
+
+				return new(dns.Msg).SetReply(msg)
+			}
+
+			req := newRequest(name, A)
+			resp, err := sut.Resolve(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(upstreamName.Load()).To(Equal(""))
+			Expect(m.Calls).To(HaveLen(1))
+			Expect(resp.Res.Question[0].Name).To(Equal(name))
+			Expect(req.Req.Question[0].Name).To(Equal(name))
+		},
+			Entry("the exception itself", "edge.example.com."),
+			Entry("a descendant", "vpn.edge.example.com."),
+			Entry("the ordinary rule's own name", "example.com."),
+		)
+	})
+
 	Describe("Domain rewriting", func() {
 		BeforeEach(func() {
 			sutConfig.Rewrite = map[string]string{

@@ -757,6 +757,8 @@ With this configuration:
 For both `customDNS.rewrite` and `conditional.rewrite`, the most specific matching suffix wins, regardless of rule order.
 A rule normally rewrites only subdomains, so `example.com` itself stays unchanged. To exempt a domain and its subdomains
 from a broader rule, map it to itself as shown above. A more specific rule can still override that exception.
+Rewrite keys and targets are case-insensitive and may end with a dot. Blocky rejects conflicting targets for the same
+key, including different spellings such as `Example.com.` and `example.com`.
 
 ### Zone File
 

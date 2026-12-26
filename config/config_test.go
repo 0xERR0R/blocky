@@ -35,6 +35,19 @@ var _ = Describe("Config", func() {
 		tmpDir = helpertest.NewTmpFolder("config")
 	})
 
+	DescribeTable("rejects conflicting rewrite targets for equivalent keys", func(section string) {
+		tmpDir.CreateStringFile("config.yml", section+`:
+  rewrite:
+    Lab.Home.Arpa.: internal.example
+    lab.home.arpa: other.example
+`)
+		_, err := LoadConfig(tmpDir.Path, true)
+		Expect(err).To(MatchError(ContainSubstring(section + `.rewrite: conflicting targets for "lab.home.arpa"`)))
+	},
+		Entry("custom DNS", "customDNS"),
+		Entry("conditional upstreams", "conditional"),
+	)
+
 	Describe("Deprecated parameters are converted", func() {
 		BeforeEach(func() {
 			c = new(Config)

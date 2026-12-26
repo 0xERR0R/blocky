@@ -71,15 +71,11 @@ func addRewriteArpaNames(names map[string]struct{}, rewriteMap map[string]string
 // with the mapped name below its target, so the names between that name and the key exist as
 // well (RFC 8020).
 func addRewrittenArpaAncestors(names map[string]struct{}, rewriteMap map[string]string, mapped iter.Seq[string]) {
-	arpaRules := make(map[string]string)
 	for key, target := range rewriteMap {
-		key = util.ExtractDomainOnly(key)
-		if inArpa(key) {
-			arpaRules[key] = util.ExtractDomainOnly(target)
+		if !inArpa(key) {
+			continue
 		}
-	}
 
-	for key, target := range arpaRules {
 		for name := range mapped {
 			prefix, ok := belowTarget(name, target)
 			if !ok {
@@ -88,7 +84,7 @@ func addRewrittenArpaAncestors(names map[string]struct{}, rewriteMap map[string]
 
 			// A more specific rule may shadow this mapping.
 			candidate := prefix + "." + key
-			if _, matched := rewriteDomain(candidate, arpaRules); matched == key {
+			if _, matched := rewriteDomain(candidate, rewriteMap); matched == key {
 				addArpaAncestors(names, candidate)
 			}
 		}
