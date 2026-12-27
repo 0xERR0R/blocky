@@ -202,6 +202,7 @@ func (r *HostsFileResolver) loadSources(ctx context.Context) error {
 		return fmt.Errorf("failed to load hosts file sources: %w", err)
 	}
 
+	newHosts.indexReverseNames()
 	newHosts.indexArpaNames()
 
 	r.hosts.Store(&newHosts)
@@ -256,8 +257,8 @@ type splitHostsFileData struct {
 	// indexArpaNames).
 	arpaNames map[string]struct{}
 
-	// reverseNames holds the names on all lines of an address, in the order in which
-	// they were loaded. The key is the 16-byte form of the address.
+	// reverseNames holds the names of each address, in the order in which they were
+	// loaded (see indexReverseNames). The key is the 16-byte form of the address.
 	reverseNames map[string][]string
 }
 
@@ -299,41 +300,62 @@ func (d splitHostsFileData) hasName(domain string) bool {
 	return d.v4.getIP(domain) != nil || d.v6.getIP(domain) != nil
 }
 
-// indexArpaNames fills arpaNames from the loaded hosts and aliases. The aliases are
-// indexed on their own: a later entry for the same name replaces the host, but not the
-// aliases of the earlier one.
-func (d *splitHostsFileData) indexArpaNames() {
-	d.arpaNames = make(map[string]struct{})
-	seenIPs := make(map[string]struct{})
+// indexReverseNames reduces reverseNames to the names that a forward lookup resolves to
+// the address, because a name can be on lines for several addresses. It keeps at most
+// maxReverseNames unique names per address. All entries must have been added.
+func (d splitHostsFileData) indexReverseNames() {
+	for key, loaded := range d.reverseNames {
+		ip := net.IP(key)
 
-	addName := func(name string, ip net.IP) {
-		addArpaAncestors(d.arpaNames, name)
-
-		key := string(ip)
-		if _, ok := seenIPs[key]; ok {
-			return
+		data := d.v4
+		if ip.To4() == nil {
+			data = d.v6
 		}
 
-		seenIPs[key] = struct{}{}
+		names := make([]string, 0, min(len(loaded), maxReverseNames))
 
-		reverse, err := dns.ReverseAddr(ip.String())
+		for _, name := range loaded {
+			if len(names) == maxReverseNames {
+				break
+			}
+
+			if data.getIP(name).Equal(ip) && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+
+		if len(names) == 0 {
+			delete(d.reverseNames, key)
+		} else {
+			d.reverseNames[key] = names
+		}
+	}
+}
+
+// indexArpaNames fills arpaNames from the loaded hosts and aliases, and from the
+// addresses in reverseNames, so that a reverse name exists only if it has a PTR record.
+func (d *splitHostsFileData) indexArpaNames() {
+	d.arpaNames = make(map[string]struct{})
+
+	for _, data := range []hostsFileData{d.v4, d.v6} {
+		for name := range data.hosts {
+			addArpaAncestors(d.arpaNames, name)
+		}
+
+		for alias := range data.aliases {
+			addArpaAncestors(d.arpaNames, alias)
+		}
+	}
+
+	for key := range d.reverseNames {
+		reverse, err := dns.ReverseAddr(net.IP(key).String())
 		if err != nil || !isSUDNReverseName(reverse) {
-			return
+			continue
 		}
 
 		reverse = strings.TrimSuffix(reverse, ".")
 		d.arpaNames[reverse] = struct{}{}
 		addArpaAncestors(d.arpaNames, reverse)
-	}
-
-	for _, data := range []hostsFileData{d.v4, d.v6} {
-		for name, host := range data.hosts {
-			addName(name, host.IP)
-		}
-
-		for alias, ip := range data.aliases {
-			addName(alias, ip)
-		}
 	}
 }
 
@@ -344,26 +366,13 @@ func (d splitHostsFileData) add(entry *parsers.HostsFileEntry) {
 		d.v6.add(entry)
 	}
 
-	d.addReverseNames(entry)
-}
-
-// addReverseNames adds the names of the entry to those of its address. Once an address
-// has maxReverseNames names, further entries are left out.
-func (d splitHostsFileData) addReverseNames(entry *parsers.HostsFileEntry) {
 	key := string(entry.IP.To16())
 
 	names := d.reverseNames[key]
-	if len(names) >= maxReverseNames {
-		return
-	}
+	names = append(names, strings.ToLower(entry.Name))
 
-	for _, name := range append([]string{entry.Name}, entry.Aliases...) {
-		// queries are looked up by their lower case name
-		name = strings.ToLower(name)
-
-		if !slices.Contains(names, name) {
-			names = append(names, name)
-		}
+	for _, alias := range entry.Aliases {
+		names = append(names, strings.ToLower(alias))
 	}
 
 	d.reverseNames[key] = names

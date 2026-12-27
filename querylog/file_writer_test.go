@@ -95,18 +95,35 @@ var _ = Describe("FileWriter", func() {
 				}).Should(Equal(1))
 			})
 		})
-		When("a client has many names", func() {
-			It("should shorten the file name", func() {
+		When("the names of a client are long", func() {
+			It("should keep a file name of up to 255 bytes, and shorten a longer one per client", func() {
 				writer, err = NewCSVWriter(tmpDir.Path, true, 0)
 				Expect(err).Should(Succeed())
 
-				writer.Write(&LogEntry{
-					ClientNames: []string{strings.Repeat("a", 150), strings.Repeat("b", 150)},
-					Start:       time.Now(),
-				})
+				start := time.Now()
+				first, second := strings.Repeat("a", 119), strings.Repeat("b", 119)
 
-				Expect(tmpDir.JoinPath(time.Now().Format("2006-01-02") + "_" +
-					strings.Repeat("a", 150) + "-" + strings.Repeat("b", 49) + ".log")).Should(BeAnExistingFile())
+				for range 2 {
+					for _, suffix := range []string{"1", "23", "24"} {
+						writer.Write(&LogEntry{ClientNames: []string{first, second + suffix}, Start: start})
+					}
+				}
+
+				files, readErr := os.ReadDir(tmpDir.Path)
+				Expect(readErr).Should(Succeed())
+				Expect(files).Should(HaveLen(3))
+
+				for _, file := range files {
+					Expect(file.Name()).Should(SatisfyAll(
+						HaveLen(255),
+						HavePrefix(start.Format("2006-01-02")+"_"+first+"-b"),
+						HaveSuffix(".log"),
+					))
+					Expect(readCsv(tmpDir.JoinPath(file.Name()))).Should(HaveLen(2))
+				}
+
+				Expect(tmpDir.JoinPath(start.Format("2006-01-02") + "_" + first + "-" + second + "1.log")).
+					Should(BeAnExistingFile())
 			})
 		})
 		When("Cleanup is called", func() {
