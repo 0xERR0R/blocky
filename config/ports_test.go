@@ -4,6 +4,7 @@ import (
 	"github.com/creasty/defaults"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"gopkg.in/yaml.v2"
 )
 
 var _ = Describe("Ports.FreeBind", func() {
@@ -12,6 +13,31 @@ var _ = Describe("Ports.FreeBind", func() {
 		Expect(defaults.Set(&ports)).Should(Succeed())
 		Expect(ports.FreeBind).Should(BeFalse())
 	})
+})
+
+var _ = Describe("Ports listen addresses", func() {
+	DescribeTable("ignore spaces around an address",
+		func(value string, want ListenConfig) {
+			var ports Ports
+
+			data := "dns: " + value + "\nhttp: " + value + "\nhttps: " + value + "\ntls: " + value
+			Expect(yaml.UnmarshalStrict([]byte(data), &ports)).Should(Succeed())
+
+			Expect(ports.DNS).Should(Equal(want))
+			Expect(ports.HTTP).Should(Equal(want))
+			Expect(ports.HTTPS).Should(Equal(want))
+			Expect(ports.TLS).Should(Equal(want))
+		},
+		Entry("no space", `4000,4001`, ListenConfig{":4000", ":4001"}),
+		Entry("after the comma", `4000, 4001`, ListenConfig{":4000", ":4001"}),
+		Entry("before the comma", `4000 , 4001`, ListenConfig{":4000", ":4001"}),
+		Entry("tab and line break", `"4000,\t4001\n"`, ListenConfig{":4000", ":4001"}),
+		Entry("IP addresses", `"127.0.0.1:53, [::1]:53, [fe80::1%eth0]:53"`,
+			ListenConfig{"127.0.0.1:53", "[::1]:53", "[fe80::1%eth0]:53"}),
+		Entry("in a YAML list", `[4000, " 4001", " [::1]:4001 "]`, ListenConfig{":4000", ":4001", "[::1]:4001"}),
+		Entry("but not of a blank address", `"4000, "`, ListenConfig{":4000", ": "}),
+		Entry("but not without a port", `"4000, :, 127.0.0.1: "`, ListenConfig{":4000", " :", " 127.0.0.1: "}),
+	)
 })
 
 var _ = Describe("Ports.ProxyProtocol", func() {
