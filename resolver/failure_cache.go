@@ -267,7 +267,7 @@ func (f *resolutionFailure) answer(request *model.Request) (*model.Response, err
 type failureID struct {
 	kind  failureKind
 	group string
-	// flags has the RD, CD and DO flags
+	// flags has the RD, CD and DO flags, and whether the query has an OPT record
 	flags  byte
 	name   string
 	qtype  uint16
@@ -289,14 +289,18 @@ type subnetID struct {
 }
 
 // failureKey names what a failure of kind belongs to: the upstream group, the name in lower
-// case, the type and the class (RFC 9520 §3.2), the RD, CD and DO flags, and subnet, the client
-// subnet that goes to the upstream. The AD flag and the payload size are no part of it. A
-// query in a form that no client sends has a digest of that form in its key too (see appendForm).
+// case, the type and the class (RFC 9520 §3.2), the RD, CD and DO flags, whether the query has
+// an OPT record, and subnet, the client subnet that goes to the upstream. The AD flag and the
+// payload size are no part of it. A query in a form that no client sends has a digest of that
+// form in its key too (see appendForm).
 func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS0_SUBNET) failureID {
 	const (
 		flagRD = 1
 		flagCD = 2
 		flagDO = 4
+		// an upstream sends no extended error to a query without an OPT record, so the failure
+		// of such a query is not the one that a client with EDNS gets
+		flagOPT = 8
 	)
 
 	opt := query.IsEdns0()
@@ -308,6 +312,10 @@ func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS
 
 	if query.CheckingDisabled {
 		key.flags |= flagCD
+	}
+
+	if opt != nil {
+		key.flags |= flagOPT
 	}
 
 	if opt != nil && opt.Do() {

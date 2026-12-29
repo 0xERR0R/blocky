@@ -405,13 +405,29 @@ var _ = Describe("A resolution failure", func() {
 		Entry("the name in another letter case", func(query *dns.Msg) { query.Question[0].Name = "EXAMPLE.com." }, true),
 		Entry("the AD flag", func(query *dns.Msg) { query.AuthenticatedData = true }, true),
 		Entry("another payload size", func(query *dns.Msg) { query.IsEdns0().SetUDPSize(4096) }, true),
-		Entry("no OPT record", func(query *dns.Msg) { query.Extra = nil }, true),
 		Entry("another type", func(query *dns.Msg) { query.Question[0].Qtype = dns.TypeAAAA }, false),
 		Entry("another class", func(query *dns.Msg) { query.Question[0].Qclass = dns.ClassCHAOS }, false),
 		Entry("the CD flag", func(query *dns.Msg) { query.CheckingDisabled = true }, false),
 		Entry("the DO flag", func(query *dns.Msg) { query.IsEdns0().SetDo(true) }, false),
 		Entry("no RD flag", func(query *dns.Msg) { query.RecursionDesired = false }, false),
+		// an upstream sends no extended error to such a query: its failure is not one for a client with EDNS
+		Entry("no OPT record", func(query *dns.Msg) { query.Extra = nil }, false),
 	)
+
+	It("is that of a query without an OPT record too with validation, which asks every query with one",
+		func(ctx context.Context) {
+			resolver, asked := overUDP(refusing)
+			sut, _ := keeping(ctx, true, resolver)
+
+			Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
+			Expect(asked()).Should(Equal(1))
+
+			plain := query()
+			plain.Req.Extra = nil
+
+			Expect(sut.Resolve(ctx, plain)).Should(HaveReturnCode(dns.RcodeRefused))
+			Expect(asked()).Should(Equal(1))
+		})
 
 	It("is that of a query with a client subnet too when the subnet is not sent on", func(ctx context.Context) {
 		resolver, asked := overUDP(refusing)
