@@ -354,6 +354,52 @@ var _ = Describe("A resolution failure", func() {
 		Entry("with the cache of answers off", false),
 	)
 
+	// After a flush nothing that was decided before it shapes a reply: the failures that were kept
+	// are gone, and none of them is one that a later failure follows
+	It("is a first one after a flush, also for a query that was on its way when the cache was emptied",
+		func(ctx context.Context) {
+			var waits atomic.Bool
+
+			asking, answered := make(chan struct{}), make(chan struct{})
+
+			next := &mockResolver{}
+			next.On("Resolve", mock.Anything)
+			next.ResolveFn = func(context.Context, *Request) (*Response, error) {
+				if waits.Load() {
+					close(asking)
+					<-answered
+				}
+
+				return nil, errors.New("no reply")
+			}
+
+			sut, failures := keeping(ctx, false, next)
+
+			for range 2 {
+				_, err := sut.Resolve(ctx, query())
+				Expect(err).Should(HaveOccurred())
+
+				later(failures, false)
+			}
+
+			waits.Store(true)
+
+			failed := make(chan error)
+
+			go func() {
+				_, err := sut.Resolve(ctx, query())
+				failed <- err
+			}()
+
+			Eventually(asking).Should(BeClosed())
+			failures.Clear()
+			close(answered)
+			Eventually(failed).Should(Receive(HaveOccurred()))
+
+			failure, _ := failures.entries[failureOfUpstreams].Get(keyOf(false))
+			Expect(failure.refused).Should(Equal(time.Second), "the third failure follows none")
+		})
+
 	DescribeTable("that follows another is kept for twice the time of the last one, up to a minute or to the first time",
 		func(ctx context.Context, first time.Duration, seconds []int) {
 			resolver, asked := overUDP(refusing)

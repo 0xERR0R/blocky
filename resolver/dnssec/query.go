@@ -220,6 +220,7 @@ type budget struct {
 	hashes        atomic.Int64 // The NSEC3 hashes computed
 	exhausted     atomic.Bool  // A try at a verification or a hash was asked for and refused
 	noQueryLeft   atomic.Bool  // An upstream query was asked for and refused (see consumeQueryBudget)
+	clears        uint64       // The calls of Validator.Clear when the validation began (see verdict)
 
 	mu          sync.Mutex
 	nsec3Hashes map[nsec3HashKey]string // The NSEC3 hashes computed so far

@@ -1073,6 +1073,54 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(asked[dns.TypeDNSKEY]).Should(Equal(3))
 			})
 
+			It("is a first one after the cache of failures was emptied, also for a query that was on its way then", func() {
+				// every reply to the question comes without its RRSIG
+				replies = []*dns.Msg{{Answer: []dns.RR{a}}}
+
+				for range 2 {
+					told(resolve())
+					leave(failureMemory)
+				}
+
+				failure, _ := kept()
+				Expect(failure.refused).Should(Equal(2 * time.Second))
+
+				// the third ask waits for its upstream when the cache is emptied
+				answer := mockUpstream.ResolveFn
+				asking, answered := make(chan struct{}), make(chan struct{})
+				first := true
+				mockUpstream.ResolveFn = func(ctx context.Context, req *model.Request) (*model.Response, error) {
+					if first {
+						first = false
+
+						close(asking)
+						<-answered
+					}
+
+					return answer(ctx, req)
+				}
+
+				got := make(chan *model.Response)
+
+				go func() {
+					defer GinkgoRecover()
+
+					got <- resolve()
+				}()
+
+				Eventually(asking).Should(BeClosed())
+				sut.failures.Clear()
+				close(answered)
+
+				var resp *model.Response
+
+				Eventually(got).Should(Receive(&resp))
+				told(resp)
+
+				failure, _ = kept()
+				Expect(failure.refused).Should(Equal(time.Second), "the third failure follows none")
+			})
+
 			// An upstream's failure reply is no answer: it is not validated, and it is no validation
 			// failure. That is so for every RCODE with which an upstream says that it failed.
 			Describe("the upstream answers with a failure reply", func() {

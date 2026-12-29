@@ -75,9 +75,23 @@ func (v *Validator) cachedZoneStatus(ctx context.Context, domain string) *zoneSt
 }
 
 // Clear empties the cache of what the walks found: the next validation walks to each zone again,
-// and asks for its DS and DNSKEY RRsets once more.
+// and asks for its DS and DNSKEY RRsets once more. A validation that began before it keeps
+// nothing of what it finds (see setCachedZoneStatus).
 func (v *Validator) Clear() {
+	v.clearing.Lock()
+	defer v.clearing.Unlock()
+
+	v.clears++
 	v.validationCache.Clear()
+}
+
+// clearsSoFar returns how often the cache was emptied. A validation that begins takes it, when
+// no Clear is on its way: what it then reads from the cache is from after the last one.
+func (v *Validator) clearsSoFar() uint64 {
+	v.clearing.RLock()
+	defer v.clearing.RUnlock()
+
+	return v.clears
 }
 
 // setCachedZoneStatus stores what the walk found at domain in the cache, scoped to the originating
@@ -100,8 +114,12 @@ func (v *Validator) Clear() {
 // Neither is a Bogus result of the validation of a first reply, after which the question is asked
 // once more: the fault may be that of one reply to a lookup, and the validation of the second
 // reply walks again and stores what it finds (see FirstAsk).
+//
+// Nor is what a validation finds that began before the cache was emptied (see Clear): it may
+// rest on what was known or asked before, and a flush is for all of that.
 func (v *Validator) setCachedZoneStatus(ctx context.Context, domain string, status zoneStatus) {
-	if status.result == ValidationResultIndeterminate || budgetFrom(ctx).ranOut() ||
+	work := budgetFrom(ctx)
+	if status.result == ValidationResultIndeterminate || work.ranOut() ||
 		status.result == ValidationResultBogus && asksAgain(ctx) {
 		return
 	}
@@ -111,7 +129,12 @@ func (v *Validator) setCachedZoneStatus(ctx context.Context, domain string, stat
 		ttl = min(v.cacheExpiration, BogusTTL)
 	}
 
-	v.validationCache.Put(validationCacheKey(ctx, domain), &status, ttl)
+	v.clearing.RLock()
+	defer v.clearing.RUnlock()
+
+	if work.clears == v.clears {
+		v.validationCache.Put(validationCacheKey(ctx, domain), &status, ttl)
+	}
 }
 
 // signerKeys is the walk to the zone that an RRSIG names as its signer, with the keys of a Secure

@@ -81,6 +81,8 @@ type FailureCache struct {
 type failureEntries struct {
 	lock sync.Mutex
 	held *simplelru.LRU[failureID, heldFailure]
+	// flushes counts the calls of Clear: a failure has the count at which it was put
+	flushes uint64
 	// since is the time at which the list was made, and last the time after it, in nanoseconds,
 	// at which the entry that stays longest is over: both by the clock that does not step
 	since time.Time
@@ -123,11 +125,17 @@ func (e *failureEntries) Get(key failureID) (failure *resolutionFailure, left ti
 
 // Put holds failure for key until ttl is over
 func (e *failureEntries) Put(key failureID, failure *resolutionFailure, ttl time.Duration) {
-	until := time.Now().Add(ttl)
-
 	e.lock.Lock()
 	defer e.lock.Unlock()
 
+	e.put(key, failure, ttl)
+}
+
+// put is Put for a caller that holds the lock
+func (e *failureEntries) put(key failureID, failure *resolutionFailure, ttl time.Duration) {
+	until := time.Now().Add(ttl)
+
+	failure.flushes = e.flushes
 	e.held.Add(key, heldFailure{failure: failure, until: until})
 
 	if last := int64(until.Sub(e.since)); last > e.last.Load() {
@@ -150,6 +158,7 @@ func (e *failureEntries) Clear() {
 
 	e.held.Purge()
 	e.last.Store(0)
+	e.flushes++
 }
 
 // over says that the time of every entry is over, without the lock: every query asks
@@ -197,11 +206,22 @@ func (c *FailureCache) lookup(key failureID) (refused, last *resolutionFailure) 
 // keep puts failure into the cache for the query that key names, for the time that refusalAfter
 // gives and failureMemory beyond that. last is what lookup returned when the query was asked.
 // The name of the entry is a copy: that of a query may be a part of a longer text.
+//
+// If the cache was emptied since the query was asked, last is no failure that this one follows:
+// after a flush, nothing that was decided before it shapes a reply.
 func (c *FailureCache) keep(key failureID, last, failure *resolutionFailure) {
 	key.name = strings.Clone(key.name)
-	failure.refused = c.refusalAfter(last)
+	entries := c.entries[key.kind]
 
-	c.entries[key.kind].Put(key, failure, failure.refused+failureMemory)
+	entries.lock.Lock()
+	defer entries.lock.Unlock()
+
+	if last != nil && last.flushes != entries.flushes {
+		last = nil
+	}
+
+	failure.refused = c.refusalAfter(last)
+	entries.put(key, failure, failure.refused+failureMemory)
 }
 
 // refusalAfter returns for how long a query is refused whose failure goes to the cache: the
@@ -237,11 +257,13 @@ func (c *FailureCache) Clear() {
 
 // resolutionFailure is a failure as the cache keeps it: reply is what the client of its query
 // got, with its response type and reason, or err the error that the query ended with.
-// refused says for how long the query is refused (see refusalAfter).
+// refused says for how long the query is refused (see refusalAfter), and flushes how often the
+// cache had been emptied when it was put there (see keep).
 type resolutionFailure struct {
 	reply   *model.Response
 	err     error
 	refused time.Duration
+	flushes uint64
 }
 
 // newResolutionFailure returns the failure that request ended with, to keep: reply, or err if no

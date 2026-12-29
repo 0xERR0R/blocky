@@ -48,6 +48,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/0xERR0R/blocky/cache"
@@ -132,6 +133,8 @@ type Validator struct {
 	logger                *logrus.Entry
 	upstream              Resolver // Used to query for DNSKEY and DS records
 	validationCache       cache.ExpiringCache[zoneStatus]
+	clearing              sync.RWMutex // Held by Clear, and shared by what puts into validationCache
+	clears                uint64       // The calls of Clear so far
 	cacheExpiration       time.Duration
 	maxChainDepth         uint // Maximum number of zones in a chain of trust below its trust anchor
 	maxNSEC3Iterations    uint // Maximum NSEC3 iterations (RFC 5155 §10.3)
@@ -327,6 +330,7 @@ func (v *Validator) verdict(ctx context.Context, response *dns.Msg, question dns
 	// Initialize query budget for this validation request (DoS protection); every sub-query of
 	// the validation draws from it
 	ctx = v.withBudget(ctx)
+	budgetFrom(ctx).clears = v.clearsSoFar()
 
 	verdict := v.responseStatus(ctx, response, question)
 

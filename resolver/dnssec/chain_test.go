@@ -1526,6 +1526,44 @@ var _ = Describe("Chain of trust validation", func() {
 			Expect(v.ValidateResponse(ctx, answer, question)).Should(Equal(ValidationResultSecure))
 		})
 
+		It("a validation that began before Clear keeps nothing of what it finds, and the next one does", func() {
+			answer := signedA(question.Name, "192.0.2.1", c.childKey, c.childPriv, c.child)
+
+			// the first lookup of the validation waits for its reply when the cache is emptied
+			asking, answered := make(chan struct{}), make(chan struct{})
+			first := true
+			mockUpstream.ResolveFn = func(ctx context.Context, req *model.Request) (*model.Response, error) {
+				if first {
+					first = false
+
+					close(asking)
+					<-answered
+				}
+
+				return c.resolve(ctx, req)
+			}
+
+			found := make(chan ValidationResult)
+
+			go func() {
+				defer GinkgoRecover()
+
+				found <- v.ValidateResponse(ctx, answer, question)
+			}()
+
+			Eventually(asking).Should(BeClosed())
+			v.Clear()
+			close(answered)
+			Eventually(found).Should(Receive(Equal(ValidationResultSecure)))
+
+			Expect(v.cachedZoneStatus(ctx, c.child)).Should(BeNil())
+			Expect(v.cachedZoneStatus(ctx, c.parent)).Should(BeNil())
+
+			Expect(v.ValidateResponse(ctx, answer, question)).Should(Equal(ValidationResultSecure))
+			Expect(v.cachedZoneStatus(ctx, c.child)).ShouldNot(BeNil())
+			Expect(v.cachedZoneStatus(ctx, c.parent)).ShouldNot(BeNil())
+		})
+
 		It("a DS RRset that the zone at its owner name signs is not authentic", func() {
 			// RFC 4034 §5, RFC 4035 §5.3.1: the DS RRset of signed.example. is data of example., the
 			// zone above the delegation, and signed.example. is not the signer of any DS RRset there
