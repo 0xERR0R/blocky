@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/0xERR0R/blocky/config"
 	. "github.com/0xERR0R/blocky/helpertest"
@@ -208,8 +209,7 @@ var _ = Describe("A resolution failure", func() {
 		start := time.Now()
 
 		_, again := sut.Resolve(ctx, query())
-		Expect(again).Should(MatchError(err))
-		Expect(again).Should(MatchError(ContainSubstring("not tried again yet")))
+		Expect(again).Should(MatchError(ContainSubstring("not tried again yet: " + err.Error())))
 		Expect(time.Since(start)).Should(BeNumerically("<", timeout))
 		Expect(asked()).Should(Equal(tries))
 
@@ -237,8 +237,7 @@ var _ = Describe("A resolution failure", func() {
 		start = time.Now()
 
 		_, again := sut.Resolve(ctx, query())
-		Expect(again).Should(MatchError(err))
-		Expect(again).Should(MatchError(ContainSubstring("not tried again yet")))
+		Expect(again).Should(MatchError(ContainSubstring("not tried again yet: " + err.Error())))
 		Expect(time.Since(start)).Should(BeNumerically("<", timeout))
 		Expect(server.GetCallCount()).Should(Equal(tries))
 	})
@@ -672,6 +671,71 @@ var _ = Describe("A resolution failure", func() {
 			Expect(asked()).Should(Equal(1))
 			Expect(keptFailures(failures)).Should(Equal(1))
 		})
+
+	// RFC 9520 section 3.2 has a resolver limit the memory of this cache: an entry holds what it
+	// is long, and nothing of the reply, the error or the query that it came from
+	It("has a text of its own for an extended error, which comes as the start of a longer one",
+		func(ctx context.Context) {
+			resolver, _ := overUDP(func(request *dns.Msg) *dns.Msg {
+				reply := new(dns.Msg).SetRcode(request, dns.RcodeRefused)
+				util.SetEdns0Option(reply, &dns.EDNS0_EDE{
+					InfoCode: dns.ExtendedErrorCodeProhibited, ExtraText: strings.Repeat("no ", 100),
+				})
+
+				return reply
+			})
+			sut, failures := keeping(ctx, false, resolver)
+
+			first, err := sut.Resolve(ctx, query())
+			Expect(err).Should(Succeed())
+
+			// the upstream resolver cut it, and what it cut off stays with what is left
+			came := util.GetEdns0Option[*dns.EDNS0_EDE](first.Res)
+			Expect(came.ExtraText).Should(HaveLen(maxEDETextLength))
+
+			failure, _ := failures.entries[failureOfUpstreams].Get(keyOf(false))
+			kept := util.GetEdns0Option[*dns.EDNS0_EDE](failure.reply.Res)
+			Expect(kept).Should(Equal(came))
+			Expect(unsafe.StringData(kept.ExtraText)).ShouldNot(BeIdenticalTo(unsafe.StringData(came.ExtraText)))
+		})
+
+	It("has a name of its own, once: that of its key", func(ctx context.Context) {
+		resolver, _ := overUDP(refusing)
+		sut, failures := keeping(ctx, false, resolver)
+
+		request := query()
+		Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeRefused))
+
+		keys := failures.entries[failureOfUpstreams].held.Keys()
+		Expect(keys).Should(HaveLen(1))
+		Expect(keys[0].name).Should(Equal("example.com."))
+		Expect(unsafe.StringData(keys[0].name)).ShouldNot(BeIdenticalTo(unsafe.StringData(request.Req.Question[0].Name)))
+
+		failure, _ := failures.entries[failureOfUpstreams].Get(keys[0])
+		Expect(failure.reply.Res.Question).Should(BeEmpty())
+	})
+
+	It("has of an error its text, up to a bound, and that a deadline ended the query", func(ctx context.Context) {
+		// as long as an upstream makes it, with what that sent
+		failed := fmt.Errorf("%s: %w", strings.Repeat("no reply ", 1000), context.DeadlineExceeded)
+
+		next := &mockResolver{}
+		next.On("Resolve", mock.Anything)
+		next.ResolveFn = func(context.Context, *Request) (*Response, error) { return nil, failed }
+
+		sut, _ := keeping(ctx, false, next)
+
+		_, err := sut.Resolve(ctx, query())
+		Expect(err).Should(MatchError(failed))
+
+		_, again := sut.Resolve(ctx, query())
+		Expect(again).Should(MatchError(ContainSubstring("not tried again yet: no reply no reply")))
+		Expect(again).Should(MatchError(context.DeadlineExceeded))
+		Expect(again).ShouldNot(MatchError(failed), "the error itself is not held")
+		Expect(len(again.Error())).Should(BeNumerically("<", keptErrorSize+100))
+
+		Expect(newKeptError(errors.New("no reply"))).ShouldNot(MatchError(context.DeadlineExceeded))
+	})
 
 	It("is not kept for a query that was given up before it was resolved", func(ctx context.Context) {
 		next := &mockResolver{}

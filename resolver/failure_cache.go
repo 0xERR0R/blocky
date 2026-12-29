@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,10 @@ const (
 	// takes. A reply is longer only for its extended DNS errors, and is then kept without them,
 	// as a reply that is too long for its client goes on without them (RFC 8914 §3).
 	keptReplySize = dns.MinMsgSize
+
+	// keptErrorSize is the most that the text of a kept error is long: what the errors of a
+	// query's upstreams say takes less
+	keptErrorSize = 4 * keptReplySize
 
 	// failureMemory is the time for which a failure stays in the cache after the refusal of its
 	// query has ended, so that the next failure of the query counts as one that follows it
@@ -188,7 +193,9 @@ func (c *FailureCache) lookup(key failureID) (refused, last *resolutionFailure) 
 
 // keep puts failure into the cache for the query that key names, for the time that refusalAfter
 // gives and failureMemory beyond that. last is what lookup returned when the query was asked.
+// The name of the entry is a copy: that of a query may be a part of a longer text.
 func (c *FailureCache) keep(key failureID, last, failure *resolutionFailure) {
+	key.name = strings.Clone(key.name)
 	failure.refused = c.refusalAfter(last)
 
 	c.entries[key.kind].Put(key, failure, failure.refused+failureMemory)
@@ -229,24 +236,70 @@ type resolutionFailure struct {
 }
 
 // newResolutionFailure returns the failure that request ended with, to keep: reply, or err if no
-// reply came. The cache keeps the RCODE and the extended DNS errors of reply in a message of
-// its own, as the one of reply goes on to the client and is changed on its way. That message
-// is no longer than keptReplySize: the header, the question and the errors if they fit.
+// reply came. What it holds is its own and has a bound (see keptReply, keptError): a reply and
+// an error hold what an upstream sent, which has none.
 func newResolutionFailure(request *model.Request, reply *model.Response, err error) *resolutionFailure {
-	failure := &resolutionFailure{err: err}
-
-	if reply != nil {
-		told := *reply
-		told.Res = failureFor(request.Req, reply.Res)
-
-		if told.Res.Len() > keptReplySize {
-			util.RemoveEdns0Record(told.Res)
-		}
-
-		failure.reply = &told
+	if reply == nil {
+		return &resolutionFailure{err: newKeptError(err)}
 	}
 
-	return failure
+	told := *reply
+	told.Res = keptReply(request.Req, reply.Res)
+
+	return &resolutionFailure{reply: &told}
+}
+
+// keptReply returns what the cache keeps of reply, the failure reply to query: its RCODE, and
+// its extended DNS errors if the reply to query has no more than keptReplySize with them. Each
+// error is a copy: its text may be the start of a longer one, which would stay with the entry.
+func keptReply(query, reply *dns.Msg) *dns.Msg {
+	kept := failureFor(query, reply)
+	fits := kept.Len() <= keptReplySize
+	kept.Question = nil // the key has it
+
+	opt := kept.IsEdns0()
+
+	switch {
+	case opt == nil:
+	case !fits:
+		kept.Extra = nil
+	default:
+		errs := make([]dns.EDNS0, 0, len(opt.Option))
+
+		for _, option := range opt.Option {
+			if ede, ok := option.(*dns.EDNS0_EDE); ok {
+				errs = append(errs, &dns.EDNS0_EDE{InfoCode: ede.InfoCode, ExtraText: strings.Clone(ede.ExtraText)})
+			}
+		}
+
+		opt.Option = errs
+	}
+
+	return kept
+}
+
+// keptError is what the cache keeps of the error that a query ended with: its text, of
+// keptErrorSize at most, and whether a deadline ended the query (see shouldFallbackUpstream).
+// The error itself holds what its upstreams sent, such as the certificates of one of them.
+type keptError struct {
+	text     string
+	deadline bool
+}
+
+func newKeptError(err error) *keptError {
+	return &keptError{
+		text:     strings.Clone(truncateText(err.Error(), keptErrorSize)),
+		deadline: errors.Is(err, context.DeadlineExceeded),
+	}
+}
+
+func (e *keptError) Error() string {
+	return e.text
+}
+
+// Is reports whether target is the deadline that ended the query of e
+func (e *keptError) Is(target error) bool {
+	return e.deadline && target == context.DeadlineExceeded
 }
 
 // answer returns what the client of request gets while its query is refused: the failure
