@@ -69,6 +69,9 @@ type FailureCache struct {
 	// ecs says with which client subnet a query goes to the upstream (see upstreamOption): the
 	// answer is then one for that subnet, and so is a validation failure
 	ecs config.ECS
+	// validator is the validator of the DNSSEC resolver, if that validates: what it knows of the
+	// zones is what validation failures came of, and is emptied with them (see Clear)
+	validator atomic.Pointer[dnssec.Validator]
 }
 
 // failureEntries holds the failures of one kind, failureCacheSize of them at most: of more, the
@@ -220,7 +223,13 @@ func (c *FailureCache) resolved(key failureID) {
 
 // Clear empties the cache, of both kinds of failure: a flush of the cache of answers is one of
 // everything that is kept, so that the next query for a name is asked (see NewCachingResolver).
+// What the validator knows of the zones goes first: the status of a zone whose keys failed
+// would fail the next query for each of its names again.
 func (c *FailureCache) Clear() {
+	if validator := c.validator.Load(); validator != nil {
+		validator.Clear()
+	}
+
 	for _, entries := range c.entries {
 		entries.Clear()
 	}

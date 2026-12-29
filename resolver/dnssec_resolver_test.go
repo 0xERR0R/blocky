@@ -1051,6 +1051,28 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(asked[dns.TypeA]).Should(Equal(2), "the question is not asked a third time")
 			})
 
+			// A flush is for everything that is kept: the failure of a query would come back from the
+			// status of its zone, which the validator keeps for a minute when the keys failed
+			It("is asked and validated anew when the cache of failures is emptied, with the keys of its zone", func() {
+				// the DNSKEY RRset comes without its RRSIG, for both replies to the question
+				keys = []*dns.Msg{{Answer: []dns.RR{key}}, {Answer: []dns.RR{key}}, {Answer: signed(key)}}
+				replies = []*dns.Msg{{Answer: signed(a)}}
+
+				told(resolve())
+				Expect(asked[dns.TypeDNSKEY]).Should(Equal(2))
+
+				// The zone is as it should be again: the failure is kept, and so is the status of the zone
+				told(resolve())
+				Expect(asked[dns.TypeDNSKEY]).Should(Equal(2))
+
+				sut.failures.Clear()
+
+				resp := resolve()
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Res.AuthenticatedData).Should(BeTrue())
+				Expect(asked[dns.TypeDNSKEY]).Should(Equal(3))
+			})
+
 			// An upstream's failure reply is no answer: it is not validated, and it is no validation
 			// failure. That is so for every RCODE with which an upstream says that it failed.
 			Describe("the upstream answers with a failure reply", func() {

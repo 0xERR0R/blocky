@@ -74,6 +74,12 @@ func (v *Validator) cachedZoneStatus(ctx context.Context, domain string) *zoneSt
 	return status
 }
 
+// Clear empties the cache of what the walks found: the next validation walks to each zone again,
+// and asks for its DS and DNSKEY RRsets once more.
+func (v *Validator) Clear() {
+	v.validationCache.Clear()
+}
+
 // setCachedZoneStatus stores what the walk found at domain in the cache, scoped to the originating
 // client's view (see validationCacheKey), for the cache period at most. An entry expires with the
 // lifetime of the status: a zone is Secure or Insecure, and a name is no zone cut, for as long as

@@ -32,7 +32,8 @@ type DNSSECResolver struct {
 }
 
 // NewDNSSECResolver creates a new DNSSEC resolver instance. failures is the cache of resolution
-// failures, in which it keeps the validation failures.
+// failures, in which it keeps the validation failures, and which empties what the validator
+// knows of the zones when it is emptied.
 func NewDNSSECResolver(
 	ctx context.Context, cfg config.DNSSEC, failures *FailureCache, upstream Resolver,
 ) (ChainedResolver, error) {
@@ -69,6 +70,9 @@ func NewDNSSECResolver(
 			cfg.MaxUpstreamQueries,
 			cfg.ClockSkewToleranceSec,
 		)
+
+		// what empties the validation failures empties what they came of
+		failures.validator.Store(r.validator)
 
 		logger.Infof("DNSSEC resolver initialized with %d root trust anchor(s)",
 			len(trustAnchors.GetRootTrustAnchors()))
