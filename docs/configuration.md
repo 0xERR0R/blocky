@@ -1253,7 +1253,8 @@ upstream is asked. A failure reply that is longer than 512 octets with its exten
 same query then gets its RCODE alone. Each time the query fails again within a minute after that, with no answer in
 between, the time doubles, up to a minute, or up to `caching.cacheTimeFailure` if that is longer. So a name that fails
 costs the upstreams few queries, and a name that failed stays failed for up to that time after its upstream has
-recovered.
+recovered. An answer ends the kept failure of its query, also the answer to a query that was asked before the failure
+and is answered after it: of a failure and an answer of one query, the later stands.
 
 `caching.cacheTimeFailure` is from 1s to 5m, the bounds of RFC 9520. A value outside of the bounds is not valid: Blocky
 logs a warning and uses the default. Failures are kept in every configuration, also with the cache of answers off

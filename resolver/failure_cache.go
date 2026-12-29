@@ -80,8 +80,6 @@ type FailureCache struct {
 type failureEntries struct {
 	lock sync.Mutex
 	held *simplelru.LRU[failureID, heldFailure]
-	// flushes counts the calls of Clear: a failure has the count at which it was put
-	flushes uint64
 	// since is the time at which the list was made, and last the time after it, in nanoseconds,
 	// at which the entry that stays longest is over: both by the clock that does not step
 	since time.Time
@@ -134,7 +132,6 @@ func (e *failureEntries) Put(key failureID, failure *resolutionFailure, ttl time
 func (e *failureEntries) put(key failureID, failure *resolutionFailure, ttl time.Duration) {
 	until := time.Now().Add(ttl)
 
-	failure.flushes = e.flushes
 	e.held.Add(key, heldFailure{failure: failure, until: until})
 
 	if last := int64(until.Sub(e.since)); last > e.last.Load() {
@@ -157,7 +154,17 @@ func (e *failureEntries) Clear() {
 
 	e.held.Purge()
 	e.last.Store(0)
-	e.flushes++
+}
+
+// peek is Get for a caller that holds the lock, and leaves the entry as it is: it counts as
+// asked for no later, and stays when its time is over
+func (e *failureEntries) peek(key failureID) *resolutionFailure {
+	entry, found := e.held.Peek(key)
+	if !found || time.Until(entry.until) <= 0 {
+		return nil
+	}
+
+	return entry.failure
 }
 
 // over says that the time of every entry is over, without the lock: every query asks
@@ -210,8 +217,9 @@ func (c *FailureCache) lookup(key failureID) (refused, last *resolutionFailure) 
 // gives and failureMemory beyond that. last is what lookup returned when the query was asked.
 // The name of the entry is a copy: that of a query may be a part of a longer text.
 //
-// If the cache was emptied since the query was asked, last is no failure that this one follows:
-// after a flush, nothing that was decided before it shapes a reply.
+// What the cache holds for the query now says which failure this one is: the one after last if
+// that is still held, and a first one if nothing is, as an answer (see resolved), a flush or the
+// bound of the cache has ended the row. Another failure that came meanwhile is one with it.
 func (c *FailureCache) keep(key failureID, last, failure *resolutionFailure) {
 	if key.none() {
 		return
@@ -223,11 +231,12 @@ func (c *FailureCache) keep(key failureID, last, failure *resolutionFailure) {
 	entries.lock.Lock()
 	defer entries.lock.Unlock()
 
-	if last != nil && last.flushes != entries.flushes {
-		last = nil
+	if held := entries.peek(key); held == nil || held == last {
+		failure.refused = c.refusalAfter(held)
+	} else {
+		failure.refused = held.refused
 	}
 
-	failure.refused = c.refusalAfter(last)
 	entries.put(key, failure, failure.refused+failureMemory)
 }
 
@@ -242,8 +251,9 @@ func (c *FailureCache) refusalAfter(last *resolutionFailure) time.Duration {
 	return min(2*last.refused, c.longest)
 }
 
-// resolved ends the row of failures of the query that key names: it has an answer. Its next
-// failure is a first one (see refusalAfter).
+// resolved ends the row of failures of the query that key names: it has an answer. What is kept
+// for it goes, also a failure that came while this query was asked: with a useful response it
+// "is not considered a resolution failure" (RFC 9520 §2). Its next failure is a first one.
 func (c *FailureCache) resolved(key failureID) {
 	if !key.none() {
 		c.entries[key.kind].Remove(key)
@@ -266,13 +276,11 @@ func (c *FailureCache) Clear() {
 
 // resolutionFailure is a failure as the cache keeps it: reply is what the client of its query
 // got, with its response type and reason, or err the error that the query ended with.
-// refused says for how long the query is refused (see refusalAfter), and flushes how often the
-// cache had been emptied when it was put there (see keep).
+// refused says for how long the query is refused (see refusalAfter).
 type resolutionFailure struct {
 	reply   *model.Response
 	err     error
 	refused time.Duration
-	flushes uint64
 }
 
 // newResolutionFailure returns the failure that request ended with, to keep: reply, or err if no
@@ -589,7 +597,12 @@ func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Reque
 
 	switch {
 	case err == nil && !isFailure(response):
-		if last != nil {
+		// not only if a failure was kept when the query was asked: one may have come since
+		if !r.failures.holdsNone(failureOfUpstreams) {
+			if !keyed {
+				key = r.key(ctx, request)
+			}
+
 			r.failures.resolved(key)
 		}
 	case errors.Is(err, context.Canceled):

@@ -411,6 +411,141 @@ var _ = Describe("A resolution failure", func() {
 			Expect(failure.refused).Should(Equal(time.Second), "the third failure follows none")
 		})
 
+	// Two requests for one query are asked at the same time, and one fails while the other is
+	// answered. With a useful response it "is not considered a resolution failure" (RFC 9520
+	// section 2): of the two, the later stands, whichever request was asked first.
+	Describe("beside another request for its query", func() {
+		var (
+			next  *mockResolver
+			calls atomic.Int32
+			held  chan struct{}
+		)
+
+		noReply := errors.New("no reply")
+		answer := func(request *Request) *Response {
+			reply := new(dns.Msg).SetReply(request.Req)
+			reply.Answer = []dns.RR{&dns.A{
+				Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+				A:   net.IPv4(192, 0, 2, 1),
+			}}
+
+			return &Response{Res: reply, RType: ResponseTypeRESOLVED, Reason: "RESOLVED"}
+		}
+
+		BeforeEach(func() {
+			calls.Store(0)
+
+			held = make(chan struct{})
+
+			next = &mockResolver{}
+			next.On("Resolve", mock.Anything)
+		})
+
+		// asking starts a request whose query waits in the next resolver, and returns where its
+		// result comes when held is closed
+		asking := func(ctx context.Context, sut Resolver, waits int32) chan error {
+			GinkgoHelper()
+
+			done := make(chan error)
+
+			go func() {
+				_, err := sut.Resolve(ctx, query())
+				done <- err
+			}()
+
+			Eventually(calls.Load).Should(Equal(waits))
+
+			return done
+		}
+
+		It("goes when that request, which was asked before it, is answered after it", func(ctx context.Context) {
+			next.ResolveFn = func(_ context.Context, request *Request) (*Response, error) {
+				switch calls.Add(1) {
+				case 1:
+					<-held
+				case 2:
+					return nil, noReply
+				}
+
+				return answer(request), nil
+			}
+
+			sut, failures := keeping(ctx, false, next)
+			answered := asking(ctx, sut, 1)
+
+			_, err := sut.Resolve(ctx, query())
+			Expect(err).Should(HaveOccurred())
+			Expect(keptFailures(failures)).Should(Equal(1))
+
+			close(held)
+			Eventually(answered).Should(Receive(Succeed()))
+			Expect(keptFailures(failures)).Should(BeZero())
+
+			// the next request is asked
+			Expect(sut.Resolve(ctx, query())).Should(BeDNSRecord("example.com.", A, "192.0.2.1"))
+			Expect(calls.Load()).Should(Equal(int32(3)))
+		})
+
+		It("is a first one when that request was answered while its own was asked", func(ctx context.Context) {
+			next.ResolveFn = func(_ context.Context, request *Request) (*Response, error) {
+				switch calls.Add(1) {
+				case 2:
+					<-held
+				case 3:
+					return answer(request), nil
+				}
+
+				return nil, noReply
+			}
+
+			sut, failures := keeping(ctx, false, next)
+
+			// a failure that is remembered: the next one would follow it
+			_, err := sut.Resolve(ctx, query())
+			Expect(err).Should(HaveOccurred())
+
+			later(failures, false)
+
+			failed := asking(ctx, sut, 2)
+
+			Expect(sut.Resolve(ctx, query())).Should(BeDNSRecord("example.com.", A, "192.0.2.1"))
+			Expect(keptFailures(failures)).Should(BeZero(), "the answer has ended the row of failures")
+
+			close(held)
+			Eventually(failed).Should(Receive(HaveOccurred()))
+
+			failure, _ := failures.entries[failureOfUpstreams].Get(keyOf(false))
+			Expect(failure.refused).Should(Equal(time.Second), "it follows no failure")
+		})
+
+		It("is one with a failure of that request which was kept while its own was asked", func(ctx context.Context) {
+			next.ResolveFn = func(context.Context, *Request) (*Response, error) {
+				if calls.Add(1) == 1 {
+					<-held
+				}
+
+				return nil, noReply
+			}
+
+			sut, failures := keeping(ctx, false, next)
+			failed := asking(ctx, sut, 1)
+
+			// meanwhile the query fails twice: its second failure is refused for twice the time
+			for range 2 {
+				_, err := sut.Resolve(ctx, query())
+				Expect(err).Should(HaveOccurred())
+
+				later(failures, false)
+			}
+
+			close(held)
+			Eventually(failed).Should(Receive(HaveOccurred()))
+
+			failure, _ := failures.entries[failureOfUpstreams].Get(keyOf(false))
+			Expect(failure.refused).Should(Equal(2*time.Second), "and not the time of a first failure again")
+		})
+	})
+
 	DescribeTable("that follows another is kept for twice the time of the last one, up to a minute or to the first time",
 		func(ctx context.Context, first time.Duration, seconds []int) {
 			resolver, asked := overUDP(refusing)
@@ -965,6 +1100,21 @@ var _ = Describe("The cache of resolution failures", func() {
 			Expect(last).Should(BeNil())
 			Expect(keptFailures(failures)).Should(BeZero())
 		})
+
+	It("counts a failure as the one before the next only while its time lasts", func() {
+		failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+		key := failureKey(failureOfUpstreams, "", util.NewMsgWithQuestion("example.com.", A), nil)
+
+		first := &resolutionFailure{err: errors.New("no reply")}
+		failures.keep(key, nil, first)
+
+		// its query was asked while the cache remembered the failure, and fails when that time is over
+		failures.entries[failureOfUpstreams].Put(key, first, -time.Second)
+
+		next := &resolutionFailure{err: errors.New("no reply")}
+		failures.keep(key, first, next)
+		Expect(next.refused).Should(Equal(time.Second))
+	})
 
 	It("holds none before its first failure and after the time of its last entry: no query needs a key then",
 		func() {

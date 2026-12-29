@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -1085,16 +1086,17 @@ var _ = Describe("DNSSECResolver", func() {
 				failure, _ := kept()
 				Expect(failure.refused).Should(Equal(2 * time.Second))
 
-				// the third ask waits for its upstream when the cache is emptied
+				// The third ask is asked once more after its first reply. That second query, which went
+				// out after the cache was looked up for it, waits for its upstream when the cache is emptied
 				answer := mockUpstream.ResolveFn
 				asking, answered := make(chan struct{}), make(chan struct{})
-				first := true
+				questions := 0
 				mockUpstream.ResolveFn = func(ctx context.Context, req *model.Request) (*model.Response, error) {
-					if first {
-						first = false
-
-						close(asking)
-						<-answered
+					if req.Req.Question[0].Qtype == dns.TypeA {
+						if questions++; questions == 2 {
+							close(asking)
+							<-answered
+						}
 					}
 
 					return answer(ctx, req)
@@ -1119,6 +1121,64 @@ var _ = Describe("DNSSECResolver", func() {
 
 				failure, _ = kept()
 				Expect(failure.refused).Should(Equal(time.Second), "the third failure follows none")
+			})
+
+			// Two requests for one query at the same time: of a validation failure and an authentic
+			// answer, the later stands
+			It("goes when a request for its query that was asked before it is validated after it", func() {
+				var questions atomic.Int32
+
+				authentic, unsigned := &dns.Msg{Answer: signed(a)}, &dns.Msg{Answer: []dns.RR{a}}
+				keys := &dns.Msg{Answer: signed(key)}
+				asking, answered := make(chan struct{}), make(chan struct{})
+
+				// the first request waits for its reply, which is authentic; no other reply is
+				mockUpstream.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
+					reply := keys
+
+					if req.Req.Question[0].Qtype == dns.TypeA {
+						reply = unsigned
+
+						if questions.Add(1) == 1 {
+							close(asking)
+							<-answered
+
+							reply = authentic
+						}
+					}
+
+					return &model.Response{Res: reply.Copy(), RType: model.ResponseTypeRESOLVED}, nil
+				}
+
+				got := make(chan *model.Response)
+
+				go func() {
+					defer GinkgoRecover()
+
+					first := &model.Request{Req: util.NewMsgWithQuestion("example.com.", A)}
+					resp, err := sut.Resolve(ctx, first)
+					Expect(err).Should(Succeed())
+
+					got <- resp
+				}()
+
+				Eventually(asking).Should(BeClosed())
+
+				told(resolve())
+
+				failure, _ := kept()
+				Expect(failure).ShouldNot(BeNil())
+
+				close(answered)
+
+				var resp *model.Response
+
+				Eventually(got).Should(Receive(&resp))
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeSuccess))
+				Expect(resp.Res.AuthenticatedData).Should(BeTrue())
+
+				failure, _ = kept()
+				Expect(failure).Should(BeNil())
 			})
 
 			// An upstream's failure reply is no answer: it is not validated, and it is no validation
@@ -1613,10 +1673,10 @@ var _ = Describe("DNSSECResolver", func() {
 			)
 
 			// A reply that validates, whatever its result, ends the row of failures of its query (see
-			// validated): it removes the failure that the cache held for the query when the query was
-			// asked. It removes no other: not the failure of another query, and not one that the query of
-			// another client leaves while this one is asked.
-			DescribeTable("removes for a reply that validates the failure that the cache held for its query, and no other",
+			// validated): it removes the failure that the cache holds for the query, the one that it held
+			// when the query was asked and one that the query of another client left while this one was
+			// asked. It removes no failure of another query.
+			DescribeTable("removes for a reply that validates the failure that the cache holds for its query, and no other",
 				func(name string, answer func() []dns.RR) {
 					_, logger := sut.log(ctx)
 					validates := func() *askedQuery {
@@ -1652,7 +1712,7 @@ var _ = Describe("DNSSECResolver", func() {
 					Expect(left).Should(BeNumerically(">", 0))
 
 					// The cache holds no failure of the query when the query is asked, and one when its reply
-					// has come, which the query of another client left: it stays
+					// has come, which the query of another client left: it goes too, as the reply is the later
 					upstream := mockUpstream.ResolveFn
 					mockUpstream.ResolveFn = func(ctx context.Context, req *model.Request) (*model.Response, error) {
 						if req.Req.Question[0].Qtype == dns.TypeA {
@@ -1663,7 +1723,10 @@ var _ = Describe("DNSSECResolver", func() {
 					}
 
 					Expect(validates().last).Should(BeNil())
-					Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(2))
+					Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(1))
+
+					_, left = sut.failures.entries[failureOfValidation].Get(validationKeyOf(other))
+					Expect(left).Should(BeNumerically(">", 0))
 				},
 				Entry("Secure", "example.com.", func() []dns.RR { return signed(a) }),
 				Entry("Insecure", "www.unsigned.example.com.",
