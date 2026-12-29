@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -239,23 +238,6 @@ func ExtractCacheKey(key string) (qType dns.Type, qName string) {
 	qName = string(b[2:])
 
 	return qType, qName
-}
-
-// CidrContainsIP checks if CIDR contains a single IP
-func CidrContainsIP(cidr string, ip net.IP) bool {
-	_, ipnet, err := net.ParseCIDR(cidr)
-	if err != nil {
-		return false
-	}
-
-	return ipnet.Contains(ip)
-}
-
-// ClientNameMatchesGroupName checks if a group with optional wildcards contains a client name
-func ClientNameMatchesGroupName(group, clientName string) bool {
-	match, _ := filepath.Match(strings.ToLower(group), strings.ToLower(clientName))
-
-	return match
 }
 
 // IsFailureRcode reports whether a reply with rcode says that its server could not answer the
