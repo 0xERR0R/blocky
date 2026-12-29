@@ -1273,8 +1273,10 @@ gets that answer. A reply that is given again from a kept failure is no reply of
 type `CACHED` and the reason `CACHED FAILURE` in the query log, the metrics and the statistics, and with `ede.enable`
 a SERVFAIL gets the extended error "Cached Error" (13) next to its own. A query that got no reply ends in an error
 again. Kept failures are not part of the cache of answers: `caching.maxTime`, `caching.cacheTimeNegative`,
-`caching.maxItemsCount` and `caching.exclude` do not apply to them, and they are not synchronized through
-[Redis](#redis).
+`caching.maxItemsCount` and `caching.exclude` do not apply to them, and each instance keeps its own: they are not
+synchronized through [Redis](#redis). A flush of the cache ([`/api/cache/flush`](interfaces.md#common-endpoints))
+removes them with the answers, on the instance that is asked and on the instances that share its cache of answers
+through Redis; an instance with the cache of answers off shares none, and is flushed only when it is asked itself.
 
 ## Redis
 

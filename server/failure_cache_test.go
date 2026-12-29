@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -86,6 +89,44 @@ var _ = Describe("Server with an upstream that cannot resolve a query", func() {
 		Expect(send(query("www.example.org.")).Rcode).Should(Equal(dns.RcodeServerFailure))
 		Expect(time.Since(start)).Should(BeNumerically("<", cfg.Upstreams.Timeout.ToDuration()))
 		Expect(upstream.GetCallCount()).Should(Equal(tries))
+	})
+
+	It("asks the upstream again after the cache flush of the API", func(ctx context.Context) {
+		upstream := refusing()
+
+		cfg := testConfig(upstream.Start())
+		cfg.Ports.DNS = config.ListenConfig{freeDNSAddress(ctx)}
+
+		srv, err := NewServer(ctx, cfg)
+		Expect(err).Should(Succeed())
+		DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
+
+		impl, err := srv.createOpenAPIInterfaceImpl()
+		Expect(err).Should(Succeed())
+
+		router := createHTTPRouter(srv.cfg, impl)
+
+		ask := func() *dns.Msg {
+			w := &benchResponseWriter{client: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000}}
+			srv.dnsServers[0].Handler.ServeDNS(w, query("www.example.org."))
+
+			return w.response
+		}
+
+		started := upstream.GetCallCount()
+
+		for range 2 {
+			Expect(ask().Rcode).Should(Equal(dns.RcodeRefused))
+		}
+
+		Expect(upstream.GetCallCount() - started).Should(Equal(1))
+
+		flushed := httptest.NewRecorder()
+		router.ServeHTTP(flushed, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/cache/flush", nil))
+		Expect(flushed).Should(HaveHTTPStatus(http.StatusOK))
+
+		Expect(ask().Rcode).Should(Equal(dns.RcodeRefused))
+		Expect(upstream.GetCallCount() - started).Should(Equal(2))
 	})
 
 	It("asks the upstream once for the target of a customDNS alias that it answers with a failure", func(ctx context.Context) {

@@ -284,7 +284,7 @@ var _ = Describe("A resolution failure", func() {
 		Expect(defaults.Set(&cachingCfg)).Should(Succeed())
 
 		failures := NewFailureCache(cachingCfg, config.ECS{})
-		answers, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, nil)
+		answers, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, nil, nil)
 		Expect(err).Should(Succeed())
 
 		sut := Chain(answers, NewFailureCacheResolver(failures, resolver), resolver)
@@ -307,6 +307,53 @@ var _ = Describe("A resolution failure", func() {
 		Expect(resp).Should(SatisfyAll(BeDNSRecord("example.com.", A, "192.0.2.1"), HaveResponseType(ResponseTypeCACHED)))
 		Expect(asked()).Should(Equal(2))
 	})
+
+	DescribeTable("goes when the cache of answers is flushed: its query is asked again",
+		func(ctx context.Context, answersKept bool) {
+			resolver, asked := overUDP(refusing)
+
+			cachingCfg := config.Caching{}
+			Expect(defaults.Set(&cachingCfg)).Should(Succeed())
+
+			if !answersKept {
+				cachingCfg.MaxCachingTime = -1
+			}
+
+			failures := NewFailureCache(cachingCfg, config.ECS{})
+			answers, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, failures, nil)
+			Expect(err).Should(Succeed())
+
+			sut := Chain(answers, NewFailureCacheResolver(failures, resolver), resolver)
+
+			for range 2 {
+				Expect(sut.Resolve(ctx, query())).Should(HaveReturnCode(dns.RcodeRefused))
+			}
+
+			Expect(asked()).Should(Equal(1))
+
+			// a validation failure is kept in the same cache, and goes with it
+			failures.keep(failureKey(failureOfValidation, "", query().Req, nil), nil,
+				&resolutionFailure{err: errors.New("bogus")})
+			Expect(keptFailures(failures)).Should(Equal(2))
+
+			answers.FlushCaches(ctx)
+
+			Expect(keptFailures(failures)).Should(BeZero())
+			Expect(failures.holdsNone(failureOfUpstreams)).Should(BeTrue())
+			Expect(failures.holdsNone(failureOfValidation)).Should(BeTrue())
+
+			resp, err := sut.Resolve(ctx, query())
+			Expect(err).Should(Succeed())
+			Expect(resp).Should(SatisfyAll(HaveReturnCode(dns.RcodeRefused), HaveResponseType(ResponseTypeRESOLVED)))
+			Expect(asked()).Should(Equal(2))
+
+			// and it is kept again from there
+			Expect(sut.Resolve(ctx, query())).Should(HaveResponseType(ResponseTypeCACHED))
+			Expect(asked()).Should(Equal(2))
+		},
+		Entry("with the cache of answers", true),
+		Entry("with the cache of answers off", false),
+	)
 
 	DescribeTable("that follows another is kept for twice the time of the last one, up to a minute or to the first time",
 		func(ctx context.Context, first time.Duration, seconds []int) {

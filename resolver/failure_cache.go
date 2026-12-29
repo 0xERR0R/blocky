@@ -135,6 +135,15 @@ func (e *failureEntries) Remove(key failureID) {
 	e.held.Remove(key)
 }
 
+// Clear ends every entry
+func (e *failureEntries) Clear() {
+	e.lock.Lock()
+	defer e.lock.Unlock()
+
+	e.held.Purge()
+	e.last.Store(0)
+}
+
 // over says that the time of every entry is over, without the lock: every query asks
 func (e *failureEntries) over() bool {
 	return int64(time.Since(e.since)) > e.last.Load()
@@ -200,6 +209,14 @@ func (c *FailureCache) refusalAfter(last *resolutionFailure) time.Duration {
 // failure is a first one (see refusalAfter).
 func (c *FailureCache) resolved(key failureID) {
 	c.entries[key.kind].Remove(key)
+}
+
+// Clear empties the cache, of both kinds of failure: a flush of the cache of answers is one of
+// everything that is kept, so that the next query for a name is asked (see NewCachingResolver).
+func (c *FailureCache) Clear() {
+	for _, entries := range c.entries {
+		entries.Clear()
+	}
 }
 
 // resolutionFailure is a failure as the cache keeps it: reply is what the client of its query

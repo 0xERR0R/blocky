@@ -75,20 +75,24 @@ type CachingResolver struct {
 	compiledExclusions []*regexp.Regexp
 }
 
-// NewCachingResolver creates a new resolver instance
+// NewCachingResolver creates a new resolver instance. failures, if it is not nil, is the cache of
+// resolution failures: it is emptied wherever the cache of answers is, by FlushCaches and when
+// another instance that shares the cache through decorator has flushed its own.
 func NewCachingResolver(ctx context.Context,
 	cfg config.Caching,
 	dnssecCfg config.DNSSEC,
 	ecsCfg config.ECS,
+	failures *FailureCache,
 	decorator CacheDecorator,
 ) (*CachingResolver, error) {
-	return newCachingResolver(ctx, cfg, dnssecCfg, ecsCfg, decorator, true)
+	return newCachingResolver(ctx, cfg, dnssecCfg, ecsCfg, failures, decorator, true)
 }
 
 func newCachingResolver(ctx context.Context,
 	cfg config.Caching,
 	dnssecCfg config.DNSSEC,
 	ecsCfg config.ECS,
+	failures *FailureCache,
 	decorator CacheDecorator,
 	emitMetricEvents bool,
 ) (*CachingResolver, error) {
@@ -105,6 +109,11 @@ func newCachingResolver(ctx context.Context,
 		ExpiringCache: c.resultCache,
 		onClear: func(newSize int) {
 			c.publishMetricsIfEnabled(evt.CachingResultCacheChanged, newSize)
+
+			// one flush is for everything that is kept: the failures go with the answers
+			if failures != nil {
+				failures.Clear()
+			}
 		},
 	}
 	c.resultCache = c.subnets

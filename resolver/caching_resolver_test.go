@@ -58,7 +58,7 @@ var _ = Describe("CachingResolver", func() {
 		ctx, cancelFn = context.WithCancel(context.Background())
 		DeferCleanup(cancelFn)
 
-		sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, nil)
+		sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, nil, nil)
 		m = &mockResolver{}
 		cacheMock = cache.NewMockExpiringCache[[]byte](GinkgoT())
 		m.On("Resolve", mock.Anything).Return(&Response{Res: mockAnswer}, nil)
@@ -1476,7 +1476,7 @@ var _ = Describe("CachingResolver", func() {
 			below := NewECSResolver(ecs)
 			below.Next(m)
 
-			sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, ecs, nil)
+			sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, ecs, nil, nil)
 			sut.Next(below)
 		}
 
@@ -1929,7 +1929,7 @@ var _ = Describe("CachingResolver", func() {
 			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
 
 			// another instance, with a cache above its own as the Redis cache is one
-			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24},
+			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24}, nil,
 				func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
 					return &putRecorder{ExpiringCache: inner, keys: &sent}, nil
 				})
@@ -1957,7 +1957,7 @@ var _ = Describe("CachingResolver", func() {
 
 			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
 
-			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24},
+			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24}, nil,
 				func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
 					return &putRecorder{ExpiringCache: inner, keys: &sent}, nil
 				})
@@ -2072,7 +2072,7 @@ var _ = Describe("CachingResolver", func() {
 				below := NewECSResolver(ecs)
 				below.Next(tree)
 
-				sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, ecs, nil)
+				sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, ecs, nil, nil)
 				sut.Next(below)
 
 				// a client of the default group, whose option names the network of the other group
@@ -2122,7 +2122,7 @@ var _ = Describe("CachingResolver", func() {
 			sutConfig = config.Caching{Exclude: exclude}
 			mockAnswer, _ = util.NewMsgWithAnswer(domain, 1000, A, "10.0.0.1")
 			request = newRequest(domain, A)
-			sut, _ = NewCachingResolver(ctx, sutConfig, config.DNSSEC{}, config.ECS{}, nil)
+			sut, _ = NewCachingResolver(ctx, sutConfig, config.DNSSEC{}, config.ECS{}, nil, nil)
 			m.On("Resolve", mock.Anything, mock.Anything).Return(&Response{Res: mockAnswer}, nil)
 			cacheMock.On("Get", mock.Anything).Maybe().Return((*[]byte)(nil), 10*time.Second)
 			cacheMock.On("Put", mock.Anything, mock.Anything, mock.Anything).Maybe().Return()
@@ -2132,7 +2132,7 @@ var _ = Describe("CachingResolver", func() {
 
 		When("Exclude settings are wrong", func() {
 			It("should fail", func() {
-				_, err := NewCachingResolver(ctx, config.Caching{Exclude: []string{"/[]/"}}, config.DNSSEC{}, config.ECS{}, nil)
+				_, err := NewCachingResolver(ctx, config.Caching{Exclude: []string{"/[]/"}}, config.DNSSEC{}, config.ECS{}, nil, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("cache exclusion configuration '/[]/' fail because"))
 			})
@@ -2140,7 +2140,7 @@ var _ = Describe("CachingResolver", func() {
 
 		When("Exclude settings are wrong because of missing slashes", func() {
 			It("should fail", func() {
-				_, err := NewCachingResolver(ctx, config.Caching{Exclude: []string{"lan"}}, config.DNSSEC{}, config.ECS{}, nil)
+				_, err := NewCachingResolver(ctx, config.Caching{Exclude: []string{"lan"}}, config.DNSSEC{}, config.ECS{}, nil, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("cache exclusion configuration 'lan' fail because of missing slashes"))
 			})
@@ -2229,12 +2229,12 @@ var _ = Describe("CachingResolver", func() {
 					cache.RedisOptions[[]byte]{Prefix: "test:", Channel: channel})
 			}
 
-			sut, err = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, share)
+			sut, err = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, nil, share)
 			Expect(err).Should(Succeed())
 			sut.Next(m)
 
 			// The other instance publishes no sizes, as both would publish on the bus of this process
-			other, err := newCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, share, false)
+			other, err := newCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, nil, share, false)
 			Expect(err).Should(Succeed())
 			other.Next(m)
 
@@ -2253,6 +2253,58 @@ var _ = Describe("CachingResolver", func() {
 			other.FlushCaches(ctx)
 
 			Eventually(totalCacheCount).WithTimeout(3 * time.Second).Should(Receive(Equal(0)))
+		})
+
+		It("should empty the cache of resolution failures with it, also when another instance flushes its cache", func() {
+			const channel = "test_sync"
+
+			srv, err := miniredis.Run()
+			Expect(err).Should(Succeed())
+			DeferCleanup(srv.Close)
+
+			client := goredis.NewClient(&goredis.Options{Addr: srv.Addr()})
+			DeferCleanup(client.Close)
+
+			share := func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
+				return cache.NewRedisExpiringByteCache(ctx, inner, client,
+					cache.RedisOptions[[]byte]{Prefix: "test:", Channel: channel})
+			}
+
+			// each instance has failures of its own: they are not shared
+			kept := func() (failures *FailureCache, refused func() bool) {
+				failures = NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Minute)}, config.ECS{})
+				key := failureKey(failureOfUpstreams, "", newRequest("example.com.", A).Req, nil)
+				failures.keep(key, nil, &resolutionFailure{err: context.DeadlineExceeded})
+
+				return failures, func() bool {
+					refused, _ := failures.lookup(key)
+
+					return refused != nil
+				}
+			}
+
+			here, refusedHere := kept()
+			there, refusedThere := kept()
+
+			sut, err = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, here, share)
+			Expect(err).Should(Succeed())
+			sut.Next(m)
+
+			other, err := newCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, there, share, false)
+			Expect(err).Should(Succeed())
+			other.Next(m)
+
+			Eventually(func() int {
+				return srv.PubSubNumSub(channel)[channel]
+			}).WithTimeout(3 * time.Second).Should(Equal(2))
+
+			Expect(refusedHere()).Should(BeTrue())
+			Expect(refusedThere()).Should(BeTrue())
+
+			other.FlushCaches(ctx)
+
+			Expect(refusedThere()).Should(BeFalse())
+			Eventually(refusedHere).WithTimeout(3 * time.Second).Should(BeFalse())
 		})
 	})
 
