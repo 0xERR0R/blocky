@@ -1001,9 +1001,11 @@ var _ = Describe("CustomDNSResolver", func() {
 		When("a rewrite answers a name in arpa from a mapped name below its target", func() {
 			BeforeEach(func() {
 				cfg.Mapping["nas.floor.internal.example"] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.5")}}
+				cfg.Mapping["nas.floor.edge.internal.example"] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.6")}}
 				// the rewrite cuts at the escaped dot too: it answers a.nas\.lab.home.arpa with this
 				cfg.Mapping[`a.nas\.internal.example`] = []dns.RR{&dns.A{A: net.ParseIP("10.0.0.7")}}
 				cfg.Rewrite = map[string]string{"lab.home.arpa": "internal.example"}
+				cfg.Rewrite["edge.lab.home.arpa"] = "edge.lab.home.arpa"
 			})
 
 			DescribeTable("calls the next resolver, marking a name above that name as one with local records",
@@ -1014,6 +1016,7 @@ var _ = Describe("CustomDNSResolver", func() {
 					Expect(m.Calls[0].Arguments.Get(0).(*Request).HasLocalRecords).Should(Equal(hasLocalRecords))
 				},
 				Entry("between the rewrite key and that name", "floor.lab.home.arpa.", true),
+				Entry("above a name excluded from the rewrite", "floor.edge.lab.home.arpa.", false),
 				Entry("between the rewrite key and that name, in upper case", "FLOOR.LAB.HOME.ARPA.", true),
 				Entry("below the rewrite key, above no mapped name", "other.lab.home.arpa.", false),
 				Entry("above a name that the rewrite answers across an escaped dot", `nas\.lab.home.arpa.`, true),

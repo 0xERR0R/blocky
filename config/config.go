@@ -758,9 +758,12 @@ func loadConfig(logger *logrus.Entry, path string, mandatory bool) (rCfg *Config
 		return nil, err
 	}
 
-	// Normalize rewrite keys to lowercase after unmarshaling
-	cfg.CustomDNS.NormalizeRewrites()
-	cfg.Conditional.NormalizeRewrites()
+	if err := cfg.CustomDNS.NormalizeRewrites(); err != nil {
+		return nil, fmt.Errorf("customDNS.rewrite: %w", err)
+	}
+	if err := cfg.Conditional.NormalizeRewrites(); err != nil {
+		return nil, fmt.Errorf("conditional.rewrite: %w", err)
+	}
 
 	return &cfg, nil
 }
