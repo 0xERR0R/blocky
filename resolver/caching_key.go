@@ -41,7 +41,7 @@ const (
 // that have the view of the group that gave it. The name of a group does not say what it asks:
 // with Redis the cache also has the answers of other instances and of this one before a restart.
 func newUpstreamViews(cfg config.Upstreams) (map[string]string, error) {
-	views := make(map[string]string, len(cfg.Groups)+1)
+	views := make(map[string]string, len(cfg.Groups))
 
 	// a cache without upstream groups has the view of a default group without upstreams
 	for _, group := range append(slices.Collect(maps.Keys(cfg.Groups)), upstreamDefaultCfgName) {
