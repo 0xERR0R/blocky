@@ -3,7 +3,6 @@ package resolver
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -191,6 +190,10 @@ func (c *FailureCache) holdsNone(kind failureKind) bool {
 // the query is refused for, or nil if it is asked, and last the failure that the cache remembers
 // for it, refused or not, by which its next failure is one that follows (see keep).
 func (c *FailureCache) lookup(key failureID) (refused, last *resolutionFailure) {
+	if key.none() {
+		return nil, nil
+	}
+
 	last, left := c.entries[key.kind].Get(key)
 
 	switch {
@@ -210,6 +213,10 @@ func (c *FailureCache) lookup(key failureID) (refused, last *resolutionFailure) 
 // If the cache was emptied since the query was asked, last is no failure that this one follows:
 // after a flush, nothing that was decided before it shapes a reply.
 func (c *FailureCache) keep(key failureID, last, failure *resolutionFailure) {
+	if key.none() {
+		return
+	}
+
 	key.name = strings.Clone(key.name)
 	entries := c.entries[key.kind]
 
@@ -238,7 +245,9 @@ func (c *FailureCache) refusalAfter(last *resolutionFailure) time.Duration {
 // resolved ends the row of failures of the query that key names: it has an answer. Its next
 // failure is a first one (see refusalAfter).
 func (c *FailureCache) resolved(key failureID) {
-	c.entries[key.kind].Remove(key)
+	if !key.none() {
+		c.entries[key.kind].Remove(key)
+	}
 }
 
 // Clear empties the cache, of both kinds of failure: a flush of the cache of answers is one of
@@ -346,8 +355,9 @@ func (f *resolutionFailure) answer(request *model.Request) (*model.Response, err
 	return &told, nil
 }
 
-// failureID names what a failure belongs to, as a value: two queries have one failure if and
-// only if every field of it is the same for both. See failureKey for what the fields are.
+// failureID names what a failure belongs to, as a value: two queries have one failure if every
+// field of it is the same for both, and that is so only for queries that are the same to an
+// upstream. See failureKey for what the fields are.
 type failureID struct {
 	kind  failureKind
 	group string
@@ -358,9 +368,15 @@ type failureID struct {
 	qclass uint16
 	subnet subnetID
 	// other says that the query has another form than a client's query, and form is the digest
-	// of that form (see appendForm): the records of a query have no bound, and an entry has one
+	// of that query (see formOf): the records of a query have no bound, and an entry has one
 	other bool
 	form  [sha256.Size]byte
+}
+
+// none reports whether id is the zero value, the key of a query that the cache neither answers
+// nor keeps (see failureKey)
+func (id failureID) none() bool {
+	return id.kind == 0
 }
 
 // subnetID is the client subnet of a failureID. The zero value is no subnet.
@@ -375,8 +391,9 @@ type subnetID struct {
 // failureKey names what a failure of kind belongs to: the upstream group, the name in lower
 // case, the type and the class (RFC 9520 §3.2), the RD, CD and DO flags, whether the query has
 // an OPT record, and subnet, the client subnet that goes to the upstream. The AD flag and the
-// payload size are no part of it. A query in a form that no client sends has a digest of that
-// form in its key too (see appendForm).
+// payload size are no part of it. A plain query has nothing else (see plainQuery). A query in
+// another form has the digest of all of it in its key too (see formOf), and no key, the zero
+// value, if it cannot be packed: it goes to no upstream.
 func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS0_SUBNET) failureID {
 	const (
 		flagRD = 1
@@ -422,7 +439,12 @@ func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS
 	}
 
 	if !plainQuery(query, opt) {
-		key.other, key.form = true, sha256.Sum256(appendForm(nil, query))
+		form, packed := formOf(query)
+		if !packed {
+			return failureID{}
+		}
+
+		key.other, key.form = true, form
 	}
 
 	return key
@@ -454,10 +476,15 @@ func appendCanonicalName(key []byte, name string) []byte {
 	return key
 }
 
-// plainQuery reports whether query has the form in which a client of a resolver sends one: a
-// query with one question, with no flag but RD, AD and CD, with no record but an OPT record of
-// EDNS version 0, and with no option in it but the client subnet. opt is its OPT record.
+// plainQuery reports whether query has the form in which a client of a resolver sends one, and
+// nothing that failureKey does not name: a query with one question, with no flag but RD, AD and
+// CD, and with no record but an OPT record that has no flag but DO, EDNS version 0 and no option
+// but one client subnet. opt is its OPT record.
 func plainQuery(query *dns.Msg, opt *dns.OPT) bool {
+	// the DO flag in the TTL field of an OPT record, which holds the version and the upper bits
+	// of the RCODE too (RFC 6891 section 6.1.3)
+	const optDO = 1 << 15
+
 	if len(query.Question) != 1 || query.Opcode != dns.OpcodeQuery || query.Rcode != dns.RcodeSuccess ||
 		query.Response || query.Authoritative || query.Truncated || query.RecursionAvailable || query.Zero ||
 		len(query.Answer) != 0 || len(query.Ns) != 0 {
@@ -468,40 +495,37 @@ func plainQuery(query *dns.Msg, opt *dns.OPT) bool {
 		return len(query.Extra) == 0
 	}
 
-	if len(query.Extra) != 1 || opt.Version() != 0 || opt.ExtendedRcode() != dns.RcodeSuccess {
+	if len(query.Extra) != 1 || opt.Hdr.Name != "." || opt.Hdr.Ttl&^optDO != 0 || len(opt.Option) > 1 {
 		return false
 	}
 
-	for _, option := range opt.Option {
-		if option.Option() != dns.EDNS0SUBNET {
-			return false
-		}
+	if len(opt.Option) == 1 {
+		_, subnet := opt.Option[0].(*dns.EDNS0_SUBNET)
+
+		return subnet
 	}
 
 	return true
 }
 
-// appendForm appends to key what a query that is no plain one has besides what failureKey names
-// of every query: its opcode and header flags, every question, and its records as text, the OPT
-// record with its version and its options among them.
-func appendForm(key []byte, query *dns.Msg) []byte {
-	key = fmt.Appendf(key, "%d %d %t %t %t %t %t", query.Opcode, query.Rcode, query.Response,
-		query.Authoritative, query.Truncated, query.RecursionAvailable, query.Zero)
+// formOf returns the digest of query, a query that is no plain one, as it is packed for an
+// upstream: two such queries have one digest only if they are one message, but for the ID and
+// the case of the name of a question. packed is false for a message that cannot be packed.
+func formOf(query *dns.Msg) (form [sha256.Size]byte, packed bool) {
+	query = query.Copy()
+	query.Id = 0
+	query.Compress = false
 
-	for _, question := range query.Question {
-		key = append(appendCanonicalName(append(key, 0), question.Name), 0)
-		key = binary.BigEndian.AppendUint16(key, question.Qtype)
-		key = binary.BigEndian.AppendUint16(key, question.Qclass)
+	for i := range query.Question {
+		query.Question[i].Name = canonicalName(query.Question[i].Name)
 	}
 
-	for _, section := range [][]dns.RR{query.Answer, query.Ns, query.Extra} {
-		for _, rr := range section {
-			key = append(key, 0)
-			key = append(key, rr.String()...)
-		}
+	wire, err := query.Pack()
+	if err != nil {
+		return form, false
 	}
 
-	return key
+	return sha256.Sum256(wire), true
 }
 
 // FailureCacheResolver keeps the failures of the upstreams in the cache of resolution

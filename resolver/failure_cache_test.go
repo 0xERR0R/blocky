@@ -575,6 +575,36 @@ var _ = Describe("A resolution failure", func() {
 		Expect(asked()).Should(Equal(2))
 	})
 
+	// The whole query goes to the upstream, so two queries are one only if all of it is the same
+	It("of a query in another form is not that of another query in another form", func(ctx context.Context) {
+		resolver, asked := overUDP(refusing)
+		sut, _ := keeping(ctx, false, resolver)
+
+		// one record, in the answer section of one query and in the authority section of the other
+		with := func(answer bool) *Request {
+			request := query()
+			records := []dns.RR{&dns.TXT{
+				Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeTXT, Class: dns.ClassINET},
+				Txt: []string{"text"},
+			}}
+
+			if answer {
+				request.Req.Answer = records
+			} else {
+				request.Req.Ns = records
+			}
+
+			return request
+		}
+
+		for range 2 {
+			Expect(sut.Resolve(ctx, with(true))).Should(HaveReturnCode(dns.RcodeRefused))
+			Expect(sut.Resolve(ctx, with(false))).Should(HaveReturnCode(dns.RcodeRefused))
+		}
+
+		Expect(asked()).Should(Equal(2))
+	})
+
 	Describe("the resolver that keeps the failures of the upstreams", func() {
 		It("follows the conventions of a resolver, is enabled, and logs its times", func(ctx context.Context) {
 			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
@@ -660,7 +690,91 @@ var _ = Describe("A resolution failure", func() {
 				})
 			}),
 			Entry("a flag that a query does not have", func(query *dns.Msg) { query.Truncated = true }),
+			Entry("another flag of the OPT record than DO", func(query *dns.Msg) { query.IsEdns0().Hdr.Ttl |= 1 << 14 }),
+			Entry("an OPT record with a name", func(query *dns.Msg) { query.IsEdns0().Hdr.Name = "example.org." }),
+			Entry("a second client subnet", func(query *dns.Msg) {
+				query.IsEdns0().Option = append(query.IsEdns0().Option, subnet("192.0.2.0"), subnet("198.51.100.0"))
+			}),
 		)
+
+		It("is that of one message in another form, whatever its ID and the case of its name, and of no other", func() {
+			text := func() dns.RR {
+				return &dns.TXT{
+					Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeTXT, Class: dns.ClassINET},
+					Txt: []string{"text"},
+				}
+			}
+			null := func(data string) dns.RR {
+				return &dns.NULL{
+					Hdr:  dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeNULL, Class: dns.ClassINET},
+					Data: data,
+				}
+			}
+
+			keys := []failureID{
+				named(failureOfUpstreams, "", nil, func(query *dns.Msg) { query.Answer = []dns.RR{text()} }),
+				named(failureOfUpstreams, "", nil, func(query *dns.Msg) { query.Ns = []dns.RR{text()} }),
+				named(failureOfUpstreams, "", nil, func(query *dns.Msg) {
+					query.Extra = append([]dns.RR{text()}, query.Extra...)
+				}),
+				// two records, and one that holds what the two are written as
+				named(failureOfUpstreams, "", nil, func(query *dns.Msg) { query.Ns = []dns.RR{null("data"), text()} }),
+				named(failureOfUpstreams, "", nil, func(query *dns.Msg) {
+					query.Ns = []dns.RR{null("data\x00" + text().String())}
+				}),
+			}
+
+			for i, key := range keys {
+				Expect(key.other).Should(BeTrue())
+
+				for _, other := range keys[i+1:] {
+					Expect(other).ShouldNot(Equal(key))
+				}
+			}
+
+			Expect(named(failureOfUpstreams, "", nil, func(query *dns.Msg) {
+				query.Id = 4711
+				query.Question[0].Name = "EXAMPLE.com."
+				query.Answer = []dns.RR{text()}
+			})).Should(Equal(keys[0]))
+		})
+
+		It("is none for a query in another form that cannot be packed: the cache does not keep it", func(ctx context.Context) {
+			// with a record whose name has a label of 64 octets
+			unpackable := func() *Request {
+				request := query()
+				request.Req.Ns = []dns.RR{&dns.TXT{
+					Hdr: dns.RR_Header{
+						Name: strings.Repeat("a", 64) + ".example.com.", Rrtype: dns.TypeTXT, Class: dns.ClassINET,
+					},
+					Txt: []string{"text"},
+				}}
+
+				return request
+			}
+
+			_, err := unpackable().Req.Pack()
+			Expect(err).Should(HaveOccurred())
+			Expect(failureKey(failureOfUpstreams, "", unpackable().Req, nil)).Should(BeZero())
+
+			next := &mockResolver{}
+			next.On("Resolve", mock.Anything)
+			next.ResolveFn = func(context.Context, *Request) (*Response, error) { return nil, errors.New("no reply") }
+
+			sut, failures := keeping(ctx, false, next)
+
+			// the failure of an ordinary query is kept, so every query is looked up
+			_, err = sut.Resolve(ctx, query())
+			Expect(err).Should(HaveOccurred())
+
+			for range 2 {
+				_, err = sut.Resolve(ctx, unpackable())
+				Expect(err).Should(HaveOccurred())
+			}
+
+			next.AssertNumberOfCalls(GinkgoT(), "Resolve", 3)
+			Expect(keptFailures(failures)).Should(Equal(1))
+		})
 
 		It("has a bound: the records of a query in another form are in it as a digest", func() {
 			with := func(text string) func(query *dns.Msg) {
