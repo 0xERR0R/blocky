@@ -359,8 +359,11 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 					newRequestWithClient("example.com.", A, "203.0.113.1", "203.0.113.1"),
 					{ClientIP: net.ParseIP("2001:db8::1")},
 				} {
-					Expect(testing.AllocsPerRun(100, func() { tree.upstreamGroupByClient(logger, request) })).
-						Should(BeZero(), "%s %s", request.ClientIP, request.ClientNames)
+					// a request keeps its group: only a request without one makes the choice
+					Expect(testing.AllocsPerRun(100, func() {
+						request.UpstreamGroup = ""
+						tree.upstreamGroupByClient(logger, request)
+					})).Should(BeZero(), "%s %s", request.ClientIP, request.ClientNames)
 				}
 			})
 		})
