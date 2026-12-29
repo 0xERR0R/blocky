@@ -400,8 +400,8 @@ type subnetID struct {
 // case, the type and the class (RFC 9520 §3.2), the RD, CD and DO flags, whether the query has
 // an OPT record, and subnet, the client subnet that goes to the upstream. The AD flag and the
 // payload size are no part of it. A plain query has nothing else (see plainQuery). A query in
-// another form has the digest of all of it in its key too (see formOf), and no key, the zero
-// value, if it cannot be packed: it goes to no upstream.
+// another form has the digest of all of it as it goes out in its key too (see formOf), and no
+// key, the zero value, if it cannot be packed: it goes to no upstream.
 func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS0_SUBNET) failureID {
 	const (
 		flagRD = 1
@@ -447,7 +447,7 @@ func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS
 	}
 
 	if !plainQuery(query, opt) {
-		form, packed := formOf(query)
+		form, packed := formOf(query, subnet)
 		if !packed {
 			return failureID{}
 		}
@@ -516,19 +516,24 @@ func plainQuery(query *dns.Msg, opt *dns.OPT) bool {
 	return true
 }
 
-// formOf returns the digest of query, a query that is no plain one, as it is packed for an
-// upstream: two such queries have one digest only if they are one message, but for the ID and
-// the case of the name of a question. packed is false for a message that cannot be packed.
-func formOf(query *dns.Msg) (form [sha256.Size]byte, packed bool) {
-	query = query.Copy()
-	query.Id = 0
-	query.Compress = false
-
-	for i := range query.Question {
-		query.Question[i].Name = canonicalName(query.Question[i].Name)
+// formOf returns the digest of query, a query that is no plain one, as it goes to an upstream
+// with subnet (see withSubnet) and is packed there: two such queries have one digest if and only
+// if they are one message to the upstream, but for the ID and the case of the name of a
+// question. packed is false for a message that cannot be packed.
+func formOf(query *dns.Msg, subnet *dns.EDNS0_SUBNET) (form [sha256.Size]byte, packed bool) {
+	sent := withSubnet(query, subnet)
+	if sent == query {
+		sent = query.Copy()
 	}
 
-	wire, err := query.Pack()
+	sent.Id = 0
+	sent.Compress = false
+
+	for i := range sent.Question {
+		sent.Question[i].Name = canonicalName(sent.Question[i].Name)
+	}
+
+	wire, err := sent.Pack()
 	if err != nil {
 		return form, false
 	}

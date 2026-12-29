@@ -1123,6 +1123,35 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(failure.refused).Should(Equal(time.Second), "the third failure follows none")
 			})
 
+			// What is the same query to the upstream is the same query here (RFC 9520 section 3.2: no
+			// "corresponding outgoing queries" for a query that matches a kept failure)
+			It("is that of a query in another form too whose client subnet is not sent on", func() {
+				// the client's subnet is removed on the way to the upstream
+				sut.failures.ecs.UseAsClient = true
+				replies = []*dns.Msg{{Answer: []dns.RR{a}}}
+
+				// a query with an option that is sent on, from a client in the given subnet
+				from := func(subnet string) *model.Request {
+					query := util.NewMsgWithQuestion("example.com.", A)
+					util.SetEdns0Option(query, &dns.EDNS0_LOCAL{Code: 65001, Data: []byte{1}})
+					util.SetEdns0Option(query, &dns.EDNS0_SUBNET{
+						Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP(subnet).To4(),
+					})
+
+					return &model.Request{Req: query, ClientIP: net.ParseIP("192.0.2.9")}
+				}
+
+				resp, err := sut.Resolve(ctx, from("198.51.100.0"))
+				Expect(err).Should(Succeed())
+				told(resp)
+				Expect(asked[dns.TypeA]).Should(Equal(2))
+
+				resp, err = sut.Resolve(ctx, from("203.0.113.0"))
+				Expect(err).Should(Succeed())
+				told(resp)
+				Expect(asked[dns.TypeA]).Should(Equal(2), "it is not asked again")
+			})
+
 			// Two requests for one query at the same time: of a validation failure and an authentic
 			// answer, the later stands
 			It("goes when a request for its query that was asked before it is validated after it", func() {

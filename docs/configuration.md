@@ -1269,7 +1269,7 @@ letter case of the name make no other query. A query without EDNS is one of its 
 without extended DNS errors; with [DNSSEC validation](#dnssec-validation) Blocky asks for every query with EDNS, and it
 is none. A query that goes to the upstream in another form than the clients of a resolver send (with a record besides
 its OPT record, or with an EDNS option that [`edns.forwardOptions`](#edns-options) names) is kept apart from the
-ordinary query for its name, and from every query in another form that is not the same message.
+ordinary query for its name, and from every query in another form that is not the same message to the upstream.
 
 A failure of the upstreams stands in for the query that would go to them: a query that the cache has an answer for
 gets that answer. A reply that is given again from a kept failure is no reply of an upstream: it has the response

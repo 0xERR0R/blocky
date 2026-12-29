@@ -874,6 +874,41 @@ var _ = Describe("A resolution failure", func() {
 			})).Should(Equal(keys[0]))
 		})
 
+		// RFC 9520 section 3.2: for a query that matches a kept failure, a resolver "MUST NOT send
+		// any corresponding outgoing queries". What matches is what goes out: a client subnet that
+		// is not sent on is no part of it, as for a query that clients send.
+		It("is that of a query in another form as it goes out: with the subnet that is sent, not the client's", func() {
+			// an option that is sent on makes the query one in another form
+			from := func(client string) func(query *dns.Msg) {
+				return func(query *dns.Msg) {
+					query.IsEdns0().Option = append(query.IsEdns0().Option,
+						&dns.EDNS0_LOCAL{Code: 65001, Data: []byte{1}}, subnet(client))
+				}
+			}
+
+			// the client's subnet is removed
+			removed := named(failureOfValidation, "", nil, from("192.0.2.0"))
+			Expect(removed.other).Should(BeTrue())
+			Expect(named(failureOfValidation, "", nil, from("198.51.100.0"))).Should(Equal(removed))
+
+			// another one is sent in its place
+			sent := subnet("203.0.113.0")
+			set := named(failureOfValidation, "", sent, from("192.0.2.0"))
+			Expect(named(failureOfValidation, "", sent, from("198.51.100.0"))).Should(Equal(set))
+			Expect(set).ShouldNot(Equal(removed))
+
+			// it goes on as it came: two subnets are two queries
+			own := func(client string) failureID {
+				asked := query().Req
+				from(client)(asked)
+
+				return failureKey(failureOfValidation, "", asked, util.GetEdns0Option[*dns.EDNS0_SUBNET](asked))
+			}
+
+			Expect(own("192.0.2.0")).ShouldNot(Equal(own("198.51.100.0")))
+			Expect(own("192.0.2.0")).Should(Equal(own("192.0.2.0")))
+		})
+
 		It("is none for a query in another form that cannot be packed: the cache does not keep it", func(ctx context.Context) {
 			// with a record whose name has a label of 64 octets
 			unpackable := func() *Request {
