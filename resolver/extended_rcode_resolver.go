@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/0xERR0R/blocky/model"
+	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
 	"github.com/sirupsen/logrus"
 )
@@ -38,7 +39,7 @@ func (r *ExtendedRcodeResolver) Resolve(ctx context.Context, request *model.Requ
 
 	// The next resolver may return the same response to concurrent callers.
 	failure := *response
-	failure.Res = response.Res.Copy()
+	failure.Res = util.CopyMsg(response.Res)
 	failure.Res.Rcode = dns.RcodeServerFailure
 
 	return &failure, nil
