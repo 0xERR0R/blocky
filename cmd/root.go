@@ -87,7 +87,7 @@ func initConfigPreRun(cmd *cobra.Command, args []string) error {
 	}
 
 	if cmd.Flags().Changed("apiHost") {
-		apiHost = cliHost
+		apiHost = strings.ReplaceAll(cliHost, "%", "%25")
 	}
 
 	if cmd.Flags().Changed("apiPort") {

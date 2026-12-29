@@ -169,6 +169,20 @@ var _ = Describe("root command", func() {
 			Expect(url).Should(Equal("http://127.0.0.1:8080/api"))
 		})
 
+		It("should escape the IPv6 zone in an explicit --apiHost", func() {
+			keepGlobals()
+
+			cfg := NewTmpFolder("apiURL").CreateStringFile("config.yml",
+				"ports:", "  http: '[fe80::1%eth0]:4000'")
+
+			cmd, _, err := NewRootCommand().Find([]string{"blocking", "status"})
+			Expect(err).Should(Succeed())
+			Expect(cmd.ParseFlags([]string{"-c", cfg.Path, "--apiHost", "fe80::1%eth0"})).Should(Succeed())
+
+			Expect(initConfigPreRun(cmd, nil)).Should(Succeed())
+			Expect(apiURL()).Should(Equal("http://[fe80::1%25eth0]:4000/api"))
+		})
+
 		DescribeTable("should return the URL of the HTTP listen address in the config",
 			func(listenAddress, expectedURL string) {
 				keepGlobals()
