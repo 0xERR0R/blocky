@@ -52,6 +52,17 @@ var _ = Describe("A resolution failure", func() {
 		return newUpstreamResolverUnchecked(newUpstreamConfig(upstream, upstreams), systemResolverBootstrap)
 	}
 
+	// connecting is resolverFor an upstream that answers at once over a transport that sets a
+	// connection up first. A try has the time of the configuration's default, not the suite's,
+	// which a handshake takes more than on a busy machine. It ends with its reply, so a spec
+	// that passes is no slower, and one that fails waits for three tries.
+	connecting := func(upstream config.Upstream) *UpstreamResolver {
+		patient := upstreams
+		patient.Timeout = config.Duration(2 * time.Second)
+
+		return newUpstreamResolverUnchecked(newUpstreamConfig(upstream, patient), systemResolverBootstrap)
+	}
+
 	overUDP := func(answer func(*dns.Msg) *dns.Msg) (*UpstreamResolver, func() int) {
 		server := NewMockUDPUpstreamServer().WithAnswerFn(answer)
 
@@ -61,7 +72,7 @@ var _ = Describe("A resolution failure", func() {
 	overHTTPS := func(answer func(*dns.Msg) *dns.Msg) (*UpstreamResolver, func() int) {
 		var asked atomic.Int32
 
-		resolver := resolverFor(newTestDOHUpstreamReplying(func(request *dns.Msg) *dns.Msg {
+		resolver := connecting(newTestDOHUpstreamReplying(func(request *dns.Msg) *dns.Msg {
 			asked.Add(1)
 
 			return answer(request)
@@ -75,7 +86,7 @@ var _ = Describe("A resolution failure", func() {
 	overQUIC := func(answer func(*dns.Msg) *dns.Msg) (*UpstreamResolver, func() int) {
 		server := NewMockDoQUpstreamServer().WithReply(answer)
 
-		resolver := resolverFor(server.Start())
+		resolver := connecting(server.Start())
 		resolver.upstreamClient.(*quicUpstreamClient).tlsConfig.InsecureSkipVerify = true
 
 		return resolver, server.GetCallCount
@@ -180,7 +191,7 @@ var _ = Describe("A resolution failure", func() {
 	It("that is a failure reply over TLS is asked for once while it is kept", func(ctx context.Context) {
 		server := NewMockDoTUpstreamServer().WithAnswerError(dns.RcodeRefused)
 
-		resolver := resolverFor(server.Start())
+		resolver := connecting(server.Start())
 		client, ok := resolver.upstreamClient.(*dnsUpstreamClient)
 		Expect(ok).Should(BeTrue())
 		client.tcpClient.TLSConfig.InsecureSkipVerify = true
