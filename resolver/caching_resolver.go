@@ -186,14 +186,27 @@ func (r *CachingResolver) viewOf(logger *logrus.Entry, request *model.Request) s
 	return r.views[group]
 }
 
+// groupOf returns the upstream group that has view, the first by name of several, or "" if this
+// instance has none
+func (r *CachingResolver) groupOf(view string) (group string) {
+	for candidate, of := range r.views {
+		if of == view && (group == "" || candidate < group) {
+			group = candidate
+		}
+	}
+
+	return group
+}
+
 func (r *CachingResolver) reloadCacheEntry(ctx context.Context, key string) (*[]byte, time.Duration) {
 	view, question, kind, ok := splitKey(key)
 	ctx, logger := r.log(ctx)
 
-	// A reload has no client, whose group it could ask: where the client of a query chooses the
-	// group, no answer is reloaded. Nor is one of another view than that of the one group: it is
-	// from other upstreams, those of another instance or of this one before a restart.
-	if !ok || r.upstreams != nil || view != r.views[upstreamDefaultCfgName] {
+	// A reload has no client: it asks a group that has the view of the answer. An answer of a
+	// view that no group has is from other upstreams, those of another instance or of this one
+	// before a restart, and is not reloaded: the answer of a group here is not theirs.
+	group := r.groupOf(view)
+	if !ok || group == "" {
 		return nil, 0
 	}
 
@@ -212,6 +225,7 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, key string) (*[]
 	logger.Debugf("prefetching '%s' (%s)", util.Obfuscate(domainName), qType)
 
 	req := newRequest(question.Name, qType)
+	req.UpstreamGroup = group
 
 	// Prefetch reloads bypass the resolvers above the cache, including the DNSSEC
 	// resolver that sets DO on normal queries. When validation is enabled, request
@@ -222,7 +236,7 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, key string) (*[]
 	}
 
 	// A reload asks as a client of the subnet that the answer was asked for with. A mask alone
-	// reads the address of that client: no upstream group is chosen by it here (see above).
+	// reads the address of that client: the upstream group is not chosen by it (see above).
 	if subnet != nil && !asClientOf(&r.ecs, req, subnet) {
 		return nil, 0
 	}

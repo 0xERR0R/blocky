@@ -1307,7 +1307,7 @@ var _ = Describe("CachingResolver", func() {
 		)
 
 		When("the client of a query chooses its upstream group", func() {
-			It("reloads nothing: a reload has no client, and would bring the answer of the default group", func() {
+			It("reloads an answer from the upstreams of a group that it is from", func() {
 				byDefault := NewMockUDPUpstreamServer().WithAnswerRR("example.com. 123 IN A 192.0.2.1")
 				ofClient := NewMockUDPUpstreamServer().WithAnswerRR("example.com. 123 IN A 192.0.2.2")
 
@@ -1327,15 +1327,15 @@ var _ = Describe("CachingResolver", func() {
 				request := newRequestWithClient("example.com.", A, "192.0.2.77")
 				Expect(sut.Resolve(ctx, request)).Should(BeDNSRecord("example.com.", A, "192.0.2.2"))
 
-				asked := byDefault.GetCallCount() + ofClient.GetCallCount()
-
-				for _, group := range []string{upstreamDefaultCfgName, "192.0.2.77"} {
+				for group, address := range map[string]string{upstreamDefaultCfgName: "192.0.2.1", "192.0.2.77": "192.0.2.2"} {
 					packed, ttl := sut.reloadCacheEntry(ctx, keyIn(upstreams, group, request.Req.Question[0], answerKind))
-					Expect(packed).Should(BeNil())
-					Expect(ttl).Should(BeZero())
-				}
+					Expect(packed).ShouldNot(BeNil())
+					Expect(ttl).Should(BeNumerically(">", 0))
 
-				Expect(byDefault.GetCallCount() + ofClient.GetCallCount()).Should(Equal(asked))
+					msg := new(dns.Msg)
+					Expect(msg.Unpack(*packed)).Should(Succeed())
+					Expect(msg.Answer[0].(*dns.A).A.String()).Should(Equal(address), group)
+				}
 			})
 		})
 
@@ -2073,7 +2073,7 @@ var _ = Describe("CachingResolver", func() {
 
 			// With ecs.forward a client names any subnet, also one that an upstream group is for:
 			// its address is not that of the client, whose group answered
-			It("does not ask the upstream group of the subnet's address in the place of the client's", func() {
+			It("asks the upstream group that the answer is from, not that of the subnet's address", func() {
 				group := func(address string) *MockUDPUpstreamServer {
 					return NewMockUDPUpstreamServer().WithAnswerFn(func(query *dns.Msg) *dns.Msg {
 						res, err := util.NewMsgWithAnswer(name, 300, A, address)
@@ -2121,9 +2121,13 @@ var _ = Describe("CachingResolver", func() {
 				key := keyIn(upstreams, upstreamDefaultCfgName, question, subnetName(forwarded))
 
 				val, ttl := sut.reloadCacheEntry(ctx, key)
-				Expect(val).Should(BeNil())
-				Expect(ttl).Should(BeZero())
+				Expect(val).ShouldNot(BeNil())
+				Expect(ttl).Should(BeNumerically(">", 0))
 				Expect(ofSubnet.GetCallCount()).Should(Equal(asked))
+
+				reloaded := new(dns.Msg)
+				Expect(reloaded.Unpack(*val)).Should(Succeed())
+				Expect(reloaded.Answer[0].(*dns.A).A.String()).Should(Equal("192.0.2.1"))
 
 				Expect(sut.Resolve(ctx, request())).Should(cached("192.0.2.1"))
 			})
