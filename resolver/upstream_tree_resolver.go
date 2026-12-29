@@ -156,7 +156,18 @@ func (r *UpstreamTreeResolver) Resolve(ctx context.Context, request *model.Reque
 	return resp, nil
 }
 
+// upstreamGroupByClient returns the upstream group of request, which the request then keeps: the
+// resolvers above that keep answers by group ask for it too, and the query goes to the group
+// under which they keep its answer
 func (r *UpstreamTreeResolver) upstreamGroupByClient(logger *logrus.Entry, request *model.Request) string {
+	if request.UpstreamGroup == "" {
+		request.UpstreamGroup = r.groupOfClient(logger, request)
+	}
+
+	return request.UpstreamGroup
+}
+
+func (r *UpstreamTreeResolver) groupOfClient(logger *logrus.Entry, request *model.Request) string {
 	// try IP
 	if addr, ok := netip.AddrFromSlice(request.ClientIP); ok {
 		if group, exists := r.byAddress[addr.Unmap()]; exists {

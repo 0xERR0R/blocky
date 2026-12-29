@@ -287,6 +287,18 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 
 				Expect(hook.Messages).Should(ContainElement(ContainSubstring("client matches multiple groups")))
 			})
+			It("Should keep the group of a request with it", func() {
+				request := newRequestWithClient("example.com.", A, "192.0.2.55", "laptop")
+
+				Expect(sut.Resolve(ctx, request)).Should(BeDNSRecord("example.com.", A, groups["laptop"]))
+				Expect(request.UpstreamGroup).Should(Equal("laptop"))
+			})
+			It("Should use the group that a request has, whatever its client", func() {
+				request := newRequestWithClient("example.com.", A, "192.0.2.55", "laptop")
+				request.UpstreamGroup = "client-*-m"
+
+				Expect(sut.Resolve(ctx, request)).Should(BeDNSRecord("example.com.", A, groups["client-*-m"]))
+			})
 			It("Should pick the same group every time for a client that matches several", func() {
 				for range 20 {
 					Expect(sut.Resolve(ctx, newRequestWithClient("example.com.", A, "0.0.0.0", "name-matches1"))).

@@ -238,15 +238,6 @@ var _ = Describe("Common function tests", func() {
 		})
 	})
 
-	Describe("Domain cache key generate/extract", func() {
-		It("should works", func() {
-			cacheKey := GenerateCacheKey(dns.Type(dns.TypeA), "example.com")
-			qType, qName := ExtractCacheKey(cacheKey)
-			Expect(qType).Should(Equal(dns.Type(dns.TypeA)))
-			Expect(qName).Should(Equal("example.com"))
-		})
-	})
-
 	Describe("CreateSOAForNegativeResponse", func() {
 		When("A valid question and blockTTL are provided", func() {
 			question := dns.Question{

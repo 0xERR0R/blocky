@@ -2,7 +2,6 @@ package util
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -217,27 +216,6 @@ func FatalOnError(message string, err error) {
 
 		logger.Fatal(message, err)
 	}
-}
-
-// GenerateCacheKey return cacheKey by query type/domain
-func GenerateCacheKey(qType dns.Type, qName string) string {
-	const qTypeLength = 2
-	b := make([]byte, qTypeLength+len(qName))
-
-	binary.BigEndian.PutUint16(b, uint16(qType))
-	copy(b[2:], strings.ToLower(qName))
-
-	return string(b)
-}
-
-// ExtractCacheKey return query type/domain from cacheKey
-func ExtractCacheKey(key string) (qType dns.Type, qName string) {
-	b := []byte(key)
-
-	qType = dns.Type(binary.BigEndian.Uint16(b))
-	qName = string(b[2:])
-
-	return qType, qName
 }
 
 // IsFailureRcode reports whether a reply with rcode says that its server could not answer the
