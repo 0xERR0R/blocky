@@ -4,7 +4,9 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"testing"
 
+	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/log"
 
 	"github.com/miekg/dns"
@@ -12,6 +14,17 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/sirupsen/logrus"
 )
+
+func BenchmarkRewriteDomain(b *testing.B) {
+	rules := map[string]string{"example.com": "example.net", "edge.example.com": "edge.example.com"}
+	for _, name := range []string{"www.example.com", "vpn.edge.example.com", "other.org"} {
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				rewriteDomain(name, rules)
+			}
+		})
+	}
+}
 
 var _ = Describe("RewriteHelper", func() {
 	var (
@@ -30,7 +43,46 @@ var _ = Describe("RewriteHelper", func() {
 		}
 	})
 
+	It("honors a trailing-dot exception both at lookup and in the arpa index", func() {
+		cfg := config.RewriterConfig{Rewrite: map[string]string{
+			"lab.home.arpa":       "internal.example",
+			"Edge.Lab.Home.Arpa.": "edge.lab.home.arpa.",
+		}}
+		Expect(cfg.NormalizeRewrites()).To(Succeed())
+
+		const query = "nas.floor.edge.lab.home.arpa"
+		result, key := rewriteDomain(query, cfg.Rewrite)
+		Expect(result).To(Equal(query))
+		Expect(key).To(Equal("edge.lab.home.arpa"))
+
+		names := map[string]struct{}{}
+		addRewrittenArpaAncestors(names, cfg.Rewrite, slices.Values([]string{"nas.floor.edge.internal.example"}))
+		Expect(names).NotTo(HaveKey("floor.edge.lab.home.arpa"))
+	})
+
 	Describe("rewriteDomain", func() {
+		DescribeTable("uses the most specific matching suffix", func(domain, want, wantKey string) {
+			rules := map[string]string{
+				"example.com":          "example.net",
+				"lab.example.com":      "lab.test",
+				"edge.example.com":     "edge.example.com",
+				"dev.edge.example.com": "internal.test",
+			}
+
+			result, key := rewriteDomain(domain, rules)
+			Expect(result).To(Equal(want))
+			Expect(key).To(Equal(wantKey))
+		},
+			Entry("prefers the narrower ordinary rule", "vpn.lab.example.com", "vpn.lab.test", "lab.example.com"),
+			Entry("skips an exact ordinary rule", "lab.example.com", "lab.example.net", "example.com"),
+			Entry("leaves the base name alone", "example.com", "example.com", ""),
+			Entry("exempts the exact identity name", "edge.example.com", "edge.example.com", "edge.example.com"),
+			Entry("exempts its descendants", "vpn.edge.example.com", "vpn.edge.example.com", "edge.example.com"),
+			Entry("allows a narrower rewrite", "app.dev.edge.example.com", "app.internal.test", "dev.edge.example.com"),
+			Entry("still rewrites siblings", "otheredge.example.com", "otheredge.example.net", "example.com"),
+			Entry("matches across escaped dots", `vpn\.edge.example.com`, `vpn\.edge.example.com`, "edge.example.com"),
+		)
+
 		When("domain matches rewrite rule exactly", func() {
 			It("should not rewrite (exact matches without subdomain are not supported)", func() {
 				// The rewriteDomain function only rewrites if domain has suffix ".original"
@@ -378,7 +430,9 @@ var _ = Describe("RewriteHelper", func() {
 var _ = DescribeTable("addRewrittenArpaAncestors",
 	func(rewrite map[string]string, mapped, expected []string) {
 		names := map[string]struct{}{}
-		addRewrittenArpaAncestors(names, rewrite, slices.Values(mapped))
+		cfg := config.RewriterConfig{Rewrite: rewrite}
+		Expect(cfg.NormalizeRewrites()).To(Succeed())
+		addRewrittenArpaAncestors(names, cfg.Rewrite, slices.Values(mapped))
 		Expect(slices.Collect(maps.Keys(names))).Should(ConsistOf(expected))
 	},
 	Entry("a mapped name below the target",

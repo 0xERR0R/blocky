@@ -2,11 +2,9 @@ package util
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -218,44 +216,6 @@ func FatalOnError(message string, err error) {
 
 		logger.Fatal(message, err)
 	}
-}
-
-// GenerateCacheKey return cacheKey by query type/domain
-func GenerateCacheKey(qType dns.Type, qName string) string {
-	const qTypeLength = 2
-	b := make([]byte, qTypeLength+len(qName))
-
-	binary.BigEndian.PutUint16(b, uint16(qType))
-	copy(b[2:], strings.ToLower(qName))
-
-	return string(b)
-}
-
-// ExtractCacheKey return query type/domain from cacheKey
-func ExtractCacheKey(key string) (qType dns.Type, qName string) {
-	b := []byte(key)
-
-	qType = dns.Type(binary.BigEndian.Uint16(b))
-	qName = string(b[2:])
-
-	return qType, qName
-}
-
-// CidrContainsIP checks if CIDR contains a single IP
-func CidrContainsIP(cidr string, ip net.IP) bool {
-	_, ipnet, err := net.ParseCIDR(cidr)
-	if err != nil {
-		return false
-	}
-
-	return ipnet.Contains(ip)
-}
-
-// ClientNameMatchesGroupName checks if a group with optional wildcards contains a client name
-func ClientNameMatchesGroupName(group, clientName string) bool {
-	match, _ := filepath.Match(strings.ToLower(group), strings.ToLower(clientName))
-
-	return match
 }
 
 // IsFailureRcode reports whether a reply with rcode says that its server could not answer the

@@ -1,8 +1,9 @@
 package config
 
 import (
-	"strings"
+	"fmt"
 
+	"github.com/0xERR0R/blocky/util"
 	"github.com/sirupsen/logrus"
 )
 
@@ -15,15 +16,25 @@ type RewriterConfig struct {
 	FallbackUpstream bool `default:"false" yaml:"fallbackUpstream"`
 }
 
-// NormalizeRewrites normalizes the rewrite keys to lowercase
-func (c *RewriterConfig) NormalizeRewrites() {
-	if len(c.Rewrite) > 0 {
-		normalized := make(map[string]string, len(c.Rewrite))
-		for k, v := range c.Rewrite {
-			normalized[strings.ToLower(k)] = strings.ToLower(v)
-		}
-		c.Rewrite = normalized
+// NormalizeRewrites puts keys and targets in the same form as query names.
+func (c *RewriterConfig) NormalizeRewrites() error {
+	if len(c.Rewrite) == 0 {
+		return nil
 	}
+
+	normalized := make(map[string]string, len(c.Rewrite))
+	for key, target := range c.Rewrite {
+		key = util.ExtractDomainOnly(key)
+		target = util.ExtractDomainOnly(target)
+		if previous, ok := normalized[key]; ok && previous != target {
+			return fmt.Errorf("conflicting targets for %q", key)
+		}
+
+		normalized[key] = target
+	}
+	c.Rewrite = normalized
+
+	return nil
 }
 
 // IsEnabled implements `config.Configurable`.

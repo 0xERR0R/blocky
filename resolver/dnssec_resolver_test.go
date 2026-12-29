@@ -856,7 +856,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("bounds both delivery and cache reuse by the signed TTL despite a higher cache minimum", func() {
-				cache, err := NewCachingResolver(ctx, config.Caching{MinCachingTime: config.Duration(time.Hour)}, sutConfig, config.ECS{}, nil)
+				cache, err := NewCachingResolver(ctx, config.Caching{MinCachingTime: config.Duration(time.Hour)}, sutConfig, config.ECS{}, config.Upstreams{}, nil, nil)
 				Expect(err).Should(Succeed())
 
 				cache.Next(mockUpstream)
@@ -1126,7 +1126,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("asks the upstream, not the cache below, which then holds the second reply", func() {
-				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, nil)
+				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, config.Upstreams{}, nil, nil)
 				Expect(err).Should(Succeed())
 
 				cache.Next(mockUpstream)
@@ -1151,7 +1151,7 @@ var _ = Describe("DNSSECResolver", func() {
 			DescribeTable("refuses a question that failed twice without asking, for a second the first time",
 				func(cached bool) {
 					if cached {
-						cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, nil)
+						cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, config.Upstreams{}, nil, nil)
 						Expect(err).Should(Succeed())
 
 						cache.Next(mockUpstream)
@@ -1745,7 +1745,7 @@ var _ = Describe("DNSSECResolver", func() {
 			})
 
 			It("asks again for every query if the cache below cannot hold the second reply", func() {
-				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, nil)
+				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, config.Upstreams{}, nil, nil)
 				Expect(err).Should(Succeed())
 
 				cache.Next(mockUpstream)
@@ -1767,7 +1767,7 @@ var _ = Describe("DNSSECResolver", func() {
 			// upstream answer. It has no RRSIG, so for a name of a signed zone it fails validation.
 			// Asked again, the question goes past the cache, and DNS64 makes the answer anew.
 			It("asks again for an answer of DNS64 that the cache below holds, which is made anew", func() {
-				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, nil)
+				cache, err := NewCachingResolver(ctx, config.Caching{}, sutConfig, config.ECS{}, config.Upstreams{}, nil, nil)
 				Expect(err).Should(Succeed())
 
 				dns64 := NewDNS64Resolver(config.DNS64{Enable: true})
@@ -1821,7 +1821,7 @@ var _ = Describe("DNSSECResolver", func() {
 				JustBeforeEach(func() {
 					// Without a time for negative answers the cache does not hold the denial
 					negative := config.Duration(30 * time.Minute)
-					cache, err := NewCachingResolver(ctx, config.Caching{CacheTimeNegative: negative}, sutConfig, config.ECS{}, nil)
+					cache, err := NewCachingResolver(ctx, config.Caching{CacheTimeNegative: negative}, sutConfig, config.ECS{}, config.Upstreams{}, nil, nil)
 					Expect(err).Should(Succeed())
 
 					dns64 = NewDNS64Resolver(config.DNS64{Enable: true})

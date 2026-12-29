@@ -2,6 +2,8 @@ package resolver
 
 import (
 	"context"
+	"net"
+	"testing"
 
 	"github.com/0xERR0R/blocky/config"
 	. "github.com/0xERR0R/blocky/helpertest"
@@ -10,6 +12,8 @@ import (
 	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
 )
 
 var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
@@ -283,10 +287,83 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 
 				Expect(hook.Messages).Should(ContainElement(ContainSubstring("client matches multiple groups")))
 			})
+			It("Should keep the group of a request with it", func() {
+				request := newRequestWithClient("example.com.", A, "192.0.2.55", "laptop")
+
+				Expect(sut.Resolve(ctx, request)).Should(BeDNSRecord("example.com.", A, groups["laptop"]))
+				Expect(request.UpstreamGroup).Should(Equal("laptop"))
+			})
+			It("Should use the group that a request has, whatever its client", func() {
+				request := newRequestWithClient("example.com.", A, "192.0.2.55", "laptop")
+				request.UpstreamGroup = "client-*-m"
+
+				Expect(sut.Resolve(ctx, request)).Should(BeDNSRecord("example.com.", A, groups["client-*-m"]))
+			})
 			It("Should pick the same group every time for a client that matches several", func() {
 				for range 20 {
 					Expect(sut.Resolve(ctx, newRequestWithClient("example.com.", A, "0.0.0.0", "name-matches1"))).
 						Should(BeDNSRecord("example.com.", A, groups["name-matches*"]))
+				}
+			})
+		})
+
+		Describe("the group of a client", func() {
+			BeforeEach(func() {
+				sutConfig.Groups = config.UpstreamGroups{}
+
+				for _, group := range []string{
+					upstreamDefaultCfgName, "laptop", "Laptop", "lap*", "192.0.2.7", "2001:DB8::7",
+					"192.0.2.0/24", "2001:DB8::/32", "198.51.100.0/24", "198.51.100.0/25",
+				} {
+					sutConfig.Groups[group] = []config.Upstream{{Host: "127.0.0.1"}}
+				}
+			})
+
+			DescribeTable("is chosen as the names of the groups are written",
+				func(ip, name, expected string, matched ...string) {
+					logger, hook := test.NewNullLogger()
+					request := newRequestWithClient("example.com.", A, ip, name)
+					tree := sut.(*UpstreamTreeResolver)
+
+					Expect(tree.upstreamGroupByClient(logrus.NewEntry(logger), request)).Should(Equal(expected))
+
+					if len(matched) == 0 {
+						Expect(hook.AllEntries()).Should(BeEmpty())
+
+						return
+					}
+
+					Expect(hook.AllEntries()).Should(HaveLen(1))
+					Expect(hook.LastEntry().Message).Should(Equal("client matches multiple groups"))
+					Expect(hook.LastEntry().Data).Should(HaveKeyWithValue("groups", matched))
+				},
+				Entry("an address before a name", "192.0.2.7", "laptop", "192.0.2.7"),
+				Entry("a name in any case, and the first of its groups", "203.0.113.1", "LAPTOP",
+					"Laptop", "Laptop", "lap*", "laptop"),
+				Entry("an address that is written another way, as a name", "2001:db8::7", "2001:db8::7", "2001:DB8::7"),
+				Entry("an address that is written another way, not as an address", "2001:db8::7", "printer", "2001:DB8::/32"),
+				Entry("a subnet", "192.0.2.9", "printer", "192.0.2.0/24"),
+				Entry("the first of two subnets", "198.51.100.1", "printer",
+					"198.51.100.0/24", "198.51.100.0/24", "198.51.100.0/25"),
+				Entry("the default group", "203.0.113.1", "printer", upstreamDefaultCfgName),
+			)
+
+			It("is chosen without an allocation", func() {
+				logger, _ := log.NewMockEntry()
+				tree := sut.(*UpstreamTreeResolver)
+
+				for _, request := range []*Request{
+					newRequestWithClient("example.com.", A, "192.0.2.7", "192.0.2.7"),
+					newRequestWithClient("example.com.", A, "203.0.113.1", "lap1"),
+					newRequestWithClient("example.com.", A, "192.0.2.9", "192.0.2.9"),
+					newRequestWithClient("example.com.", A, "203.0.113.1", "203.0.113.1"),
+					{ClientIP: net.ParseIP("2001:db8::1")},
+				} {
+					// a request keeps its group: only a request without one makes the choice
+					Expect(testing.AllocsPerRun(100, func() {
+						request.UpstreamGroup = ""
+						tree.upstreamGroupByClient(logger, request)
+					})).Should(BeZero(), "%s %s", request.ClientIP, request.ClientNames)
 				}
 			})
 		})
