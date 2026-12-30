@@ -3,6 +3,7 @@ package log
 //go:generate go tool go-enum -f=$GOFILE --marshal --names --template ../tools/schemagen/templates/enum_description.tmpl
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"maps"
@@ -101,6 +102,7 @@ func init() {
 func newGlobalLogger() *logrus.Logger {
 	newLogger := logrus.New()
 
+	newLogger.AddHook(lifecycleHook{})
 	newLogger.AddHook(ctxFieldsHook{})
 
 	return newLogger
@@ -114,6 +116,49 @@ func Log() *logrus.Logger {
 // PrefixedLog return the global logger with prefix
 func PrefixedLog(prefix string) *logrus.Entry {
 	return logger.WithField(prefixField, prefix)
+}
+
+// ServerStarted logs service readiness at Info regardless of the configured level.
+func ServerStarted() {
+	serverLifecycle("Server started")
+}
+
+// StoppingServer logs the start of shutdown at Info regardless of the configured level.
+func StoppingServer() {
+	serverLifecycle("Stopping server")
+}
+
+type lifecycleKey struct{}
+
+func serverLifecycle(message string) {
+	entry := PrefixedLog("server")
+	level := entry.Logger.GetLevel()
+	if level >= logrus.InfoLevel {
+		entry.Info(message)
+
+		return
+	}
+
+	// Pass the level check for this entry alone. Generic Log neither exits
+	// nor panics, even when the configured threshold is Fatal or Panic.
+	ctx := context.WithValue(context.Background(), lifecycleKey{}, true)
+	entry.WithContext(ctx).Log(level, message)
+}
+
+// Logrus selects hooks by the submitted level. Run first so subsequent
+// all-level hooks and formatters (including syslog) see the actual severity.
+type lifecycleHook struct{}
+
+func (lifecycleHook) Levels() []logrus.Level {
+	return logrus.AllLevels
+}
+
+func (lifecycleHook) Fire(entry *logrus.Entry) error {
+	if entry.Context != nil && entry.Context.Value(lifecycleKey{}) == true {
+		entry.Level = logrus.InfoLevel
+	}
+
+	return nil
 }
 
 // PrefixFields returns the fields that give a context logger the prefix, replacing the

@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/0xERR0R/blocky/cache"
@@ -63,17 +62,19 @@ type Server struct {
 	// Stop lets them finish it once the DNS listeners have stopped.
 	shutdowners []resolver.Shutdowner
 
+	// lifecycleMu serializes readiness with shutdown and protects dnsStartCancels.
+	lifecycleMu    sync.Mutex
+	startupPending int // DNS listeners plus completion of the first Start loop
+	stopped        bool
+
 	// dnsStartCancels holds the cancel funcs of every DNS startup context
 	// created by Start; Stop cancels all of them to abort bind retries and
 	// stop the serve loops. A slice (rather than a single func) is kept so a
 	// second Start does not orphan the first one's context.
 	dnsStartCancels []context.CancelFunc
-	dnsCancelMu     sync.Mutex     // guards dnsStartCancels
-	dnsServeWG      sync.WaitGroup // tracks the DNS serve goroutines started in Start
 
-	// The DNS startup state above is populated by Start and read by Stop, so
-	// Start must be called (and return) before Stop; the two are not concurrent.
-	stopped atomic.Bool // guards against a double Stop
+	// Start must return before Stop waits for the DNS serve goroutines.
+	dnsServeWG sync.WaitGroup
 }
 
 func logger() *logrus.Entry {
@@ -753,16 +754,45 @@ func toMB(b uint64) uint64 {
 	return b / bytesInKB / bytesInKB
 }
 
+// trackStartup wraps each DNS callback before serving. A second Start must
+// neither replace callbacks on running listeners nor count them again.
+func (s *Server) trackStartup(ctx context.Context) {
+	s.startupPending = len(s.dnsServers) + 1
+	for _, srv := range s.dnsServers {
+		notify := srv.NotifyStartedFunc
+		srv.NotifyStartedFunc = sync.OnceFunc(func() {
+			if notify != nil {
+				notify()
+			}
+
+			s.startupStepDone(ctx)
+		})
+	}
+}
+
+func (s *Server) startupStepDone(ctx context.Context) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
+	s.startupPending--
+	if s.startupPending == 0 && !s.stopped && ctx.Err() == nil {
+		log.ServerStarted()
+	}
+}
+
 // Start starts the server
 func (s *Server) Start(ctx context.Context, errCh chan<- error) {
-	logger().Info("Starting server")
-
 	// dnsCtx is cancelled by Stop to abort in-progress bind retries and stop
 	// the DNS serve loops (see retryServe).
 	dnsCtx, cancel := context.WithCancel(ctx)
-	s.dnsCancelMu.Lock()
+	s.lifecycleMu.Lock()
+	firstStart := len(s.dnsStartCancels) == 0 && !s.stopped
+	if firstStart {
+		s.trackStartup(dnsCtx)
+	}
+
 	s.dnsStartCancels = append(s.dnsStartCancels, cancel)
-	s.dnsCancelMu.Unlock()
+	s.lifecycleMu.Unlock()
 
 	for _, srv := range s.dnsServers {
 		s.dnsServeWG.Go(func() {
@@ -808,13 +838,20 @@ func (s *Server) Start(ctx context.Context, errCh chan<- error) {
 	}
 
 	registerPrintConfigurationTrigger(ctx, s)
+
+	// NewServer already bound the HTTP(S) and HTTP/3 sockets. Finishing
+	// the launch loop is the only prerequisite for an HTTP-only server.
+	if firstStart {
+		s.startupStepDone(dnsCtx)
+	}
 }
 
 // Stop stops the server
 func (s *Server) Stop(ctx context.Context) error {
-	logger().Info("Stopping server")
+	s.lifecycleMu.Lock()
+	if s.stopped {
+		s.lifecycleMu.Unlock()
 
-	if s.stopped.Swap(true) {
 		// A repeated Stop is only an error when DNS servers were configured;
 		// without them there is nothing left to double-stop (and the previous
 		// implementation returned nil), so keep that behaviour for callers that
@@ -826,15 +863,17 @@ func (s *Server) Stop(ctx context.Context) error {
 		return nil
 	}
 
+	s.stopped = true
+	log.StoppingServer()
+
 	// Cancel every DNS startup context first: a listener whose bind is still
 	// being retried has no socket to close, and cancelling the context makes
 	// the retry loop and the serve loop (see retryServe) stop promptly.
-	s.dnsCancelMu.Lock()
 	for _, cancel := range s.dnsStartCancels {
 		cancel()
 	}
 	s.dnsStartCancels = nil
-	s.dnsCancelMu.Unlock()
+	s.lifecycleMu.Unlock()
 
 	// Shut down HTTP/3 in order: server first (drains in-flight
 	// requests and unblocks the Serve goroutines), then UDP packet
