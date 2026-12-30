@@ -135,7 +135,9 @@ func getContainerHostPort(ctx context.Context, c testcontainers.Container, p str
 func expectOnlyStartupLog(ctx context.Context, c testcontainers.Container) {
 	GinkgoHelper()
 
-	Expect(getContainerLogs(ctx, c)).Should(ConsistOf(ContainSubstring("INFO server: Server started")))
+	// TCP health checks can pass before the UDP listener reports startup.
+	Eventually(getContainerLogs, "5s", "200ms").WithArguments(ctx, c).
+		Should(ConsistOf(ContainSubstring("INFO server: Server started")))
 }
 
 // getContainerLogs returns the logs of the given container.
