@@ -165,7 +165,7 @@
             ]
           },
           "type": "object",
-          "description": "Simple domain-to-IP mappings; multiple IPs per domain separated by commas."
+          "description": "Simple domain-to-IP mappings; multiple IPs per domain separated by commas. A domain includes its\nsubdomains; \"*.domain\" is for the subdomains only."
         },
         "clientMapping": {
           "additionalProperties": {

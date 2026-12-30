@@ -19,7 +19,8 @@ type CustomDNS struct {
 
 	// TTL for DNS records defined in the mapping section (does not apply to zone file records).
 	CustomTTL Duration `default:"1h" yaml:"customTTL"`
-	// Simple domain-to-IP mappings; multiple IPs per domain separated by commas.
+	// Simple domain-to-IP mappings; multiple IPs per domain separated by commas. A domain includes its
+	// subdomains; "*.domain" is for the subdomains only.
 	Mapping CustomDNSMapping `yaml:"mapping"`
 	// Per-client domain-to-IP mappings, keyed by client name (wildcards allowed), IP or CIDR
 	// (several separated by commas). Only the client's most specific entry applies; for each

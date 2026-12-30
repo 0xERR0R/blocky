@@ -16,6 +16,9 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+// customDNSWildcard starts a mapped name that holds the records of all names below the rest of it
+const customDNSWildcard = "*."
+
 type createAnswerFunc func(question dns.Question, ip net.IP, ttl uint32) (dns.RR, error)
 
 // extractIPFromRecord extracts the IP address from A or AAAA records, returns nil for other types
@@ -145,10 +148,16 @@ func arpaAncestorIndex(
 	return ancestors
 }
 
+// reverseIndex returns the mapped names of each address, by the reverse name of the address. A
+// wildcard is left out: it is no name of a host.
 func reverseIndex(records config.CustomDNSMapping) map[string][]string {
 	reverse := make(map[string][]string, len(records))
 
 	for url, entries := range records {
+		if strings.HasPrefix(url, customDNSWildcard) {
+			continue
+		}
+
 		for _, entry := range entries {
 			if ip := extractIPFromRecord(entry); ip != nil {
 				r, _ := dns.ReverseAddr(ip.String())
@@ -261,14 +270,27 @@ func (r *CustomDNSResolver) processRequest(
 	resolvedCnames []string,
 ) (handled bool, response *model.Response, err error) {
 	question := request.Req.Question[0]
-	domain := util.ExtractDomain(question)
+	name := util.ExtractDomain(question)
+	domain := name
 
 	for len(domain) > 0 {
 		if err := ctx.Err(); err != nil {
 			return true, nil, fmt.Errorf("context cancelled during custom DNS resolution: %w", err)
 		}
 
-		entries, found := r.entriesFor(view, domain)
+		var (
+			entries config.CustomDNSEntries
+			found   bool
+		)
+
+		// a wildcard holds the names below domain, but not domain itself
+		if domain != name {
+			entries, found = r.entriesFor(view, customDNSWildcard+domain)
+		}
+
+		if !found {
+			entries, found = r.entriesFor(view, domain)
+		}
 
 		if found {
 			// The name exists: should the query go on to the next resolver, for an
