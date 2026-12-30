@@ -1045,6 +1045,10 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 		return err
 	}
 
+	if err := cfg.Conditional.validate(); err != nil {
+		return err
+	}
+
 	if err := cfg.Caching.validate(); err != nil {
 		return err
 	}

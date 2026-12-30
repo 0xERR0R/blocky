@@ -8,10 +8,10 @@ import (
 )
 
 // clientIndex pre-classifies the identifiers of a per-client setting
-// (blocking.clientGroupsBlock, customDNS.clientMapping) once at config load so
-// per-query resolution avoids re-parsing CIDRs and re-lowercasing identifiers
-// on every request (see PERFORMANCE.md, finding #8). It is immutable after
-// construction.
+// (blocking.clientGroupsBlock, customDNS.clientMapping, conditional.clientMapping)
+// once at config load so per-query resolution avoids re-parsing CIDRs and
+// re-lowercasing identifiers on every request (see PERFORMANCE.md, finding #8).
+// It is immutable after construction.
 type clientIndex[T any] struct {
 	// byID maps an exact, already-lowercased identifier (IP literal, FQDN, literal
 	// client name or "default") to its value. Used for exact ClientIP, "default"

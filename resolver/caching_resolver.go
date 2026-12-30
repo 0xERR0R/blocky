@@ -77,6 +77,9 @@ type CachingResolver struct {
 	upstreams *UpstreamTreeResolver
 	views     map[string]string
 
+	// conditional says which requests go to an upstream of their client alone: they pass the cache
+	conditional *ConditionalUpstreamResolver
+
 	compiledExclusions []*regexp.Regexp
 }
 
@@ -291,7 +294,7 @@ func (r *CachingResolver) Resolve(ctx context.Context, request *model.Request) (
 		return &model.Response{Res: msg, RType: model.ResponseTypeCUSTOMDNS, Reason: "invalid question count"}, nil
 	}
 
-	if !r.IsEnabled() || !r.isRequestCacheable(request) {
+	if !r.IsEnabled() || !r.isRequestCacheable(request) || r.conditional.mapsForClient(request) {
 		logger.Debug("skip cache")
 
 		return r.next.Resolve(ctx, request)
