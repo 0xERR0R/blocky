@@ -157,7 +157,7 @@ func (r *DNS64Resolver) withoutExcludedAAAA(response *model.Response, logger *lo
 	}
 
 	filtered := *response
-	filtered.Res = response.Res.Copy()
+	filtered.Res = util.CopyMsg(response.Res)
 	filtered.Res.Answer = slices.DeleteFunc(filtered.Res.Answer, func(rr dns.RR) bool {
 		if aaaa, ok := rr.(*dns.AAAA); ok && r.isInExclusionSet(aaaa.AAAA) {
 			logger.Debugf("AAAA record %s is in exclusion set", aaaa.AAAA)
@@ -225,7 +225,7 @@ func (r *DNS64Resolver) synthesizeFromA(
 		// Preserve the denial, including any alias chain to the nonexistent name.
 		// Only the ID and question belong to the original AAAA transaction.
 		failure := *aResponse
-		failure.Res = aResponse.Res.Copy()
+		failure.Res = util.CopyMsg(aResponse.Res)
 		failure.Res.Id = originalRequest.Req.Id
 		failure.Res.Question = originalRequest.Req.Question
 		if failure.Res.Rcode == dns.RcodeNameError && failure.Reason == "" {
