@@ -38,7 +38,7 @@ func rewriteRequest(
 			originalNames[rewrittenFQDN] = nameOriginal
 
 			if rewritten == nil {
-				rewritten = request.Copy()
+				rewritten = util.CopyMsg(request)
 			}
 
 			rewritten.Question[i].Name = rewrittenFQDN
