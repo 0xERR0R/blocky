@@ -776,7 +776,7 @@ func (s *Server) startupStepDone(ctx context.Context) {
 
 	s.startupPending--
 	if s.startupPending == 0 && !s.stopped && ctx.Err() == nil {
-		log.ServerStarted()
+		log.ServerStarted(ctx)
 	}
 }
 
@@ -864,7 +864,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	}
 
 	s.stopped = true
-	log.StoppingServer()
+	log.StoppingServer(ctx)
 
 	// Cancel every DNS startup context first: a listener whose bind is still
 	// being retried has no socket to close, and cancelling the context makes

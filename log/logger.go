@@ -119,29 +119,29 @@ func PrefixedLog(prefix string) *logrus.Entry {
 }
 
 // ServerStarted logs service readiness at Info regardless of the configured level.
-func ServerStarted() {
-	serverLifecycle("Server started")
+func ServerStarted(ctx context.Context) {
+	serverLifecycle(ctx, "Server started")
 }
 
 // StoppingServer logs the start of shutdown at Info regardless of the configured level.
-func StoppingServer() {
-	serverLifecycle("Stopping server")
+func StoppingServer(ctx context.Context) {
+	serverLifecycle(ctx, "Stopping server")
 }
 
 type lifecycleKey struct{}
 
-func serverLifecycle(message string) {
+func serverLifecycle(ctx context.Context, message string) {
 	entry := PrefixedLog("server")
 	level := entry.Logger.GetLevel()
 	if level >= logrus.InfoLevel {
-		entry.Info(message)
+		entry.WithContext(ctx).Info(message)
 
 		return
 	}
 
 	// Pass the level check for this entry alone. Generic Log neither exits
 	// nor panics, even when the configured threshold is Fatal or Panic.
-	ctx := context.WithValue(context.Background(), lifecycleKey{}, true)
+	ctx = context.WithValue(ctx, lifecycleKey{}, true)
 	entry.WithContext(ctx).Log(level, message)
 }
 

@@ -30,10 +30,10 @@ var _ = Describe("Logger", func() {
 			logger.SetFormatter(&logrus.JSONFormatter{DisableTimestamp: true})
 		})
 
-		DescribeTable("renders one Info entry without extra fields", func(level logrus.Level) {
+		DescribeTable("renders one Info entry without extra fields", func(ctx context.Context, level logrus.Level) {
 			logger.SetLevel(level)
 
-			ServerStarted()
+			ServerStarted(ctx)
 			PrefixedLog("server").Info("ordinary")
 
 			Expect(out.String()).Should(MatchJSON(`{"level":"info","prefix":"server","msg":"Server started"}`))
@@ -43,6 +43,18 @@ var _ = Describe("Logger", func() {
 			Entry("at Error", logrus.ErrorLevel),
 			Entry("at Fatal", logrus.FatalLevel),
 			Entry("at Panic", logrus.PanicLevel),
+		)
+
+		DescribeTable("preserves fields from the caller", func(ctx context.Context, level logrus.Level) {
+			logger.SetLevel(level)
+			ctx = CtxWithFields(ctx, logrus.Fields{"instance": "test"})
+
+			StoppingServer(ctx)
+
+			Expect(out.String()).Should(MatchJSON(`{"level":"info","prefix":"server","msg":"Stopping server","instance":"test"}`))
+		},
+			Entry("at Info", logrus.InfoLevel),
+			Entry("at Warn", logrus.WarnLevel),
 		)
 
 		It("keeps the severity of ordinary warnings and errors", func() {
@@ -57,11 +69,11 @@ var _ = Describe("Logger", func() {
 			Expect(out.String()).Should(MatchJSON(`{"level":"error","prefix":"server","msg":"error"}`))
 		})
 
-		It("sends the shutdown message to syslog at Info", func() {
+		It("sends the shutdown message to syslog at Info", func(ctx context.Context) {
 			logger.SetLevel(logrus.ErrorLevel)
 			logger.SetFormatter(levelFormatter{syslogFormatter{}})
 
-			StoppingServer()
+			StoppingServer(ctx)
 
 			level, line := splitLevel(out.Bytes())
 			Expect(level).Should(Equal(logrus.InfoLevel))
