@@ -78,8 +78,8 @@ func (s *Server) processDohJSON(rw http.ResponseWriter, req *http.Request, body 
 		return
 	}
 
-	fqdn := dns.Fqdn(name)
-	if strings.TrimSpace(name) == "" || !validDNSName(fqdn) {
+	fqdn, ok := dnsJSONName(name)
+	if !ok {
 		http.Error(rw, "invalid DNS name", http.StatusBadRequest)
 
 		return
@@ -89,16 +89,23 @@ func (s *Server) processDohJSON(rw http.ResponseWriter, req *http.Request, body 
 	s.resolveDohMessage(rw, req, msg, jsonMsgWriter{rw: rw})
 }
 
-func validDNSName(fqdn string) bool {
-	if _, ok := dns.IsDomainName(fqdn); !ok || !utf8.ValidString(fqdn) {
-		return false
+func dnsJSONName(name string) (string, bool) {
+	fqdn := dns.Fqdn(name)
+	if _, ok := dns.IsDomainName(fqdn); !ok || !utf8.ValidString(name) || strings.TrimSpace(name) == "" {
+		return "", false
 	}
 
 	// The 255-octet limit includes the terminating root label.
 	var wire [255]byte
-	_, err := dns.PackDomainName(fqdn, wire[:], 0, nil, false)
+	n, err := dns.PackDomainName(fqdn, wire[:], 0, nil, false)
+	if err != nil {
+		return "", false
+	}
 
-	return err == nil
+	// Use the same spelling for escaped labels as an unpacked upstream reply.
+	fqdn, _, err = dns.UnpackDomainName(wire[:n], 0)
+
+	return fqdn, err == nil
 }
 
 // dnsJSONQuery returns type zero for a malformed query. Only an omitted type defaults to A.
@@ -208,7 +215,7 @@ func (w jsonMsgWriter) WriteMsg(msg *dns.Msg) error {
 			Name: dns.Fqdn(h.Name),
 			Type: h.Rrtype,
 			TTL:  h.Ttl,
-			Data: strings.TrimPrefix(rr.String(), h.String()),
+			Data: dnsJSONData(rr),
 		}
 	}
 
@@ -218,4 +225,13 @@ func (w jsonMsgWriter) WriteMsg(msg *dns.Msg) error {
 	}
 
 	return writeDohResponse(w.rw, msg, dnsJSONContentType, body)
+}
+
+func dnsJSONData(rr dns.RR) string {
+	// NULL.String prefixes the entire record with a comment marker.
+	if null, ok := rr.(*dns.NULL); ok {
+		return null.Data
+	}
+
+	return strings.TrimPrefix(rr.String(), rr.Header().String())
 }

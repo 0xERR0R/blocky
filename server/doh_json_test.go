@@ -70,14 +70,33 @@ var _ = Describe("JSON over DoH", Label("issue-2189"), func() {
 		}`, status, qtype, records)))
 	}
 
-	It("answers a name-only GET with A records in order and the minimum TTL", func() {
-		answer := ask(http.MethodGet, "/dns-query?name=www.example.net", jsonType, "", "")
-		expectJSON(answer, 0, 1, `[
-			{"name":"www.example.net.","type":5,"TTL":300,"data":"target.example.net."},
-			{"name":"target.example.net.","type":1,"TTL":60,"data":"192.0.2.1"}
-		]`)
-		Expect(answer).Should(HaveHTTPHeaderWithValue(cacheControlHeader, "max-age=60"))
-		Expect(upstream.GetCallCount()).Should(Equal(1))
+	DescribeTable("answers a name-only query with records in order and the minimum TTL",
+		func(method, path, contentType, body string) {
+			answer := ask(method, path, jsonType, contentType, body)
+			expectJSON(answer, 0, 1, `[
+				{"name":"www.example.net.","type":5,"TTL":300,"data":"target.example.net."},
+				{"name":"target.example.net.","type":1,"TTL":60,"data":"192.0.2.1"}
+			]`)
+			Expect(answer).Should(HaveHTTPHeaderWithValue(cacheControlHeader, "max-age=60"))
+			Expect(upstream.GetCallCount()).Should(Equal(1))
+		},
+		Entry("GET", http.MethodGet, "/dns-query?name=www.example.net", "", ""),
+		Entry("GET with decimal escapes", http.MethodGet, "/dns-query?name=%5C119ww.example.net", "", ""),
+		Entry("POST with decimal escapes", http.MethodPost, "/dns-query", jsonType, `{"name":"\\119ww.example.net"}`),
+	)
+
+	Context("NULL records", func() {
+		BeforeEach(func() {
+			upstream.WithAnswerMsg(&dns.Msg{Answer: []dns.RR{&dns.NULL{
+				Hdr:  dns.RR_Header{Name: "www.example.net.", Rrtype: dns.TypeNULL, Class: dns.ClassINET, Ttl: 90},
+				Data: ";payload",
+			}}})
+		})
+
+		It("returns only the payload, preserving its leading semicolon", func() {
+			answer := ask(http.MethodGet, "/dns-query?name=www.example.net&type=NULL", jsonType, "", "")
+			expectJSON(answer, 0, 10, `[{"name":"www.example.net.","type":10,"TTL":90,"data":";payload"}]`)
+		})
 	})
 
 	Context("AAAA questions", func() {
