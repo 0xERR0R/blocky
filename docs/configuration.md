@@ -333,6 +333,9 @@ The logic determining what group a client belongs to follows a strict order: IP,
 
 If a client matches multiple client name or CIDR groups, a warning is logged and the first found group is used.
 
+The [cache](#caching) gives a client only what the upstreams of its own group answered. Groups with the same upstreams,
+in the same order, share what is kept for them.
+
 ### Upstream connection timeout
 
 Blocky will wait 2 seconds (default value) for the response from the external upstream DNS server. You can change this
@@ -1210,6 +1213,10 @@ values are maintained by domain owners, server administrators etc. Blocky caches
 in own cache in order to avoid repeated requests. This reduces the DNS traffic and increases the network speed, since
 blocky can serve the result immediately from the cache.
 
+An answer is kept for the upstreams that gave it. With several [upstream groups](#upstream-groups), a name that
+clients of groups with different upstreams ask for has an entry for each of these, and `caching.maxItemsCount` limits
+the entries of all groups together.
+
 With following parameters you can tune the caching behavior:
 
 !!! warning
@@ -1221,7 +1228,7 @@ With following parameters you can tune the caching behavior:
 | caching.minTime               | duration format | no        | 0 (use TTL)   | How long a response must be cached (min value). If <=0, use response's TTL, if >0 use this value, if TTL is smaller. Not used for a response whose answer or authority section has DNSSEC signatures (RRSIG records, which [DNSSEC validation](#dnssec-validation) requests with every query): such a response is cached for no longer than the smallest TTL of the records of these two sections, each signature counted with no more than the TTL that its zone signed and the time until it expires                                                                                                                                                                                                                                                                                            |
 | caching.maxTime               | duration format | no        | 0 (use TTL)   | How long a response must be cached (max value). If <0, do not cache responses. If 0, use TTL. If > 0, use this value, if TTL is greater                                                                                                                                                                                                                                                                        |
 | caching.maxItemsCount         | int             | no        | 0 (unlimited) | Max number of cache entries (responses) to be kept in cache (soft limit). Default (0): unlimited. Useful on systems with limited amount of RAM.                                                                                                                                                                                                                                                                |
-| caching.prefetching           | bool            | no        | false         | if true, blocky will preload DNS results for often used queries (default: names queried more than 5 times in a 2 hour time window). Results in cache will be loaded again on their expire (TTL). This improves the response time for often used queries, but significantly increases external traffic. It is recommended to increase "minTime" to reduce the number of prefetch queries to external resolvers. With more than the `default` [upstream group](#upstream-groups) nothing is preloaded: a preload has no client, and the cache does not keep which group gave an answer. Blocky warns of it at start; `blocky_prefetches_total` and `blocky_prefetch_hits_total` stay at 0, and the names are still counted (`blocky_prefetch_domain_name_cache_entries`). |
+| caching.prefetching           | bool            | no        | false         | if true, blocky will preload DNS results for often used queries (default: names queried more than 5 times in a 2 hour time window). Results in cache will be loaded again on their expire (TTL). This improves the response time for often used queries, but significantly increases external traffic. It is recommended to increase "minTime" to reduce the number of prefetch queries to external resolvers. With several [upstream groups](#upstream-groups), a result is loaded again from the upstreams that gave it. |
 | caching.prefetchExpires       | duration format | no        | 2h            | Prefetch track time window                                                                                                                                                                                                                                                                                                                                                                                     |
 | caching.prefetchThreshold     | int             | no        | 5             | Name queries threshold for prefetch                                                                                                                                                                                                                                                                                                                                                                            |
 | caching.prefetchMaxItemsCount | int             | no        | 0 (unlimited) | Max number of domains to be kept in cache for prefetching (soft limit). Default (0): unlimited. Useful on systems with limited amount of RAM.                                                                                                                                                                                                                                                                  |
@@ -1245,6 +1252,17 @@ With following parameters you can tune the caching behavior:
 
 Blocky can synchronize its cache and blocking state between multiple instances through redis.
 Synchronization is disabled if no address is configured.
+
+An instance gives its clients what another instance keeps only where both ask the same upstreams: the cached answers
+of an [upstream group](#upstream-groups) are shared with the groups of other instances that have the same upstreams,
+in the same order and with the same [strategy](#upstream-strategy), whatever these groups are called. Blocky compares
+the upstreams as they are configured. An upstream that is configured by a host name, or by an address that every
+instance has itself (such as `127.0.0.1`), can be another server for each instance, and its answers are shared all the
+same.
+
+When the upstreams of a group change, what Redis has from the upstreams of before is no longer given, and expires
+there. The entries in Redis are in a form of blocky's own that can change with its version: instances of different
+versions may not share their cached answers.
 
 | Parameter                | Type            | Mandatory | Default value | Description                                                         |
 | ------------------------ | --------------- | --------- | ------------- | ------------------------------------------------------------------- |

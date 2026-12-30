@@ -107,4 +107,8 @@ type Request struct {
 	HasLocalRecords bool
 	// FromHTTP says that the query came over HTTP, by DoH or the API, and not to a DNS listener
 	FromHTTP bool
+	// UpstreamGroup is the upstream group that the request goes to where there are several. The
+	// resolver of the groups writes it when it is first asked for the group of the request, and
+	// the cache names the group of a reload with it, which has no client.
+	UpstreamGroup string
 }

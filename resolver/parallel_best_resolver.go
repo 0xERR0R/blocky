@@ -205,7 +205,7 @@ func (r *ParallelBestResolver) Resolve(ctx context.Context, request *model.Reque
 		if len(resolvers) > 1 {
 			// Packing mutates EDNS records, and a losing upstream may outlive Resolve.
 			clone := *request
-			clone.Req = request.Req.Copy()
+			clone.Req = util.CopyMsg(request.Req)
 			upstreamRequest = &clone
 		}
 

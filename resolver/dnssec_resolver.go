@@ -268,7 +268,7 @@ func (r *DNSSECResolver) answer(
 // the same before and after the query went down. The key is empty for a message that cannot be
 // packed: the cache neither answers nor keeps its query.
 func failureCacheKey(request *model.Request, view string, subnet *dns.EDNS0_SUBNET) string {
-	query := request.Req.Copy()
+	query := util.CopyMsg(request.Req)
 	query.Id = 0
 
 	for i := range query.Question {
