@@ -1,0 +1,221 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/0xERR0R/blocky/util"
+	"github.com/miekg/dns"
+)
+
+const dnsJSONContentType = "application/dns-json"
+
+// Only an explicit preference for JSON changes the default wire format.
+func prefersDNSJSON(accept []string) bool {
+	var jsonQuality, binaryQuality float64
+
+	for _, field := range accept {
+		for field != "" {
+			var item string
+			item, field = cutMediaRange(field)
+			mediaType, params, err := mime.ParseMediaType(item)
+			if err != nil {
+				continue
+			}
+
+			quality := 1.0
+			if q, ok := params["q"]; ok {
+				quality, err = strconv.ParseFloat(q, 64)
+				if err != nil || !(quality > 0 && quality <= 1) {
+					continue
+				}
+			}
+
+			switch mediaType {
+			case dnsJSONContentType:
+				jsonQuality = max(jsonQuality, quality)
+			case dnsContentType:
+				binaryQuality = max(binaryQuality, quality)
+			}
+		}
+	}
+
+	return jsonQuality > binaryQuality
+}
+
+// A comma inside a quoted media parameter belongs to that parameter.
+func cutMediaRange(field string) (string, string) {
+	quoted := false
+	for i := 0; i < len(field); i++ {
+		switch field[i] {
+		case '"':
+			quoted = !quoted
+		case '\\':
+			if quoted {
+				i++
+			}
+		case ',':
+			if !quoted {
+				return field[:i], field[i+1:]
+			}
+		}
+	}
+
+	return field, ""
+}
+
+func (s *Server) processDohJSON(rw http.ResponseWriter, req *http.Request, body []byte) {
+	name, code := dnsJSONQuery(req, body)
+	if _, known := dns.TypeToString[code]; !known || code == 0 {
+		http.Error(rw, "invalid DNS question", http.StatusBadRequest)
+
+		return
+	}
+
+	fqdn := dns.Fqdn(name)
+	if strings.TrimSpace(name) == "" || !validDNSName(fqdn) {
+		http.Error(rw, "invalid DNS name", http.StatusBadRequest)
+
+		return
+	}
+
+	msg := util.NewMsgWithQuestion(fqdn, dns.Type(code))
+	s.resolveDohMessage(rw, req, msg, jsonMsgWriter{rw: rw})
+}
+
+func validDNSName(fqdn string) bool {
+	if _, ok := dns.IsDomainName(fqdn); !ok || !utf8.ValidString(fqdn) {
+		return false
+	}
+
+	// The 255-octet limit includes the terminating root label.
+	var wire [255]byte
+	_, err := dns.PackDomainName(fqdn, wire[:], 0, nil, false)
+
+	return err == nil
+}
+
+// dnsJSONQuery returns type zero for a malformed query. Only an omitted type defaults to A.
+func dnsJSONQuery(req *http.Request, body []byte) (string, uint16) {
+	if req.Method == http.MethodGet {
+		params, err := url.ParseQuery(req.URL.RawQuery)
+		if err != nil {
+			return "", 0
+		}
+		if !params.Has("type") {
+			return params.Get("name"), dns.TypeA
+		}
+
+		return params.Get("name"), dnsJSONType(params.Get("type"))
+	}
+
+	// Unmarshal would silently replace invalid bytes in the requested name.
+	if !utf8.Valid(body) {
+		return "", 0
+	}
+
+	var query struct {
+		Name string          `json:"name"`
+		Type json.RawMessage `json:"type"`
+	}
+	if err := json.Unmarshal(body, &query); err != nil {
+		return "", 0
+	}
+	if query.Type == nil {
+		return query.Name, dns.TypeA
+	}
+
+	var code uint16
+	if query.Type[0] == '"' {
+		var value string
+		if err := json.Unmarshal(query.Type, &value); err != nil {
+			return "", 0
+		}
+
+		code = dnsJSONType(value)
+	} else if err := json.Unmarshal(query.Type, &code); err != nil {
+		return "", 0
+	}
+
+	return query.Name, code
+}
+
+func dnsJSONType(value string) uint16 {
+	if code, ok := dns.StringToType[strings.ToUpper(value)]; ok {
+		return code
+	}
+
+	code, err := strconv.ParseUint(value, 10, 16)
+	if err != nil {
+		return 0
+	}
+
+	return uint16(code)
+}
+
+type jsonMsgWriter struct {
+	rw http.ResponseWriter
+}
+
+type dnsJSONQuestion struct {
+	Name string `json:"name"`
+	Type uint16 `json:"type"`
+}
+
+type dnsJSONAnswer struct {
+	Name string `json:"name"`
+	Type uint16 `json:"type"`
+	TTL  uint32 `json:"TTL"`
+	Data string `json:"data"`
+}
+
+type dnsJSONResponse struct {
+	Status   int               `json:"Status"`
+	TC       bool              `json:"TC"`
+	RD       bool              `json:"RD"`
+	RA       bool              `json:"RA"`
+	AD       bool              `json:"AD"`
+	CD       bool              `json:"CD"`
+	Question []dnsJSONQuestion `json:"Question"`
+	Answer   []dnsJSONAnswer   `json:"Answer"`
+}
+
+func (w jsonMsgWriter) WriteMsg(msg *dns.Msg) error {
+	reply := dnsJSONResponse{
+		Status:   msg.Rcode,
+		TC:       msg.Truncated,
+		RD:       msg.RecursionDesired,
+		RA:       msg.RecursionAvailable,
+		AD:       msg.AuthenticatedData,
+		CD:       msg.CheckingDisabled,
+		Question: make([]dnsJSONQuestion, len(msg.Question)),
+		Answer:   make([]dnsJSONAnswer, len(msg.Answer)),
+	}
+
+	for i, q := range msg.Question {
+		reply.Question[i] = dnsJSONQuestion{Name: dns.Fqdn(q.Name), Type: q.Qtype}
+	}
+
+	for i, rr := range msg.Answer {
+		h := rr.Header()
+		reply.Answer[i] = dnsJSONAnswer{
+			Name: dns.Fqdn(h.Name),
+			Type: h.Rrtype,
+			TTL:  h.Ttl,
+			Data: strings.TrimPrefix(rr.String(), h.String()),
+		}
+	}
+
+	body, err := json.Marshal(reply)
+	if err != nil {
+		return fmt.Errorf("failed to marshal JSON DoH response: %w", err)
+	}
+
+	return writeDohResponse(w.rw, msg, dnsJSONContentType, body)
+}
