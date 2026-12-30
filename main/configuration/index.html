@@ -4099,6 +4099,8 @@ specific resolver configuration is available.</p>
 </ul>
 <p>The logic determining what group a client belongs to follows a strict order: IP, client name, <abbr title="Classless Inter-Domain Routing">CIDR</abbr></p>
 <p>If a client matches multiple client name or <abbr title="Classless Inter-Domain Routing">CIDR</abbr> groups, a warning is logged and the first found group is used.</p>
+<p>The <a href="#caching">cache</a> gives a client only what the upstreams of its own group answered. Groups with the same upstreams,
+in the same order, share what is kept for them.</p>
 <h3 id="upstream-connection-timeout">Upstream connection timeout</h3>
 <p>Blocky will wait 2 seconds (default value) for the response from the external upstream <abbr title="Domain Name System">DNS</abbr> server. You can change this
 value by setting the <code>timeout</code> configuration parameter (in <strong><abbr title="Example: &quot;300ms&quot;, &quot;1.5h&quot; or &quot;2h45m&quot;. Valid time units are &quot;ns&quot;, &quot;us&quot;, &quot;ms&quot;, &quot;s&quot;, &quot;m&quot;, &quot;h&quot;.">duration format</abbr></strong>).</p>
@@ -4977,6 +4979,9 @@ record may still be present in the additional section for EDNS0 queries.</p>
 values are maintained by domain owners, server administrators etc. Blocky caches the answers from all resolved queries
 in own cache in order to avoid repeated requests. This reduces the <abbr title="Domain Name System">DNS</abbr> traffic and increases the network speed, since
 blocky can serve the result immediately from the cache.</p>
+<p>An answer is kept for the upstreams that gave it. With several <a href="#upstream-groups">upstream groups</a>, a name that
+clients of groups with different upstreams ask for has an entry for each of these, and <code>caching.maxItemsCount</code> limits
+the entries of all groups together.</p>
 <p>With following parameters you can tune the caching behavior:</p>
 <div class="admonition warning">
 <p class="admonition-title">Warning</p>
@@ -5019,7 +5024,7 @@ blocky can serve the result immediately from the cache.</p>
 <td>bool</td>
 <td>no</td>
 <td>false</td>
-<td>if true, blocky will preload <abbr title="Domain Name System">DNS</abbr> results for often used queries (default: names queried more than 5 times in a 2 hour time window). Results in cache will be loaded again on their expire (<abbr title="Time-To-Live">TTL</abbr>). This improves the response time for often used queries, but significantly increases external traffic. It is recommended to increase "minTime" to reduce the number of prefetch queries to external resolvers. With more than the <code>default</code> <a href="#upstream-groups">upstream group</a> nothing is preloaded: a preload has no client, and the cache does not keep which group gave an answer. Blocky warns of it at start; <code>blocky_prefetches_total</code> and <code>blocky_prefetch_hits_total</code> stay at 0, and the names are still counted (<code>blocky_prefetch_domain_name_cache_entries</code>).</td>
+<td>if true, blocky will preload <abbr title="Domain Name System">DNS</abbr> results for often used queries (default: names queried more than 5 times in a 2 hour time window). Results in cache will be loaded again on their expire (<abbr title="Time-To-Live">TTL</abbr>). This improves the response time for often used queries, but significantly increases external traffic. It is recommended to increase "minTime" to reduce the number of prefetch queries to external resolvers. With several <a href="#upstream-groups">upstream groups</a>, a result is loaded again from the upstreams that gave it.</td>
 </tr>
 <tr>
 <td>caching.prefetchExpires</td>
@@ -5073,6 +5078,15 @@ blocky can serve the result immediately from the cache.</p>
 <h2 id="redis">Redis</h2>
 <p>Blocky can synchronize its cache and blocking state between multiple instances through redis.
 Synchronization is disabled if no address is configured.</p>
+<p>An instance gives its clients what another instance keeps only where both ask the same upstreams: the cached answers
+of an <a href="#upstream-groups">upstream group</a> are shared with the groups of other instances that have the same upstreams,
+in the same order and with the same <a href="#upstream-strategy">strategy</a>, whatever these groups are called. Blocky compares
+the upstreams as they are configured. An upstream that is configured by a host name, or by an address that every
+instance has itself (such as <code>127.0.0.1</code>), can be another server for each instance, and its answers are shared all the
+same.</p>
+<p>When the upstreams of a group change, what Redis has from the upstreams of before is no longer given, and expires
+there. The entries in Redis are in a form of blocky's own that can change with its version: instances of different
+versions may not share their cached answers.</p>
 <table>
 <thead>
 <tr>
