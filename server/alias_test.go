@@ -25,7 +25,7 @@ var _ = Describe("A customDNS alias whose target an upstream resolves, with ecs.
 	newConfig := func() *config.Config {
 		upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
 			if request.Question[0].Name == target {
-				forTarget.Store(request.Copy())
+				forTarget.Store(util.CopyMsg(request))
 			}
 
 			address := "203.0.113.1"

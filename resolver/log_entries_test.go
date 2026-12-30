@@ -66,7 +66,7 @@ var _ = Describe("Log entries of a query", func() {
 		cfg := config.Caching{}
 		Expect(defaults.Set(&cfg)).Should(Succeed())
 
-		sut, err := NewCachingResolver(ctx, cfg, config.DNSSEC{}, config.ECS{}, nil)
+		sut, err := NewCachingResolver(ctx, cfg, config.DNSSEC{}, config.ECS{}, config.Upstreams{}, nil, nil)
 		Expect(err).Should(Succeed())
 
 		sut.Next(next)
@@ -141,7 +141,7 @@ var _ = Describe("Log entries of a query", func() {
 		sut := newCaching()
 
 		malformed := []byte{1, 2, 3}
-		sut.resultCache.Put(util.GenerateCacheKey(A, "example.com"), &malformed, time.Minute)
+		sut.resultCache.Put(ownKey(newRequest("example.com.", A).Req.Question[0], answerKind), &malformed, time.Minute)
 
 		Expect(sut.Resolve(ctx, newRequest("example.com.", A))).
 			Should(BeDNSRecord("example.com.", A, autoAnswerIPv4.String()))
