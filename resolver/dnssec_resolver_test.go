@@ -874,7 +874,7 @@ var _ = Describe("DNSSECResolver", func() {
 
 					asked++
 
-					return &model.Response{Res: reply.Copy(), RType: model.ResponseTypeRESOLVED}, nil
+					return &model.Response{Res: util.CopyMsg(reply), RType: model.ResponseTypeRESOLVED}, nil
 				}
 
 				// The cache answers the second query, and the reply is validated again
@@ -1012,7 +1012,7 @@ var _ = Describe("DNSSECResolver", func() {
 						return nil, errors.New("i/o timeout")
 					}
 
-					return &model.Response{Res: reply.Copy(), RType: model.ResponseTypeRESOLVED}, nil
+					return &model.Response{Res: util.CopyMsg(reply), RType: model.ResponseTypeRESOLVED}, nil
 				}
 			})
 
@@ -1553,7 +1553,7 @@ var _ = Describe("DNSSECResolver", func() {
 					replies = []*dns.Msg{{Answer: answer()}}
 
 					// The cache holds a failure of another query, the one for the name with RD clear
-					other := &model.Request{Req: request.Req.Copy()}
+					other := &model.Request{Req: util.CopyMsg(request.Req)}
 					other.Req.RecursionDesired = false
 					sut.failureCache.Put(failureCacheKey(other, "", nil), failure, failureMemory)
 
@@ -1766,7 +1766,7 @@ var _ = Describe("DNSSECResolver", func() {
 
 					asked[dns.TypeAAAA]++
 
-					return &model.Response{Res: noData.Copy(), RType: model.ResponseTypeRESOLVED}, nil
+					return &model.Response{Res: util.CopyMsg(noData), RType: model.ResponseTypeRESOLVED}, nil
 				}
 
 				for range 3 {
@@ -1819,7 +1819,7 @@ var _ = Describe("DNSSECResolver", func() {
 
 						asked[dns.TypeAAAA]++
 
-						return &model.Response{Res: noData.Copy(), RType: model.ResponseTypeRESOLVED}, nil
+						return &model.Response{Res: util.CopyMsg(noData), RType: model.ResponseTypeRESOLVED}, nil
 					}
 				})
 
