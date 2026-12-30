@@ -638,7 +638,7 @@ func aliasReply(query *dns.Msg, cname *dns.CNAME, target *dns.Msg) *dns.Msg {
 	// Any other reply for the target is the reply for the alias, with the CNAME in front of its
 	// answer: NXDOMAIN for a target that does not exist (RFC 2308 §2.1). AD is clear, as the
 	// CNAME is not signed (RFC 4035 §3.2.3).
-	reply := target.Copy()
+	reply := util.CopyMsg(target)
 	reply.Id = query.Id
 	reply.Question = slices.Clone(query.Question)
 	reply.AuthenticatedData = false

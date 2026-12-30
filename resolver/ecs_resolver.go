@@ -108,7 +108,7 @@ func (r *ECSResolver) Resolve(ctx context.Context, request *model.Request) (*mod
 		// The query goes on as a copy. The request stays as the client sent it: a resolver above
 		// that asks again with it (DNSSEC, DNS64) then gets the same subnet for its query.
 		sent := *request
-		sent.Req = request.Req.Copy()
+		sent.Req = util.CopyMsg(request.Req)
 		request = &sent
 
 		if subnet == nil {
@@ -218,7 +218,7 @@ func sentTo(query *dns.Msg, to net.IP) *dns.Msg {
 		return query
 	}
 
-	sent := query.Copy()
+	sent := util.CopyMsg(query)
 	util.SetEdns0Option(sent, withoutAddress(to))
 
 	return sent
