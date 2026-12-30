@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -76,9 +78,15 @@ var _ = Describe("Optional Redis recovery", func() {
 		query("cache-unavailable.example.com.")
 		Expect(redisServer.StartAddr(address)).Should(Succeed())
 		query("cache-recovered.example.com.")
-		key := "blocky:cache:" + util.GenerateCacheKey(dns.Type(dns.TypeA), "cache-recovered.example.com")
+		// the key of an answer ends with the name of its query
+		kept := func() []string {
+			return slices.DeleteFunc(redisServer.Keys(), func(key string) bool {
+				return !strings.HasPrefix(key, "blocky:cache:") || !strings.HasSuffix(key, "cache-recovered.example.com")
+			})
+		}
 		Eventually(func(g Gomega) {
-			packed, err := redisServer.Get(key)
+			g.Expect(kept()).Should(HaveLen(1))
+			packed, err := redisServer.Get(kept()[0])
 			g.Expect(err).Should(Succeed())
 			response := new(dns.Msg)
 			g.Expect(response.Unpack([]byte(packed))).Should(Succeed())

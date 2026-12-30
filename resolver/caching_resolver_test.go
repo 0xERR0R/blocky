@@ -25,6 +25,19 @@ import (
 	"github.com/stretchr/testify/mock"
 )
 
+// keyIn returns the key that a cache of the upstream groups of cfg has for what is of kind for a
+// query for question that group answers
+func keyIn(cfg config.Upstreams, group string, question dns.Question, kind string) string {
+	views, _ := newUpstreamViews(cfg)
+
+	return cacheKey(views[group], question, kind)
+}
+
+// ownKey returns that key in a cache without upstream groups, as most specs make theirs
+func ownKey(question dns.Question, kind string) string {
+	return keyIn(config.Upstreams{}, upstreamDefaultCfgName, question, kind)
+}
+
 var _ = Describe("CachingResolver", func() {
 	var (
 		sut        *CachingResolver
@@ -58,7 +71,7 @@ var _ = Describe("CachingResolver", func() {
 		ctx, cancelFn = context.WithCancel(context.Background())
 		DeferCleanup(cancelFn)
 
-		sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, nil)
+		sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, config.Upstreams{}, nil, nil)
 		m = &mockResolver{}
 		cacheMock = cache.NewMockExpiringCache[[]byte](GinkgoT())
 		m.On("Resolve", mock.Anything).Return(&Response{Res: mockAnswer}, nil)
@@ -129,7 +142,7 @@ var _ = Describe("CachingResolver", func() {
 				Expect(res.Res.Ns[0].Header().Ttl).To(Equal(uint32(10)))
 				Expect(sig.Hdr.Ttl).To(Equal(uint32(90)))
 
-				packed, ttl := sut.reloadCacheEntry(ctx, util.GenerateCacheKey(A, "example.com"))
+				packed, ttl := sut.reloadCacheEntry(ctx, ownKey(newRequest("example.com.", A).Req.Question[0], answerKind))
 				Expect(ttl).To(Equal(10 * time.Second))
 				Expect(packed).NotTo(BeNil())
 				var refreshed dns.Msg
@@ -163,7 +176,7 @@ var _ = Describe("CachingResolver", func() {
 				sut.resultCache = cacheMock
 				cacheMock.On("Get", mock.Anything).Return((*[]byte)(nil), time.Duration(0)).Once()
 				Expect(sut.Resolve(ctx, newRequest("example.com.", A))).To(HaveResponseType(ResponseTypeRESOLVED))
-				packed, ttl := sut.reloadCacheEntry(ctx, util.GenerateCacheKey(A, "example.com"))
+				packed, ttl := sut.reloadCacheEntry(ctx, ownKey(newRequest("example.com.", A).Req.Question[0], answerKind))
 				Expect(packed).To(BeNil())
 				Expect(ttl).To(BeZero())
 			})
@@ -291,7 +304,7 @@ var _ = Describe("CachingResolver", func() {
 					}
 
 					// reloadCacheEntry is the ReloadFn the prefetching cache invokes on expiry.
-					_, ttl := sut.reloadCacheEntry(ctx, util.GenerateCacheKey(A, "example.com."))
+					_, ttl := sut.reloadCacheEntry(ctx, ownKey(newRequest("example.com.", A).Req.Question[0], answerKind))
 
 					Expect(reloadReqHadDO).Should(BeTrue(), "prefetch reload must set the DO bit")
 					Expect(ttl).Should(BeNumerically(">", 0))
@@ -306,7 +319,7 @@ var _ = Describe("CachingResolver", func() {
 					return &Response{Res: mockAnswer, RType: ResponseTypeRESOLVED}, nil
 				}
 
-				_, ttl := sut.reloadCacheEntry(ctx, util.GenerateCacheKey(A, "example.com."))
+				_, ttl := sut.reloadCacheEntry(ctx, ownKey(newRequest("example.com.", A).Req.Question[0], answerKind))
 
 				Expect(reloadReqHadEdns).Should(BeFalse(),
 					"without dnssec.validate, prefetch reloads must stay EDNS-free as before")
@@ -1238,11 +1251,7 @@ var _ = Describe("CachingResolver", func() {
 	})
 
 	Describe("reloadCacheEntry (prefetch reload)", func() {
-		var cacheKey string
-
-		BeforeEach(func() {
-			cacheKey = util.GenerateCacheKey(dns.Type(dns.TypeA), "example.com")
-		})
+		key := ownKey(newRequest("example.com.", A).Req.Question[0], answerKind)
 
 		When("the reloaded response contains EDNS0 OPT records", func() {
 			BeforeEach(func() {
@@ -1255,7 +1264,7 @@ var _ = Describe("CachingResolver", func() {
 			})
 
 			It("strips the OPT records from the stored value", func() {
-				packed, ttl := sut.reloadCacheEntry(ctx, cacheKey)
+				packed, ttl := sut.reloadCacheEntry(ctx, key)
 				Expect(packed).ShouldNot(BeNil())
 				Expect(ttl).Should(BeNumerically(">", 0))
 
@@ -1272,7 +1281,7 @@ var _ = Describe("CachingResolver", func() {
 			})
 
 			It("returns the packed value and TTL", func() {
-				packed, ttl := sut.reloadCacheEntry(ctx, cacheKey)
+				packed, ttl := sut.reloadCacheEntry(ctx, key)
 				Expect(packed).ShouldNot(BeNil())
 				Expect(ttl).Should(BeNumerically(">", 0))
 
@@ -1282,8 +1291,23 @@ var _ = Describe("CachingResolver", func() {
 			})
 		})
 
+		others := config.Upstreams{Groups: config.UpstreamGroups{upstreamDefaultCfgName: {{Host: "192.0.2.1"}}}}
+
+		DescribeTable("reloads nothing that its upstreams did not answer",
+			func(key string) {
+				packed, ttl := sut.reloadCacheEntry(ctx, key)
+				Expect(packed).Should(BeNil())
+				Expect(ttl).Should(BeZero())
+				m.AssertNotCalled(GinkgoT(), "Resolve", mock.Anything)
+			},
+			Entry("an answer of other upstreams",
+				keyIn(others, upstreamDefaultCfgName, newRequest("example.com.", A).Req.Question[0], answerKind)),
+			Entry("an entry of an older version", "\x00\x01example.com"),
+			Entry("an entry that ends with its type", key[:viewLength+typeLength]),
+		)
+
 		When("the client of a query chooses its upstream group", func() {
-			It("reloads nothing: a reload has no client, and would bring the answer of the default group", func() {
+			It("reloads an answer from the upstreams of a group that it is from", func() {
 				byDefault := NewMockUDPUpstreamServer().WithAnswerRR("example.com. 123 IN A 192.0.2.1")
 				ofClient := NewMockUDPUpstreamServer().WithAnswerRR("example.com. 123 IN A 192.0.2.2")
 
@@ -1295,17 +1319,23 @@ var _ = Describe("CachingResolver", func() {
 
 				tree, err := NewUpstreamTreeResolver(ctx, upstreams, systemResolverBootstrap)
 				Expect(err).Should(Succeed())
+
+				sut, err = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, upstreams, tree, nil)
+				Expect(err).Should(Succeed())
 				sut.Next(tree)
 
-				Expect(sut.Resolve(ctx, newRequestWithClient("example.com.", A, "192.0.2.77"))).
-					Should(BeDNSRecord("example.com.", A, "192.0.2.2"))
+				request := newRequestWithClient("example.com.", A, "192.0.2.77")
+				Expect(sut.Resolve(ctx, request)).Should(BeDNSRecord("example.com.", A, "192.0.2.2"))
 
-				asked := byDefault.GetCallCount()
+				for group, address := range map[string]string{upstreamDefaultCfgName: "192.0.2.1", "192.0.2.77": "192.0.2.2"} {
+					packed, ttl := sut.reloadCacheEntry(ctx, keyIn(upstreams, group, request.Req.Question[0], answerKind))
+					Expect(packed).ShouldNot(BeNil())
+					Expect(ttl).Should(BeNumerically(">", 0))
 
-				packed, ttl := sut.reloadCacheEntry(ctx, cacheKey)
-				Expect(packed).Should(BeNil())
-				Expect(ttl).Should(BeZero())
-				Expect(byDefault.GetCallCount()).Should(Equal(asked))
+					msg := new(dns.Msg)
+					Expect(msg.Unpack(*packed)).Should(Succeed())
+					Expect(msg.Answer[0].(*dns.A).A.String()).Should(Equal(address), group)
+				}
 			})
 		})
 
@@ -1318,7 +1348,7 @@ var _ = Describe("CachingResolver", func() {
 				logger, hook := log.NewMockEntry()
 				logCtx, _ := log.NewCtx(ctx, logger)
 
-				packed, ttl := sut.reloadCacheEntry(logCtx, cacheKey)
+				packed, ttl := sut.reloadCacheEntry(logCtx, key)
 				Expect(packed).Should(BeNil())
 				Expect(ttl).Should(BeZero())
 				Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring("can't prefetch")))
@@ -1332,7 +1362,7 @@ var _ = Describe("CachingResolver", func() {
 			})
 
 			It("is not cached or published (matches putInCache's isResponseCacheable gate)", func() {
-				packed, ttl := sut.reloadCacheEntry(ctx, cacheKey)
+				packed, ttl := sut.reloadCacheEntry(ctx, key)
 				Expect(packed).Should(BeNil())
 				Expect(ttl).Should(BeZero())
 			})
@@ -1345,7 +1375,7 @@ var _ = Describe("CachingResolver", func() {
 			})
 
 			It("is not cached or published (matches putInCache's isResponseCacheable gate)", func() {
-				packed, ttl := sut.reloadCacheEntry(ctx, cacheKey)
+				packed, ttl := sut.reloadCacheEntry(ctx, key)
 				Expect(packed).Should(BeNil())
 				Expect(ttl).Should(BeZero())
 			})
@@ -1358,7 +1388,7 @@ var _ = Describe("CachingResolver", func() {
 			})
 
 			It("is not cached or published (matches putInCache's isResponseCacheable gate)", func() {
-				packed, ttl := sut.reloadCacheEntry(ctx, cacheKey)
+				packed, ttl := sut.reloadCacheEntry(ctx, key)
 				Expect(packed).Should(BeNil())
 				Expect(ttl).Should(BeZero())
 			})
@@ -1371,7 +1401,7 @@ var _ = Describe("CachingResolver", func() {
 			})
 
 			It("clamps the TTL baked into the packed value, not just the returned TTL", func() {
-				packed, ttl := sut.reloadCacheEntry(ctx, cacheKey)
+				packed, ttl := sut.reloadCacheEntry(ctx, key)
 				Expect(packed).ShouldNot(BeNil())
 				Expect(ttl).Should(Equal(time.Minute))
 
@@ -1476,7 +1506,7 @@ var _ = Describe("CachingResolver", func() {
 			below := NewECSResolver(ecs)
 			below.Next(m)
 
-			sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, ecs, nil)
+			sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, ecs, config.Upstreams{}, nil, nil)
 			sut.Next(below)
 		}
 
@@ -1713,7 +1743,7 @@ var _ = Describe("CachingResolver", func() {
 			Expect(sut.Resolve(ctx, from("192.0.2.1"))).Should(answered("192.0.2.0"))
 
 			// the answer now ends 0.9 s after a full second
-			key := subnetKey(from("192.0.2.1").Req.Question[0], "1/24/192.0.2.0")
+			key := ownKey(from("192.0.2.1").Req.Question[0], "1/24/192.0.2.0")
 			val, _ := sut.resultCache.Get(key)
 			Expect(val).ShouldNot(BeNil())
 
@@ -1756,7 +1786,7 @@ var _ = Describe("CachingResolver", func() {
 
 			for _, address := range []string{"198.51.100.0", "203.0.113.0"} {
 				request := withSubnet(address, 24)
-				key := subnetKey(request.Req.Question[0], subnetName(util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)))
+				key := ownKey(request.Req.Question[0], subnetName(util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)))
 				Expect(sut.subnets.note(key, &forAll, time.Minute)).Should(BeTrue())
 			}
 
@@ -1929,7 +1959,7 @@ var _ = Describe("CachingResolver", func() {
 			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
 
 			// another instance, with a cache above its own as the Redis cache is one
-			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24},
+			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24}, config.Upstreams{}, nil,
 				func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
 					return &putRecorder{ExpiringCache: inner, keys: &sent}, nil
 				})
@@ -1938,7 +1968,7 @@ var _ = Describe("CachingResolver", func() {
 
 			Expect(other.Resolve(ctx, from("192.0.2.1"))).Should(answered("192.0.2.0"))
 
-			key := subnetKey(from("192.0.2.1").Req.Question[0], "1/24/192.0.2.0")
+			key := ownKey(from("192.0.2.1").Req.Question[0], "1/24/192.0.2.0")
 			Expect(sent).Should(Equal([]string{key}))
 
 			// what the Redis cache does with an entry that it receives
@@ -1957,7 +1987,7 @@ var _ = Describe("CachingResolver", func() {
 
 			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
 
-			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24},
+			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24}, config.Upstreams{}, nil,
 				func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
 					return &putRecorder{ExpiringCache: inner, keys: &sent}, nil
 				})
@@ -1991,13 +2021,13 @@ var _ = Describe("CachingResolver", func() {
 				func(ecs config.ECS, scope int) {
 					chain(ecs, scope, dns.RcodeSuccess)
 
-					val, ttl := sut.reloadCacheEntry(ctx, subnetKey(question, subnetName(subnet)))
+					val, ttl := sut.reloadCacheEntry(ctx, ownKey(question, subnetName(subnet)))
 					Expect(val).ShouldNot(BeNil())
 					Expect(ttl).Should(BeNumerically(">", 0))
 					Expect(m.Calls).Should(HaveLen(1))
 
 					// what the prefetching cache does with the answer of a reload
-					sut.resultCache.Put(subnetKey(question, subnetName(subnet)), val, ttl)
+					sut.resultCache.Put(ownKey(question, subnetName(subnet)), val, ttl)
 
 					Expect(sut.Resolve(ctx, from("192.0.2.1"))).Should(cached("192.0.2.0"))
 
@@ -2017,7 +2047,7 @@ var _ = Describe("CachingResolver", func() {
 				chain(config.ECS{Forward: true}, noOption, dns.RcodeSuccess)
 
 				for _, c := range [][2]string{{"0.0.0.0", "0.0.0.0"}, {"::", "192.0.2.6"}} {
-					key := subnetKey(question, subnetName(util.GetEdns0Option[*dns.EDNS0_SUBNET](withSubnet(c[0], 0).Req)))
+					key := ownKey(question, subnetName(util.GetEdns0Option[*dns.EDNS0_SUBNET](withSubnet(c[0], 0).Req)))
 
 					val, ttl := sut.reloadCacheEntry(ctx, key)
 					Expect(val).ShouldNot(BeNil(), c[0])
@@ -2035,7 +2065,7 @@ var _ = Describe("CachingResolver", func() {
 
 				lifetime = 0
 
-				val, ttl := sut.reloadCacheEntry(ctx, subnetKey(question, subnetName(subnet)))
+				val, ttl := sut.reloadCacheEntry(ctx, ownKey(question, subnetName(subnet)))
 				Expect(val).Should(BeNil())
 				Expect(ttl).Should(BeZero())
 				Expect(m.Calls).Should(HaveLen(1))
@@ -2043,7 +2073,7 @@ var _ = Describe("CachingResolver", func() {
 
 			// With ecs.forward a client names any subnet, also one that an upstream group is for:
 			// its address is not that of the client, whose group answered
-			It("does not ask the upstream group of the subnet's address in the place of the client's", func() {
+			It("asks the upstream group that the answer is from, not that of the subnet's address", func() {
 				group := func(address string) *MockUDPUpstreamServer {
 					return NewMockUDPUpstreamServer().WithAnswerFn(func(query *dns.Msg) *dns.Msg {
 						res, err := util.NewMsgWithAnswer(name, 300, A, address)
@@ -2072,7 +2102,7 @@ var _ = Describe("CachingResolver", func() {
 				below := NewECSResolver(ecs)
 				below.Next(tree)
 
-				sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, ecs, nil)
+				sut, _ = NewCachingResolver(ctx, sutConfig, sutDNSSEC, ecs, upstreams, tree, nil)
 				sut.Next(below)
 
 				// a client of the default group, whose option names the network of the other group
@@ -2088,10 +2118,16 @@ var _ = Describe("CachingResolver", func() {
 				asked := ofSubnet.GetCallCount()
 				forwarded := util.GetEdns0Option[*dns.EDNS0_SUBNET](request().Req)
 
-				val, ttl := sut.reloadCacheEntry(ctx, subnetKey(question, subnetName(forwarded)))
-				Expect(val).Should(BeNil())
-				Expect(ttl).Should(BeZero())
+				key := keyIn(upstreams, upstreamDefaultCfgName, question, subnetName(forwarded))
+
+				val, ttl := sut.reloadCacheEntry(ctx, key)
+				Expect(val).ShouldNot(BeNil())
+				Expect(ttl).Should(BeNumerically(">", 0))
 				Expect(ofSubnet.GetCallCount()).Should(Equal(asked))
+
+				reloaded := new(dns.Msg)
+				Expect(reloaded.Unpack(*val)).Should(Succeed())
+				Expect(reloaded.Answer[0].(*dns.A).A.String()).Should(Equal("192.0.2.1"))
 
 				Expect(sut.Resolve(ctx, request())).Should(cached("192.0.2.1"))
 			})
@@ -2105,10 +2141,10 @@ var _ = Describe("CachingResolver", func() {
 					Expect(ttl).Should(BeZero())
 					Expect(m.Calls).Should(BeEmpty())
 				},
-				Entry("the index of a name", config.ECS{IPv4Mask: 24}, subnetKey(question, "")),
+				Entry("the index of a name", config.ECS{IPv4Mask: 24}, ownKey(question, indexKind)),
 				Entry("a subnet that the ECS settings send for no client",
-					config.ECS{IPv4Mask: 16}, subnetKey(question, subnetName(subnet))),
-				Entry("something that names no subnet", config.ECS{IPv4Mask: 24}, subnetKey(question, "1/24/")),
+					config.ECS{IPv4Mask: 16}, ownKey(question, subnetName(subnet))),
+				Entry("something that names no subnet", config.ECS{IPv4Mask: 24}, ownKey(question, "1/24/")),
 			)
 		})
 	})
@@ -2122,7 +2158,7 @@ var _ = Describe("CachingResolver", func() {
 			sutConfig = config.Caching{Exclude: exclude}
 			mockAnswer, _ = util.NewMsgWithAnswer(domain, 1000, A, "10.0.0.1")
 			request = newRequest(domain, A)
-			sut, _ = NewCachingResolver(ctx, sutConfig, config.DNSSEC{}, config.ECS{}, nil)
+			sut, _ = NewCachingResolver(ctx, sutConfig, config.DNSSEC{}, config.ECS{}, config.Upstreams{}, nil, nil)
 			m.On("Resolve", mock.Anything, mock.Anything).Return(&Response{Res: mockAnswer}, nil)
 			cacheMock.On("Get", mock.Anything).Maybe().Return((*[]byte)(nil), 10*time.Second)
 			cacheMock.On("Put", mock.Anything, mock.Anything, mock.Anything).Maybe().Return()
@@ -2132,7 +2168,7 @@ var _ = Describe("CachingResolver", func() {
 
 		When("Exclude settings are wrong", func() {
 			It("should fail", func() {
-				_, err := NewCachingResolver(ctx, config.Caching{Exclude: []string{"/[]/"}}, config.DNSSEC{}, config.ECS{}, nil)
+				_, err := NewCachingResolver(ctx, config.Caching{Exclude: []string{"/[]/"}}, config.DNSSEC{}, config.ECS{}, config.Upstreams{}, nil, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("cache exclusion configuration '/[]/' fail because"))
 			})
@@ -2140,7 +2176,7 @@ var _ = Describe("CachingResolver", func() {
 
 		When("Exclude settings are wrong because of missing slashes", func() {
 			It("should fail", func() {
-				_, err := NewCachingResolver(ctx, config.Caching{Exclude: []string{"lan"}}, config.DNSSEC{}, config.ECS{}, nil)
+				_, err := NewCachingResolver(ctx, config.Caching{Exclude: []string{"lan"}}, config.DNSSEC{}, config.ECS{}, config.Upstreams{}, nil, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("cache exclusion configuration 'lan' fail because of missing slashes"))
 			})
@@ -2229,12 +2265,12 @@ var _ = Describe("CachingResolver", func() {
 					cache.RedisOptions[[]byte]{Prefix: "test:", Channel: channel})
 			}
 
-			sut, err = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, share)
+			sut, err = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, config.Upstreams{}, nil, share)
 			Expect(err).Should(Succeed())
 			sut.Next(m)
 
 			// The other instance publishes no sizes, as both would publish on the bus of this process
-			other, err := newCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, share, false)
+			other, err := newCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, config.Upstreams{}, nil, share, false)
 			Expect(err).Should(Succeed())
 			other.Next(m)
 

@@ -17,10 +17,6 @@ import (
 )
 
 const (
-	// forSubnets begins the name in the key of what is kept for the queries that go to the
-	// upstream with an ECS option, and ends the name of a subnet in it. No name has a zero octet.
-	forSubnets = "\x00"
-
 	// subnetsKept is the number of client subnets of one address family whose answers are kept
 	// for a name and a type (RFC 7871 §11.3, which gives no number). A further one is not kept.
 	subnetsKept = 100
@@ -112,12 +108,6 @@ func subnetOf(name string) *dns.EDNS0_SUBNET {
 	return option
 }
 
-// subnetKey returns the key of the answer to a query for question that went to the upstream
-// with the client subnet of that name, or of the index of the name and type without one
-func subnetKey(question dns.Question, subnet string) string {
-	return util.GenerateCacheKey(dns.Type(question.Qtype), forSubnets+subnet+forSubnets+util.ExtractDomain(question))
-}
-
 // holds reports whether the answer to a query with the option from, whose reply had scope, is
 // one for a query with the option asked too, or without one if asked is nil: for all clients
 // without an ECS option in the reply (RFC 7871 §7.3), else for the network at the scope (§7.3.1).
@@ -169,10 +159,12 @@ func (c *subnetCache) subnetsOf(key string) (kept []keptSubnet) {
 	return kept
 }
 
-// keptFor returns the answer that is kept for a query for question with the option asked: the
-// one to a query with that very subnet, or else the one for the longest network that holds the
-// subnet (RFC 7871 §7.3.2), with the option of its reply (see told). See holds for asked nil.
-func (r *CachingResolver) keptFor(logger *logrus.Entry, question dns.Question, asked *dns.EDNS0_SUBNET,
+// keptFor returns the answer of the upstreams of view that is kept for a query for question with
+// the option asked: the one to a query with that very subnet, or else the one for the longest
+// network that holds the subnet (RFC 7871 §7.3.2), with the option of its reply (see told). See
+// holds for asked nil.
+func (r *CachingResolver) keptFor(
+	logger *logrus.Entry, view string, question dns.Question, asked *dns.EDNS0_SUBNET,
 ) (*dns.Msg, time.Duration) {
 	type candidate struct {
 		from *dns.EDNS0_SUBNET
@@ -189,12 +181,12 @@ func (r *CachingResolver) keptFor(logger *logrus.Entry, question dns.Question, a
 	if asked != nil {
 		own = subnetName(asked)
 
-		if res, ttl := r.keptUnder(logger, question, asked, asked); res != nil {
+		if res, ttl := r.keptUnder(logger, view, question, asked, asked); res != nil {
 			return res, ttl
 		}
 	}
 
-	for _, entry := range r.subnets.subnetsOf(subnetKey(question, "")) {
+	for _, entry := range r.subnets.subnetsOf(cacheKey(view, question, indexKind)) {
 		from := subnetOf(entry.subnet)
 		if from == nil || entry.subnet == own || !holds(from, entry.scope, asked) {
 			continue
@@ -206,7 +198,7 @@ func (r *CachingResolver) keptFor(logger *logrus.Entry, question dns.Question, a
 	slices.SortStableFunc(candidates, func(a, b candidate) int { return cmp.Compare(b.rank, a.rank) })
 
 	for _, c := range candidates {
-		if res, ttl := r.keptUnder(logger, question, c.from, asked); res != nil {
+		if res, ttl := r.keptUnder(logger, view, question, c.from, asked); res != nil {
 			return res, ttl
 		}
 	}
@@ -217,9 +209,10 @@ func (r *CachingResolver) keptFor(logger *logrus.Entry, question dns.Question, a
 // keptUnder returns the answer that is kept for the queries with the option from, as the reply
 // to a query with the option asked: with asked and its scope as the option. It returns none if
 // that answer is not one for such a query (see holds).
-func (r *CachingResolver) keptUnder(logger *logrus.Entry, question dns.Question, from, asked *dns.EDNS0_SUBNET,
+func (r *CachingResolver) keptUnder(
+	logger *logrus.Entry, view string, question dns.Question, from, asked *dns.EDNS0_SUBNET,
 ) (*dns.Msg, time.Duration) {
-	res, ttl := r.kept(logger, question, subnetKey(question, subnetName(from)))
+	res, ttl := r.kept(logger, question, cacheKey(view, question, subnetName(from)))
 
 	// the answer says itself what it is for: the index may be that of another answer
 	if res == nil || !holds(from, scopeOf(res), asked) {
@@ -327,10 +320,8 @@ func withoutScope(asked *dns.EDNS0_SUBNET, res *dns.Msg) {
 // to a query with one: val, which is kept for ttl. It reports false if val is not to be kept:
 // the index has subnetsKept other subnets of the address family (RFC 7871 §11.3).
 func (c *subnetCache) note(key string, val *[]byte, ttl time.Duration) bool {
-	qType, name := util.ExtractCacheKey(key)
-
-	subnet, domain, found := strings.Cut(strings.TrimPrefix(name, forSubnets), forSubnets)
-	if !strings.HasPrefix(name, forSubnets) || !found || subnet == "" {
+	view, question, subnet, ok := splitKey(key)
+	if !ok || subnet == answerKind || subnet == indexKind {
 		return true
 	}
 
@@ -342,7 +333,7 @@ func (c *subnetCache) note(key string, val *[]byte, ttl time.Duration) bool {
 	// the answer says itself what it is for
 	entry := keptSubnet{subnet: subnet, scope: scopeOf(res), expires: time.Now().Add(ttl).UnixMilli()}
 
-	indexKey := util.GenerateCacheKey(qType, forSubnets+forSubnets+domain)
+	indexKey := cacheKey(view, question, indexKind)
 
 	c.index.Lock()
 	defer c.index.Unlock()
