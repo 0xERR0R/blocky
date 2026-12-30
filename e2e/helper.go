@@ -131,6 +131,13 @@ func getContainerHostPort(ctx context.Context, c testcontainers.Container, p str
 	return host, res.Port(), err
 }
 
+// expectOnlyStartupLog checks a running container without allowing unexpected output.
+func expectOnlyStartupLog(ctx context.Context, c testcontainers.Container) {
+	GinkgoHelper()
+
+	Expect(getContainerLogs(ctx, c)).Should(ConsistOf(ContainSubstring("INFO server: Server started")))
+}
+
 // getContainerLogs returns the logs of the given container.
 func getContainerLogs(ctx context.Context, c testcontainers.Container) (lines []string, err error) {
 	if r, err := c.Logs(ctx); err == nil {
