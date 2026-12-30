@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"mime"
@@ -18,7 +19,7 @@ const dnsJSONContentType = "application/dns-json"
 
 // Only an explicit preference for JSON changes the default wire format.
 func prefersDNSJSON(accept []string) bool {
-	var jsonQuality, binaryQuality float64
+	qualities := make(map[string]float64)
 
 	for _, field := range accept {
 		for field != "" {
@@ -32,21 +33,26 @@ func prefersDNSJSON(accept []string) bool {
 			quality := 1.0
 			if q, ok := params["q"]; ok {
 				quality, err = strconv.ParseFloat(q, 64)
-				if err != nil || !(quality > 0 && quality <= 1) {
+				if err != nil || !(quality >= 0 && quality <= 1) {
 					continue
 				}
 			}
 
 			switch mediaType {
-			case dnsJSONContentType:
-				jsonQuality = max(jsonQuality, quality)
-			case dnsContentType:
-				binaryQuality = max(binaryQuality, quality)
+			case dnsJSONContentType, dnsContentType, "application/*", "*/*":
+				qualities[mediaType] = max(qualities[mediaType], quality)
 			}
 		}
 	}
 
-	return jsonQuality > binaryQuality
+	// The most specific range sets the binary quality, even when it is zero.
+	for _, mediaType := range []string{dnsContentType, "application/*", "*/*"} {
+		if quality, ok := qualities[mediaType]; ok {
+			return qualities[dnsJSONContentType] > quality
+		}
+	}
+
+	return qualities[dnsJSONContentType] > 0
 }
 
 // A comma inside a quoted media parameter belongs to that parameter.
@@ -85,6 +91,8 @@ func (s *Server) processDohJSON(rw http.ResponseWriter, req *http.Request, body 
 		return
 	}
 
+	// JSON ignores the unsupported do and cd parameters and requests neither AD nor DO.
+	// normalizeResponse clears AD even for validated answers and echoes the unset CD bit.
 	msg := util.NewMsgWithQuestion(fqdn, dns.Type(code))
 	s.resolveDohMessage(rw, req, msg, jsonMsgWriter{rw: rw})
 }
@@ -194,6 +202,11 @@ type dnsJSONResponse struct {
 }
 
 func (w jsonMsgWriter) WriteMsg(msg *dns.Msg) error {
+	// As with binary DoH, let handleReq send SERVFAIL if any section fails to pack.
+	if _, err := msg.Pack(); err != nil {
+		return fmt.Errorf("failed to pack DNS message for JSON DoH response: %w", err)
+	}
+
 	reply := dnsJSONResponse{
 		Status:   msg.Rcode,
 		TC:       msg.Truncated,
@@ -228,10 +241,21 @@ func (w jsonMsgWriter) WriteMsg(msg *dns.Msg) error {
 }
 
 func dnsJSONData(rr dns.RR) string {
-	// NULL.String prefixes the entire record with a comment marker.
-	if null, ok := rr.(*dns.NULL); ok {
-		return null.Data
+	var hexData string
+	switch record := rr.(type) {
+	case *dns.NULL:
+		// Raw NULL bytes may be invalid UTF-8, which JSON would silently replace.
+		hexData = hex.EncodeToString([]byte(record.Data))
+	case *dns.RFC3597:
+		// String uses a numeric CLASS/TYPE header that differs from Header().String().
+		hexData = record.Rdata
+	default:
+		return strings.TrimPrefix(rr.String(), rr.Header().String())
 	}
 
-	return strings.TrimPrefix(rr.String(), rr.Header().String())
+	if hexData == "" {
+		return `\# 0`
+	}
+
+	return fmt.Sprintf(`\# %d %s`, len(hexData)/2, hexData)
 }

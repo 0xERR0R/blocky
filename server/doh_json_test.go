@@ -85,17 +85,58 @@ var _ = Describe("JSON over DoH", Label("issue-2189"), func() {
 		Entry("POST with decimal escapes", http.MethodPost, "/dns-query", jsonType, `{"name":"\\119ww.example.net"}`),
 	)
 
+	Context("DNSSEC flags", func() {
+		BeforeEach(func() {
+			upstream.WithAnswerFn(func(q *dns.Msg) *dns.Msg {
+				Expect(q.AuthenticatedData).Should(BeFalse())
+				Expect(q.CheckingDisabled).Should(BeFalse())
+				Expect(q.IsEdns0() != nil && q.IsEdns0().Do()).Should(BeFalse())
+
+				return &dns.Msg{AuthenticatedData: true}
+			})
+		})
+
+		DescribeTable("leaves AD and CD clear even if the upstream sets AD", func(params string) {
+			answer := ask(http.MethodGet, "/dns-query?name=www.example.net"+params, jsonType, "", "")
+			expectJSON(answer, dns.RcodeSuccess, 1, "[]")
+			Expect(upstream.GetCallCount()).Should(Equal(1))
+		},
+			Entry("without DNSSEC parameters", ""),
+			Entry("with unsupported do and cd parameters", "&do=1&cd=1"),
+		)
+	})
+
 	Context("NULL records", func() {
 		BeforeEach(func() {
-			upstream.WithAnswerMsg(&dns.Msg{Answer: []dns.RR{&dns.NULL{
-				Hdr:  dns.RR_Header{Name: "www.example.net.", Rrtype: dns.TypeNULL, Class: dns.ClassINET, Ttl: 90},
-				Data: ";payload",
+			h := dns.RR_Header{Name: "www.example.net.", Rrtype: dns.TypeNULL, Class: dns.ClassINET, Ttl: 90}
+			upstream.WithAnswerMsg(&dns.Msg{Answer: []dns.RR{
+				&dns.NULL{Hdr: h, Data: ";payload"},
+				&dns.NULL{Hdr: h, Data: "\xff\x00\x80"},
+				&dns.NULL{Hdr: h},
+			}})
+		})
+
+		It("preserves ASCII, binary and empty payloads as RFC 3597 data", func() {
+			answer := ask(http.MethodGet, "/dns-query?name=www.example.net&type=NULL", jsonType, "", "")
+			expectJSON(answer, 0, 10, `[
+				{"name":"www.example.net.","type":10,"TTL":90,"data":"\\# 8 3b7061796c6f6164"},
+				{"name":"www.example.net.","type":10,"TTL":90,"data":"\\# 3 ff0080"},
+				{"name":"www.example.net.","type":10,"TTL":90,"data":"\\# 0"}
+			]`)
+		})
+	})
+
+	Context("unknown record types", func() {
+		BeforeEach(func() {
+			upstream.WithAnswerMsg(&dns.Msg{Answer: []dns.RR{&dns.RFC3597{
+				Hdr:   dns.RR_Header{Name: "www.example.net.", Rrtype: 65000, Class: dns.ClassINET, Ttl: 60},
+				Rdata: "ff00",
 			}}})
 		})
 
-		It("returns only the payload, preserving its leading semicolon", func() {
-			answer := ask(http.MethodGet, "/dns-query?name=www.example.net&type=NULL", jsonType, "", "")
-			expectJSON(answer, 0, 10, `[{"name":"www.example.net.","type":10,"TTL":90,"data":";payload"}]`)
+		It("returns only the RFC 3597 data without the CLASS and TYPE header", func() {
+			answer := ask(http.MethodGet, "/dns-query?name=www.example.net&type=ANY", jsonType, "", "")
+			expectJSON(answer, 0, 255, `[{"name":"www.example.net.","type":65000,"TTL":60,"data":"\\# 2 ff00"}]`)
 		})
 	})
 
@@ -258,6 +299,11 @@ var _ = Describe("JSON over DoH", Label("issue-2189"), func() {
 			Entry("JSON disabled", "application/dns-json;q=0", dnsContentType),
 			Entry("binary wins a tie", "application/dns-json, application/dns-message", dnsContentType),
 			Entry("higher binary quality", "application/dns-json;q=0.5, application/dns-message", dnsContentType),
+			Entry("higher wildcard quality", "application/dns-json;q=0.5, */*;q=1", dnsContentType),
+			Entry("higher JSON quality than wildcard", "*/*;q=0.2, application/dns-json;q=0.5", jsonType),
+			Entry("more specific binary quality", "application/dns-json;q=0.5, */*;q=1, application/dns-message;q=0", jsonType),
+			Entry("higher application wildcard quality", "application/dns-json;q=0.5, application/*;q=0.8", dnsContentType),
+			Entry("more specific application wildcard", "application/dns-json;q=0.5, application/*;q=0.1, */*;q=1", jsonType),
 			Entry("higher JSON quality", "application/dns-message;q=0.5, Application/DNS-JSON;q=0.8", jsonType),
 		)
 
@@ -270,6 +316,8 @@ var _ = Describe("JSON over DoH", Label("issue-2189"), func() {
 
 		It("keeps binary validation and unsupported media errors", func() {
 			Expect(ask(http.MethodGet, "/dns-query?name=www.example.net", "", "", "")).
+				Should(HaveHTTPStatus(http.StatusBadRequest))
+			Expect(ask(http.MethodGet, "/dns-query?name=www.example.net&type=A", "", "", "")).
 				Should(HaveHTTPStatus(http.StatusBadRequest))
 			Expect(ask(http.MethodGet, "/dns-query?dns=!", "*/*", "", "")).
 				Should(HaveHTTPStatus(http.StatusBadRequest))
