@@ -2,7 +2,9 @@ package resolver
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -182,6 +184,9 @@ var _ = Describe("HostsFileResolver", func() {
 					"8.8.4.5 public.lan",
 					"192.168.179.5 a.home.arpa b.room.home.arpa",
 					"192.168.179.6 a.home.arpa",
+					"192.168.180.5 c.lan d.lan",
+					"192.168.180.6 c.lan",
+					"192.168.180.6 d.lan",
 				)
 
 				sutConfig.Sources = config.NewBytesSources(tmpFile.Path)
@@ -205,6 +210,7 @@ var _ = Describe("HostsFileResolver", func() {
 				Entry("of no address", "177.168.192.in-addr.arpa.", false),
 				Entry("of an alias whose host a later entry replaced", "room.home.arpa.", true),
 				Entry("the reverse name of that alias's address", "5.179.168.192.in-addr.arpa.", true),
+				Entry("the reverse name of an address whose names later entries replaced", "5.180.168.192.in-addr.arpa.", false),
 			)
 		})
 
@@ -489,6 +495,121 @@ var _ = Describe("HostsFileResolver", func() {
 		It("returns the hostname and its aliases for a known IPv6 address", func() {
 			Expect(sut.LookupReverse(net.ParseIP("faaf:faaf:faaf:faaf::1"))).
 				Should(ConsistOf("ipv6host", "ipv6host.local.lan"))
+		})
+
+		When("several lines have the same IP", func() {
+			BeforeEach(func() {
+				tmpFile = tmpDir.CreateStringFile("hosts-same-ip.txt",
+					"192.168.178.10 nas.lan nas",
+					"192.168.178.10 media.lan",
+					"192.168.178.10 Backup.lan nas",
+					"192.168.178.11 scan.lan",
+				)
+
+				sutConfig.Sources = config.NewBytesSources(tmpFile.Path)
+			})
+
+			It("returns the names of all lines", func() {
+				Expect(sut.LookupReverse(net.ParseIP("192.168.178.10"))).
+					Should(Equal([]string{"nas.lan", "nas", "media.lan", "backup.lan"}))
+				Expect(sut.LookupReverse(net.ParseIP("192.168.178.11"))).
+					Should(Equal([]string{"scan.lan"}))
+			})
+		})
+
+		When("a name is on lines for several IPs", func() {
+			BeforeEach(func() {
+				tmpFile = tmpDir.CreateStringFile("hosts-same-name.txt",
+					"192.168.178.10 nas.lan files",
+					"192.168.178.10 media.lan",
+					// replaces the host above
+					"192.168.178.11 media.lan",
+					// replaces the alias above
+					"192.168.178.12 scan.lan files",
+					// a host goes before an alias, also before a later one
+					"192.168.178.13 printer.lan",
+					"192.168.178.14 office.lan printer.lan",
+					"192.168.178.15 old.lan cam.lan",
+					"192.168.178.16 old.lan",
+					"192.168.178.17 cam.lan",
+					"fd00::10 nas.lan",
+				)
+
+				sutConfig.Sources = config.NewBytesSources(tmpFile.Path)
+			})
+
+			It("returns it only for the IP that it resolves to", func() {
+				for ip, names := range map[string][]string{
+					"192.168.178.10": {"nas.lan"},
+					"192.168.178.11": {"media.lan"},
+					"192.168.178.12": {"scan.lan", "files"},
+					"192.168.178.13": {"printer.lan"},
+					"192.168.178.14": {"office.lan"},
+					"192.168.178.15": nil,
+					"192.168.178.16": {"old.lan"},
+					"192.168.178.17": {"cam.lan"},
+					"fd00::10":       {"nas.lan"},
+				} {
+					Expect(sut.LookupReverse(net.ParseIP(ip))).Should(Equal(names), ip)
+
+					qType := A
+					if net.ParseIP(ip).To4() == nil {
+						qType = AAAA
+					}
+
+					for _, name := range names {
+						Expect(sut.Resolve(ctx, newRequest(name+".", qType))).
+							Should(BeDNSRecord(name+".", qType, ip))
+					}
+				}
+			})
+		})
+
+		When("an IP has more than 100 names", func() {
+			hostNames := func(count int) []string {
+				names := make([]string, count)
+				for i := range names {
+					names[i] = fmt.Sprintf("host%d.lan", i)
+				}
+
+				return names
+			}
+
+			BeforeEach(func() {
+				tmpFile = tmpDir.CreateStringFile("hosts-many-names.txt",
+					"192.168.178.10 "+strings.Join(hostNames(150), " "),
+					"192.168.178.12 "+strings.Join(hostNames(99), ".b ")+".b",
+					"192.168.178.12 host0.lan.b host99.lan.b host100.lan.b",
+					"192.168.178.13 "+strings.Join(hostNames(100), ".c ")+".c",
+					"192.168.178.13 nas.lan",
+					"192.168.178.14 "+strings.Join(hostNames(100), ".c ")+".c",
+					"0.0.0.0 "+strings.Join(hostNames(200), ".ads\n0.0.0.0 ")+".ads",
+				)
+
+				sutConfig.Sources = config.NewBytesSources(tmpFile.Path)
+			})
+
+			It("returns the first 100 unique names", func() {
+				By("a block list with a line per name", func() {
+					names := sut.LookupReverse(net.IPv4zero)
+					Expect(names).Should(HaveLen(100))
+					Expect(names[0]).Should(Equal("host0.lan.ads"))
+				})
+
+				By("one line with many aliases", func() {
+					Expect(sut.LookupReverse(net.ParseIP("192.168.178.10"))).Should(Equal(hostNames(100)))
+				})
+
+				By("a line that crosses the limit and repeats a name", func() {
+					names := sut.LookupReverse(net.ParseIP("192.168.178.12"))
+					Expect(names).Should(HaveLen(100))
+					Expect(names[99]).Should(Equal("host99.lan.b"))
+				})
+
+				By("names that later lines replaced do not count", func() {
+					Expect(sut.LookupReverse(net.ParseIP("192.168.178.13"))).Should(Equal([]string{"nas.lan"}))
+				})
+			})
 		})
 
 		It("returns nil for an unknown IP", func() {

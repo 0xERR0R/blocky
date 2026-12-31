@@ -469,6 +469,8 @@ const (
 	QueryLogFieldQuestion QueryLogField = "question"
 	// QueryLogFieldDuration is a QueryLogField of type duration.
 	QueryLogFieldDuration QueryLogField = "duration"
+	// QueryLogFieldTransport is a QueryLogField of type transport.
+	QueryLogFieldTransport QueryLogField = "transport"
 )
 
 var ErrInvalidQueryLogField = fmt.Errorf("not a valid QueryLogField, try [%s]", strings.Join(_QueryLogFieldNames, ", "))
@@ -480,6 +482,7 @@ var _QueryLogFieldNames = []string{
 	string(QueryLogFieldResponseAnswer),
 	string(QueryLogFieldQuestion),
 	string(QueryLogFieldDuration),
+	string(QueryLogFieldTransport),
 }
 
 // QueryLogFieldNames returns a list of possible string values of QueryLogField.
@@ -498,6 +501,7 @@ func QueryLogFieldValues() []QueryLogField {
 		QueryLogFieldResponseAnswer,
 		QueryLogFieldQuestion,
 		QueryLogFieldDuration,
+		QueryLogFieldTransport,
 	}
 }
 
@@ -520,6 +524,7 @@ var _QueryLogFieldValue = map[string]QueryLogField{
 	"responseAnswer": QueryLogFieldResponseAnswer,
 	"question":       QueryLogFieldQuestion,
 	"duration":       QueryLogFieldDuration,
+	"transport":      QueryLogFieldTransport,
 }
 
 // ParseQueryLogField attempts to convert a string to a QueryLogField.

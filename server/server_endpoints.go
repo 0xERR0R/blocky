@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 
@@ -80,6 +81,13 @@ func (s *Server) registerDoHEndpoints(router *chi.Mux, cfg *config.Config) {
 }
 
 func (s *Server) dohGetRequestHandler(rw http.ResponseWriter, req *http.Request) {
+	rw.Header().Add("Vary", "Accept")
+	if prefersDNSJSON(req.Header.Values("Accept")) {
+		s.processDohJSON(rw, req, nil)
+
+		return
+	}
+
 	dnsParam, ok := req.URL.Query()["dns"]
 	if !ok || len(dnsParam[0]) < 1 {
 		http.Error(rw, "dns param is missing", http.StatusBadRequest)
@@ -111,7 +119,9 @@ func (s *Server) dohGetRequestHandler(rw http.ResponseWriter, req *http.Request)
 
 func (s *Server) dohPostRequestHandler(rw http.ResponseWriter, req *http.Request) {
 	contentType := req.Header.Get(contentTypeHeader)
-	if contentType != dnsContentType {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	isJSON := err == nil && mediaType == dnsJSONContentType
+	if contentType != dnsContentType && !isJSON {
 		http.Error(rw, "unsupported content type", http.StatusUnsupportedMediaType)
 
 		return
@@ -126,6 +136,12 @@ func (s *Server) dohPostRequestHandler(rw http.ResponseWriter, req *http.Request
 
 	if len(rawMsg) > dohMessageLimit {
 		http.Error(rw, "Payload Too Large", http.StatusRequestEntityTooLarge)
+
+		return
+	}
+
+	if isJSON {
+		s.processDohJSON(rw, req, rawMsg)
 
 		return
 	}
@@ -186,9 +202,13 @@ func (s *Server) processDohMessage(rawMsg []byte, rw http.ResponseWriter, httpRe
 		return
 	}
 
-	ctx, dnsReq := newRequestFromHTTP(httpReq.Context(), httpReq, msg, s.cfg.ParsedTrustedProxies()...)
+	s.resolveDohMessage(rw, httpReq, msg, httpMsgWriter{rw: rw, encrypted: httpReq.TLS != nil})
+}
 
-	if s.handleReq(ctx, dnsReq, httpMsgWriter{rw: rw, encrypted: httpReq.TLS != nil}) {
+func (s *Server) resolveDohMessage(rw http.ResponseWriter, req *http.Request, msg *dns.Msg, writer msgWriter) {
+	ctx, dnsReq := newRequestFromHTTP(req.Context(), req, msg, s.cfg.ParsedTrustedProxies()...)
+
+	if s.handleReq(ctx, dnsReq, writer) {
 		// An HTTP request cannot be left without a response as a DNS query can: RFC 6585 §4.
 		http.Error(rw, "rate limit exceeded", http.StatusTooManyRequests)
 	}
@@ -206,16 +226,20 @@ func (r httpMsgWriter) WriteMsg(msg *dns.Msg) error {
 		return fmt.Errorf("failed to pack DNS message for DoH response: %w", err)
 	}
 
-	r.rw.Header().Set(contentTypeHeader, dnsContentType)
+	return writeDohResponse(r.rw, msg, dnsContentType, b)
+}
+
+func writeDohResponse(rw http.ResponseWriter, msg *dns.Msg, contentType string, body []byte) error {
+	rw.Header().Set(contentTypeHeader, contentType)
 
 	// https://www.rfc-editor.org/rfc/rfc8484#section-5.1
 	// get the smallest TTL from answer
-	r.rw.Header().Set(cacheControlHeader, fmt.Sprintf("max-age=%d", getSmallestTTLFromAnswer(msg)))
+	rw.Header().Set(cacheControlHeader, fmt.Sprintf("max-age=%d", getSmallestTTLFromAnswer(msg)))
 
 	// https://www.rfc-editor.org/rfc/rfc8484#section-4.2.1
-	r.rw.WriteHeader(http.StatusOK)
+	rw.WriteHeader(http.StatusOK)
 
-	_, err = r.rw.Write(b)
+	_, err := rw.Write(body)
 	if err != nil {
 		return fmt.Errorf("failed to write DoH response: %w", err)
 	}
@@ -242,7 +266,9 @@ func (s *Server) Query(
 	msg := util.NewMsgWithQuestion(question, qType)
 	clientID := extractClientIDFromHost(serverHost)
 
-	ctx, req := newHTTPRequest(ctx, clientIP, clientID, msg)
+	// The query is issued through the local API/UI, not received on a DNS transport. Log it as
+	// its own protocol type
+	ctx, req := newHTTPRequest(ctx, clientIP, clientID, model.RequestProtocolAPI, msg)
 
 	return s.resolve(ctx, req)
 }

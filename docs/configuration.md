@@ -600,7 +600,7 @@ This filter assumes `logFormat: text` (the default); with `logFormat: json` the 
 
 ### Metrics
 
-- `blocky_rate_limit_drops_total{protocol="TCP|UDP"}` — counter, incremented on every drop (label cardinality is bounded).
+- `blocky_rate_limit_drops_total{protocol="UDP|TCP|TLS|HTTP|HTTPS|HTTP3|API"}` — counter, incremented on every drop (label cardinality is bounded).
 - `blocky_rate_limit_cap_exhausted_total` — counter, incremented when a new client is dropped because the in-memory bucket store has reached its hard cap. A non-zero value means the store is under sustained pressure from many distinct clients.
 - `blocky_rate_limit_active_buckets` — gauge, current number of in-memory token buckets.
 
@@ -1455,6 +1455,36 @@ You can read the database with the `sqlite3` CLI, DB Browser for SQLite, a Grafa
 - **Do not copy only `querylog.db`** for offline reading — you would miss un-checkpointed rows. Instead copy all three files together, run `PRAGMA wal_checkpoint(TRUNCATE);` first, or use `sqlite3 querylog.db ".backup backup.db"` (or `VACUUM INTO`).
 - Use a tool with WAL support (a modern `sqlite3` CLI does).
 
+#### CSV query log
+
+The `csv` and `csv-client` targets write one tab-separated file per day into the directory set via `queryLog.target`.
+The `csv` target writes a single file, `<YYYY-MM-DD>_ALL.log`; `csv-client` writes one file per day and client,
+`<YYYY-MM-DD>_<client>.log`.
+
+The files have no header row, and every row has the same 12 tab-separated columns:
+
+| Column              | Content                                                                                                          |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 1. Timestamp        | Start of the query, `YYYY-MM-DD HH:MM:SS`, in the server's local time                                            |
+| 2. Client IP        | Origin IP of the request; `0.0.0.0` when `clientIP` logging is disabled                                          |
+| 3. Client names     | Resolved client names, `; `-separated; `none` when `clientName` logging is disabled                              |
+| 4. Duration         | Processing time in milliseconds; `0` when `duration` logging is disabled                                         |
+| 5. Response reason  | Why the response was sent, e.g. `RESOLVED`, `CUSTOM DNS` or `BLOCKED (ads: *.example.com)`                       |
+| 6. Question name    | Queried domain, obfuscated under `log.privacy`; empty when `question` logging is disabled                        |
+| 7. Answer           | Returned DNS answers, obfuscated under `log.privacy`; empty when `responseAnswer` logging is disabled            |
+| 8. Response code    | DNS response code, e.g. `NOERROR`, `NXDOMAIN`; empty when `responseReason` logging is disabled                   |
+| 9. Response type    | Blocky response type, e.g. `RESOLVED`, `CACHED` or `BLOCKED`; empty when `responseReason` logging is disabled    |
+| 10. Question type   | Queried record type, e.g. `A`, `AAAA`; empty when `question` logging is disabled                                 |
+| 11. Blocky instance | Hostname of the Blocky instance that answered the query                                                          |
+| 12. Transport       | Transport the query arrived on: `udp`, `tcp`, `tls`, `http`, `https`, `http3` or `api`; empty when `transport` logging is disabled |
+
+The `queryLog.fields` setting does not change the column count: a disabled field is logged as an empty or zero value.
+
+!!! warning
+    Blocky always appends to the file of the current day. For blocky updates that append new log fields, it is
+    recommended to rotate the current day's log file before starting the new version, so the columns stay consistent
+    within each log file.
+
 #### dnstap query log
 
 The `dnstap` target streams structured DNS events to an external collector (e.g. `dnstap-read`, SIEM pipelines). Each resolved client query is sent as a dnstap `CLIENT_RESPONSE` frame containing wire-format query and response messages.
@@ -1480,6 +1510,7 @@ Set `queryLog.target` to:
 
 You can choose which information from processed DNS request and response should be logged in the target system. You can define one or more of following fields:
 
+- `transport`: the transport the request arrived on: `udp`, `tcp`, `tls` (DNS over TLS), `http`, `https`, `http3` (DNS over HTTP/3), or `api` (for synthetic queries)
 - `clientIP`: origin IP address from the request
 - `clientName`: resolved client name(s) from the origins request
 - `responseReason`: reason for the response (e.g. from which upstream resolver), response type and code. For blocked
@@ -1489,8 +1520,15 @@ You can choose which information from processed DNS request and response should 
 - `question`: DNS question from the request
 - `duration`: request processing time in milliseconds
 
+The timestamp of the query and the hostname of the blocky instance are always logged, regardless of the `fields` setting.
+
 !!! hint
     If not defined, blocky will log all available information. The `fields` setting does not apply to the `dnstap` target.
+
+!!! note
+    dnstap records the transport as its own `socket_protocol`: DNS over TLS as `DOT`, DNS over HTTPS (including HTTP/3) as `DOH`,
+    and plain DNS as `UDP`/`TCP`. Plaintext HTTP is reported as `DOH` because the DNS message format is
+    identical to RFC 8484 (DOH). Synthetic API queries fall back to `TCP`.
 
 Configuration parameters:
 
@@ -1501,7 +1539,7 @@ Configuration parameters:
 | queryLog.logRetentionDays | int                                                                                  | no        | 0             | if > 0, deletes log files/database entries which are older than ... days; not used for dnstap   |
 | queryLog.creationAttempts | int                                                                                  | no        | 3             | Max attempts to create specific query log writer; an unreachable database is retried in the background instead (see [Database query log](#database-query-log)) |
 | queryLog.creationCooldown | duration format                                                                      | no        | 2s            | Time between the creation attempts                                                            |
-| queryLog.fields           | list enum (clientIP, clientName, responseReason, responseAnswer, question, duration) | no        | all           | which information should be logged; ignored for dnstap                                        |
+| queryLog.fields           | list enum (clientIP, clientName, responseReason, responseAnswer, question, duration, transport) | no        | all           | which information should be logged; ignored for dnstap                                        |
 | queryLog.flushInterval    | duration format                                                                      | no        | 30s           | Interval to write buffered entries in bulk to the database (mysql/postgresql/timescale/sqlite; also as soon as 1,000 are buffered) or dnstap socket batching |
 | queryLog.ignore.sudn      | bool                                                                                 | no        | false         | if true, queries answered as Special Use Domain Names (SUDN) are not logged                   |
 | queryLog.ignore.domains   | list of string                                                                       | no        |               | domains excluded from the query log; each entry is matched against the query name as an exact domain, a `*.wildcard`, or a `/regex/` (exact domains and wildcards are stored as hashes, see [Storage of entries](#storage-of-entries)) |
@@ -1601,6 +1639,10 @@ Parsing is handled not by Blocky, but third-party libraries, therefore the full 
 ## Hosts file
 
 You can enable resolving of entries, located in local hosts file.
+
+If several lines have the same IP address, a reverse lookup of that address returns the names of all of them, up to 100
+names. A name that is on lines for several IPv4 addresses is returned only for the one that a lookup of the name
+returns. The same applies to IPv6 addresses.
 
 Configuration parameters:
 
@@ -2444,6 +2486,44 @@ See [Wiki - Configuration of HTTPS](https://github.com/0xERR0R/blocky/wiki/Confi
 for detailed information, how to create and configure SSL certificates.
 
 DoH url: `https://host:port/dns-query`
+
+### JSON over DoH
+
+The DoH endpoint (by default `/dns-query`) also supports `application/dns-json`.
+Supply a `name` and optionally a `type` (a record type mnemonic such as `AAAA` or its numeric code, such as `28`).
+Omitting `type` selects `A`.
+
+For **GET**, explicitly request JSON with `Accept: application/dns-json`.
+Without that header, a request with only `?name=example.com` returns HTTP 400 because binary DoH requires
+the `dns` parameter.
+
+```sh
+curl -H 'Accept: application/dns-json' 'https://host:port/dns-query?name=example.com'
+```
+
+When listing multiple formats, give JSON a higher quality than `application/dns-message`.
+The most specific matching media range sets the binary preference. For example,
+`Accept: application/dns-json;q=0.5, */*;q=1` selects binary DNS. Binary DNS also wins ties.
+
+For **POST**, set `Content-Type: application/dns-json` and send one UTF-8 JSON object of at most 512 bytes.
+The request's `Content-Type` selects the response format, so `Accept` is optional.
+
+```sh
+curl -H 'Content-Type: application/dns-json' -d '{"name":"example.com","type":"AAAA"}' 'https://host:port/dns-query'
+```
+
+The JSON response includes the DNS response code in `Status`, the `TC`, `RD`, `RA`, `AD` and `CD` flags,
+and the `Question` and `Answer` arrays. It omits the Authority and Additional sections.
+DNS errors such as SERVFAIL still return HTTP 200. Check `Status` for the DNS result.
+
+Each answer's `data` contains only the record's RDATA. For NULL and unknown record types, Blocky uses
+RFC 3597 notation with the byte count and hexadecimal payload. For example, the bytes `ff 00 80` appear
+as `"data":"\\# 3 ff0080"` in JSON. An empty payload appears as `"data":"\\# 0"`.
+
+JSON queries ignore the unsupported **DNSSEC** parameters `do` and `cd` and set neither AD nor DO.
+Blocky therefore reports `AD: false` even for a validated answer. `CD: false` means the client did not
+disable checking. Neither flag tells you whether [DNSSEC validation](#dnssec-validation) ran.
+Use binary DoH to control these flags.
 
 ## Sources
 
