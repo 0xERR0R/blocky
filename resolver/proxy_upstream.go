@@ -167,8 +167,15 @@ func (p upstreamProxyHeader) exchangeTCP(
 		return nil, 0, err
 	}
 
+	// the frame holds the length in 16 bits, and Pack does not bound the message
+	// itself: an EDNS option can push it over, and the frame would name a wrapped
+	// length while the write sends everything
+	if len(packed) > dns.MaxMsgSize {
+		return nil, 0, fmt.Errorf("message of %d bytes exceeds the DNS maximum of %d", len(packed), dns.MaxMsgSize)
+	}
+
 	query := make([]byte, 2+len(packed))
-	binary.BigEndian.PutUint16(query, uint16(len(packed))) //nolint:gosec // a DNS message fits in 16 bits
+	binary.BigEndian.PutUint16(query, uint16(len(packed))) //nolint:gosec // bounded by the check above
 	copy(query[2:], packed)
 
 	start := time.Now()
