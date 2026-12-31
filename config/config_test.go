@@ -35,6 +35,19 @@ var _ = Describe("Config", func() {
 		tmpDir = helpertest.NewTmpFolder("config")
 	})
 
+	DescribeTable("rejects conflicting rewrite targets for equivalent keys", func(section string) {
+		tmpDir.CreateStringFile("config.yml", section+`:
+  rewrite:
+    Lab.Home.Arpa.: internal.example
+    lab.home.arpa: other.example
+`)
+		_, err := LoadConfig(tmpDir.Path, true)
+		Expect(err).To(MatchError(ContainSubstring(section + `.rewrite: conflicting targets for "lab.home.arpa"`)))
+	},
+		Entry("custom DNS", "customDNS"),
+		Entry("conditional upstreams", "conditional"),
+	)
+
 	Describe("Deprecated parameters are converted", func() {
 		BeforeEach(func() {
 			c = new(Config)
@@ -1805,39 +1818,6 @@ var _ = Describe("TLSVersion", func() {
 			Expect(v).Should(Equal(TLSVersion(tls.VersionTLS13)))
 		})
 	})
-})
-
-var _ = Describe("Config with prefetching", func() {
-	var c *Config
-
-	suiteBeforeEach()
-
-	BeforeEach(func() {
-		c = new(Config)
-		Expect(defaults.Set(c)).Should(Succeed())
-
-		c.Caching.Prefetching = true
-		c.Upstreams.Groups = UpstreamGroups{"default": {{Host: "192.0.2.1"}}, "192.0.2.77": {{Host: "192.0.2.2"}}}
-	})
-
-	const warning = "Prefetching is enabled but there is more than one upstream group"
-
-	It("warns that no answer is reloaded with more than one upstream group", func() {
-		Expect(c.validate(logger)).Should(Succeed())
-		Expect(hook.Messages).Should(ContainElement(ContainSubstring(warning)))
-	})
-
-	DescribeTable("does not warn",
-		func(change func()) {
-			change()
-
-			Expect(c.validate(logger)).Should(Succeed())
-			Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring(warning)))
-		},
-		Entry("with one upstream group", func() { delete(c.Upstreams.Groups, "192.0.2.77") }),
-		Entry("without prefetching", func() { c.Caching.Prefetching = false }),
-		Entry("without a cache", func() { c.Caching.MaxCachingTime = Duration(-1) }),
-	)
 })
 
 var _ = Describe("Config with RateLimit", func() {

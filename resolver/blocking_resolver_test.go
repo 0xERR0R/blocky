@@ -1686,6 +1686,45 @@ var _ = Describe("BlockingResolver", Label("blockingResolver"), func() {
 			})
 		})
 
+		When("Disable blocking is called and a client has only allowlist groups", func() {
+			BeforeEach(func() {
+				sutConfig.Allowlists = map[string][]config.BytesSource{
+					"allowed": config.NewBytesSources(group1File.Path),
+				}
+				sutConfig.ClientGroupsBlock["kid"] = []string{"allowed"}
+			})
+
+			for name, groups := range map[string][]string{
+				"all groups":           {},
+				"the allowlist's name": {"allowed"},
+			} {
+				It("should not block that client if called for "+name, func() {
+					req := newRequestWithClient("example.com.", A, "1.2.1.2", "kid")
+
+					Expect(sut.Resolve(ctx, req)).Should(HaveReason("BLOCKED (ALLOWLIST ONLY)"))
+
+					Expect(sut.DisableBlocking(ctx, 0, groups)).Should(Succeed())
+					Expect(sut.Resolve(ctx, req)).Should(HaveResponseType(ResponseTypeRESOLVED))
+
+					sut.EnableBlocking(ctx)
+					Expect(sut.Resolve(ctx, req)).Should(HaveReason("BLOCKED (ALLOWLIST ONLY)"))
+				})
+			}
+		})
+
+		When("Disable blocking is called and the group \"default\" has only an allowlist", func() {
+			BeforeEach(func() {
+				sutConfig.Allowlists = map[string][]config.BytesSource{
+					"default": config.NewBytesSources(group1File.Path),
+				}
+			})
+
+			It("should list that group once in the status", func() {
+				Expect(sut.DisableBlocking(ctx, 0, []string{})).Should(Succeed())
+				Expect(sut.BlockingStatus().DisabledGroups).Should(HaveExactElements("default", "defaultGroup", "group1"))
+			})
+		})
+
 		When("Disable blocking is called with wrong group name", func() {
 			It("should fail", func() {
 				err := sut.DisableBlocking(context.TODO(), 500*time.Millisecond, []string{"unknownGroupName"})
