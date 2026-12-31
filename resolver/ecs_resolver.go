@@ -63,6 +63,11 @@ func (r *ECSClientResolver) Resolve(ctx context.Context, request *model.Request)
 		so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
 		if namesOne(so) {
 			logger.Debugf("using request's edns0 address as internal client IP: %s", so.Address)
+			if !request.ClientIP.Equal(so.Address) {
+				// the port is that of the socket the replaced address came from, and
+				// says nothing about the client the option names (see model.Request.ClientPort)
+				request.ClientPort = 0
+			}
 			request.ClientIP = so.Address
 		}
 	}
@@ -108,7 +113,7 @@ func (r *ECSResolver) Resolve(ctx context.Context, request *model.Request) (*mod
 		// The query goes on as a copy. The request stays as the client sent it: a resolver above
 		// that asks again with it (DNSSEC, DNS64) then gets the same subnet for its query.
 		sent := *request
-		sent.Req = util.CopyMsg(request.Req)
+		sent.Req = request.Req.Copy()
 		request = &sent
 
 		if subnet == nil {
@@ -218,7 +223,7 @@ func sentTo(query *dns.Msg, to net.IP) *dns.Msg {
 		return query
 	}
 
-	sent := util.CopyMsg(query)
+	sent := query.Copy()
 	util.SetEdns0Option(sent, withoutAddress(to))
 
 	return sent

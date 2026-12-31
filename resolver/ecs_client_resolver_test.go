@@ -63,6 +63,28 @@ var _ = Describe("ECSClientResolver", func() {
 			_, err := sut.Resolve(ctx, request)
 			Expect(err).Should(Succeed())
 		})
+
+		It("drops the port along with the client the option replaces", func(ctx context.Context) {
+			request := newRequest("example.com.", A)
+			request.ClientIP = origIP
+			request.ClientPort = 53000
+			addEcsOption(request.Req, ecsIP, ecsMaskIPv4)
+
+			_, err := sut.Resolve(ctx, request)
+			Expect(err).Should(Succeed())
+			Expect(request.ClientIP).Should(Equal(ecsIP))
+			Expect(request.ClientPort).Should(BeZero(),
+				"the port of the replaced socket says nothing about the client the option names")
+
+			same := newRequest("example.com.", A)
+			same.ClientIP = ecsIP
+			same.ClientPort = 53
+			addEcsOption(same.Req, ecsIP, ecsMaskIPv4)
+
+			_, err = sut.Resolve(ctx, same)
+			Expect(err).Should(Succeed())
+			Expect(same.ClientPort).Should(Equal(uint16(53)), "a client that stays put keeps its port")
+		})
 	})
 
 	When("the ECS option only covers a partial prefix (/24)", func() {
@@ -139,7 +161,7 @@ var _ = Describe("ECS as client across the resolver chain (issue #2140)", func()
 		var cachingCfg config.Caching
 		Expect(defaults.Set(&cachingCfg)).Should(Succeed())
 
-		caching, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, ecsCfg, config.Upstreams{}, nil, nil)
+		caching, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, ecsCfg, nil)
 		Expect(err).Should(Succeed())
 		caching.Next(upstream)
 

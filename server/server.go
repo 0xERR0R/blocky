@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"runtime"
@@ -1000,9 +1001,18 @@ func newRequestFromHTTP(
 
 	ctx, request := newHTTPRequest(ctx, clientIP, clientID, msg)
 
-	if _, portString, err := net.SplitHostPort(req.RemoteAddr); err == nil {
-		if port, err := strconv.Atoi(portString); err == nil {
-			request.ClientPort = uint16(port) //nolint:gosec // SplitHostPort returns 16-bit ports
+	// The socket port belongs to the connection: it names the client only
+	// while the client is the socket peer. When forwarding metadata supplied a
+	// forwarded IP, the client's port is unknown and stays 0 ("no client
+	// socket to name"), instead of naming the proxy peer's port.
+	socketHost, portString, err := net.SplitHostPort(req.RemoteAddr)
+	if err != nil {
+		socketHost, portString = req.RemoteAddr, ""
+	}
+
+	if socketIP := net.ParseIP(socketHost); socketIP != nil && clientIP.Equal(socketIP) {
+		if port, err := strconv.Atoi(portString); err == nil && port > 0 && port <= math.MaxUint16 {
+			request.ClientPort = uint16(port)
 		}
 	}
 

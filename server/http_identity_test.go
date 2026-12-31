@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -18,6 +19,38 @@ func TestDirectHTTPQueryUsesPeerIdentity(t *testing.T) {
 	_, query := newRequestFromHTTP(t.Context(), r, new(dns.Msg).SetQuestion("example.", dns.TypeA))
 	if got := query.ClientIP.String(); got != "192.0.2.10" {
 		t.Fatalf("resolver got client IP %s, want peer 192.0.2.10", got)
+	}
+}
+
+func TestDirectHTTPQueryKeepsSocketPort(t *testing.T) {
+	r := httptest.NewRequestWithContext(t.Context(), "GET", "/dns-query", nil)
+	r.RemoteAddr = "192.0.2.10:53100"
+	_, query := newRequestFromHTTP(t.Context(), r, new(dns.Msg).SetQuestion("example.", dns.TypeA))
+	if got := query.ClientIP.String(); got != "192.0.2.10" {
+		t.Fatalf("resolver got client IP %s, want peer 192.0.2.10", got)
+	}
+	if query.ClientPort != 53100 {
+		t.Fatalf("resolver got client port %d, want socket port 53100", query.ClientPort)
+	}
+}
+
+func TestForwardedHTTPQueryHasNoClientPort(t *testing.T) {
+	proxy := &net.IPNet{IP: net.ParseIP("192.0.2.10"), Mask: net.CIDRMask(32, 32)}
+
+	for _, header := range []struct {
+		name  string
+		value string
+	}{{"X-Forwarded-For", "192.0.2.21"}, {"Forwarded", "for=192.0.2.21"}} {
+		r := httptest.NewRequestWithContext(t.Context(), "GET", "/dns-query", nil)
+		r.RemoteAddr = "192.0.2.10:443"
+		r.Header.Set(header.name, header.value)
+		_, query := newRequestFromHTTP(t.Context(), r, new(dns.Msg).SetQuestion("example.", dns.TypeA), proxy)
+		if got := query.ClientIP.String(); got != "192.0.2.21" {
+			t.Fatalf("with %s: resolver got client IP %s, want forwarded 192.0.2.21", header.name, got)
+		}
+		if query.ClientPort != 0 {
+			t.Fatalf("with %s: resolver got client port %d, want 0: the proxy peer's port must not be used", header.name, query.ClientPort)
+		}
 	}
 }
 
