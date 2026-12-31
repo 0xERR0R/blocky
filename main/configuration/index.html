@@ -1455,6 +1455,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="SSL certificate configuration (DoH / TLS listener)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#json-over-doh" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        JSON over DoH
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2814,6 +2831,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="SSL certificate configuration (DoH / TLS listener)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#json-over-doh" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        JSON over DoH
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -6700,6 +6734,32 @@ Example for Docker Compose:</p>
 <p>See <a href="https://github.com/0xERR0R/blocky/wiki/Configuration-of-HTTPS-for-DoH-and-Rest-API">Wiki - Configuration of <abbr title="Hypertext Transfer Protocol Secure">HTTPS</abbr></a>
 for detailed information, how to create and configure <abbr title="Secure Sockets Layer">SSL</abbr> certificates.</p>
 <p><abbr title="DNS-over-HTTPS">DoH</abbr> url: <code>https://host:port/dns-query</code></p>
+<h3 id="json-over-doh">JSON over <abbr title="DNS-over-HTTPS">DoH</abbr></h3>
+<p>The <abbr title="DNS-over-HTTPS">DoH</abbr> endpoint (by default <code>/dns-query</code>) also supports <code>application/dns-json</code>.
+Supply a <code>name</code> and optionally a <code>type</code> (a record type mnemonic such as <code>AAAA</code> or its numeric code, such as <code>28</code>).
+Omitting <code>type</code> selects <code>A</code>.</p>
+<p>For <strong>GET</strong>, explicitly request JSON with <code>Accept: application/dns-json</code>.
+Without that header, a request with only <code>?name=example.com</code> returns <abbr title="Hypertext Transfer Protocol">HTTP</abbr> 400 because binary <abbr title="DNS-over-HTTPS">DoH</abbr> requires
+the <code>dns</code> parameter.</p>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Accept: application/dns-json'</span><span class="w"> </span><span class="s1">'https://host:port/dns-query?name=example.com'</span>
+</code></pre></div>
+<p>When listing multiple formats, give JSON a higher quality than <code>application/dns-message</code>.
+The most specific matching media range sets the binary preference. For example,
+<code>Accept: application/dns-json;q=0.5, */*;q=1</code> selects binary <abbr title="Domain Name System">DNS</abbr>. Binary <abbr title="Domain Name System">DNS</abbr> also wins ties.</p>
+<p>For <strong>POST</strong>, set <code>Content-Type: application/dns-json</code> and send one UTF-8 JSON object of at most 512 bytes.
+The request's <code>Content-Type</code> selects the response format, so <code>Accept</code> is optional.</p>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/dns-json'</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{"name":"example.com","type":"AAAA"}'</span><span class="w"> </span><span class="s1">'https://host:port/dns-query'</span>
+</code></pre></div>
+<p>The JSON response includes the <abbr title="Domain Name System">DNS</abbr> response code in <code>Status</code>, the <code>TC</code>, <code>RD</code>, <code>RA</code>, <code>AD</code> and <code>CD</code> flags,
+and the <code>Question</code> and <code>Answer</code> arrays. It omits the Authority and Additional sections.
+<abbr title="Domain Name System">DNS</abbr> errors such as SERVFAIL still return <abbr title="Hypertext Transfer Protocol">HTTP</abbr> 200. Check <code>Status</code> for the <abbr title="Domain Name System">DNS</abbr> result.</p>
+<p>Each answer's <code>data</code> contains only the record's RDATA. For NULL and unknown record types, Blocky uses
+RFC 3597 notation with the byte count and hexadecimal payload. For example, the bytes <code>ff 00 80</code> appear
+as <code>"data":"\\# 3 ff0080"</code> in JSON. An empty payload appears as <code>"data":"\\# 0"</code>.</p>
+<p>JSON queries ignore the unsupported <strong><abbr title="Domain Name System Security Extensions">DNSSEC</abbr></strong> parameters <code>do</code> and <code>cd</code> and set neither AD nor DO.
+Blocky therefore reports <code>AD: false</code> even for a validated answer. <code>CD: false</code> means the client did not
+disable checking. Neither flag tells you whether <a href="#dnssec-validation"><abbr title="Domain Name System Security Extensions">DNSSEC</abbr> validation</a> ran.
+Use binary <abbr title="DNS-over-HTTPS">DoH</abbr> to control these flags.</p>
 <h2 id="sources">Sources</h2>
 <p>Sources are a concept shared by the blocking and hosts file resolvers. They represent where to load the files for each resolver.</p>
 <p>The supported source types are:</p>
