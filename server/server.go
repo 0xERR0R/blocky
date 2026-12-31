@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -606,7 +607,8 @@ func createQueryResolver(
 	hostsFile, hfErr := resolver.NewHostsFileResolver(ctx, cfg.HostsFile, bootstrap)
 	// client name resolution consults local reverse sources (custom DNS, hosts file) before the rDNS upstream
 	clientNames, cnErr := resolver.NewClientNamesResolver(
-		ctx, cfg.ClientLookup, cfg.Upstreams, bootstrap, customDNS, hostsFile)
+		ctx, cfg.ClientLookup, cfg.Upstreams, bootstrap, customDNS, hostsFile,
+	)
 	decorator := cacheDecorator
 	if !cfg.Caching.IsEnabled() {
 		decorator = nil
@@ -964,7 +966,26 @@ func newRequestFromDNS(ctx context.Context, rw dns.ResponseWriter, msg *dns.Msg)
 		clientID = extractClientIDFromHost(con.ConnectionState().ServerName)
 	}
 
-	return newRequest(ctx, clientIP, clientID, protocol, msg)
+	ctx, req := newRequest(ctx, clientIP, clientID, protocol, msg)
+	if rw != nil {
+		req.ClientPort = sourcePort(rw.RemoteAddr())
+	}
+
+	return ctx, req
+}
+
+// sourcePort returns the port of a socket address (UDP, TCP), 0 when the
+// address carries none. It is what a PROXY protocol header sent on behalf of
+// the client names as the client's source port.
+func sourcePort(addr net.Addr) uint16 {
+	switch a := addr.(type) {
+	case *net.UDPAddr:
+		return uint16(a.Port) //nolint:gosec // ports are 16-bit by construction
+	case *net.TCPAddr:
+		return uint16(a.Port) //nolint:gosec
+	}
+
+	return 0
 }
 
 func newRequestFromHTTP(
@@ -977,7 +998,15 @@ func newRequestFromHTTP(
 		clientID = extractClientIDFromHost(req.Host)
 	}
 
-	return newHTTPRequest(ctx, clientIP, clientID, msg)
+	ctx, request := newHTTPRequest(ctx, clientIP, clientID, msg)
+
+	if _, portString, err := net.SplitHostPort(req.RemoteAddr); err == nil {
+		if port, err := strconv.Atoi(portString); err == nil {
+			request.ClientPort = uint16(port) //nolint:gosec // SplitHostPort returns 16-bit ports
+		}
+	}
+
+	return ctx, request
 }
 
 // newHTTPRequest returns the request of a query that came over HTTP: by DoH or the API.

@@ -1813,7 +1813,7 @@ var _ = Describe("UpstreamResolver connection pooling", Label("upstreamResolver"
 			// (e.g. a future tcp-only client) must surface an error, not panic.
 			client := &dnsUpstreamClient{tcpClient: &dns.Client{Net: transportTCP}}
 
-			_, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, "127.0.0.1:0")
+			_, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, "127.0.0.1:0", nil)
 			Expect(err).Should(HaveOccurred())
 		})
 	})
@@ -1828,7 +1828,7 @@ var _ = Describe("UpstreamResolver connection pooling", Label("upstreamResolver"
 					Name: "not-fully-qualified", Qtype: dns.TypeA, Qclass: dns.ClassINET,
 				}}
 
-				_, _, err := client.callExternal(ctx, msg, "https://127.0.0.1:1/dns-query")
+				_, _, err := client.callExternal(ctx, msg, "https://127.0.0.1:1/dns-query", nil)
 				Expect(err).Should(MatchError(ContainSubstring("can't pack message")))
 			})
 		})
@@ -1837,7 +1837,7 @@ var _ = Describe("UpstreamResolver connection pooling", Label("upstreamResolver"
 			It("returns a request creation error", func() {
 				client := &httpUpstreamClient{client: http.DefaultClient, host: "example.com"}
 
-				_, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, "ht tp://invalid")
+				_, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, "ht tp://invalid", nil)
 				Expect(err).Should(MatchError(ContainSubstring("can't create the new request")))
 			})
 		})
@@ -1903,7 +1903,7 @@ var _ = Describe("UpstreamResolver connection pooling", Label("upstreamResolver"
 				client := &dnsUpstreamClient{tcpClient: &dns.Client{Net: transportTCP}}
 				url := client.fmtURL(net.ParseIP(upstream.Host), upstream.Port, "")
 
-				resp, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, url)
+				resp, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, url, nil)
 				Expect(err).Should(Succeed())
 				Expect(resp.Rcode).Should(Equal(dns.RcodeServerFailure))
 			})
@@ -2302,7 +2302,7 @@ var _ = Describe("UpstreamResolver connection pooling", Label("upstreamResolver"
 		It("retries again when the retry itself lands on a stale pooled connection", func() {
 			client, transport := newStaleConnClient(2)
 
-			resp, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, dohTestURL)
+			resp, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, dohTestURL, nil)
 			Expect(err).Should(Succeed())
 			Expect(resp.Answer).Should(HaveLen(1))
 			Expect(resp.Answer[0].String()).Should(ContainSubstring("123.124.122.122"))
@@ -2314,7 +2314,7 @@ var _ = Describe("UpstreamResolver connection pooling", Label("upstreamResolver"
 		It("gives up once the attempt budget is spent, however many connections are stale", func() {
 			client, transport := newStaleConnClient(100)
 
-			_, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, dohTestURL)
+			_, _, err := client.callExternal(ctx, newRequest("example.com.", A).Req, dohTestURL, nil)
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).Should(ContainSubstring("can't perform https request"))
 
@@ -2341,7 +2341,7 @@ var _ = Describe("UpstreamResolver connection pooling", Label("upstreamResolver"
 					return answer.RoundTrip(req)
 				})
 
-				_, _, err = client.callExternal(ctx, newRequest("example.com.", A).Req, dohTestURL)
+				_, _, err = client.callExternal(ctx, newRequest("example.com.", A).Req, dohTestURL, nil)
 				Expect(err).Should(Succeed())
 				Expect(gotHost).Should(Equal(wantHost))
 			},

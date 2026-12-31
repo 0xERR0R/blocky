@@ -224,7 +224,7 @@ following network protocols (net part of the resolver URL):
     Per default blocky uses the `parallel_best` upstream strategy where blocky picks 2 random resolvers from the list for each query and
     returns the answer from the fastest one.
 
-Each resolver must be defined as a string in following format: `[net:]host[:port][/path][#commonName]`.
+Each resolver must be defined as a string in following format: `[net:]host[:port][/path][?proxyProtocol=v2][#commonName]`.
 
 | Parameter  | Type                             | Mandatory | Default value                                     |
 | ---------- | -------------------------------- | --------- | ------------------------------------------------- |
@@ -238,6 +238,24 @@ The `commonName` parameter overrides the expected certificate common name value 
 
 The `path` parameter is only used by the `https` (DoH) protocol, where it is the URL path of the
 DNS endpoint (for example `/dns-query`). It is accepted but ignored for all other protocols.
+
+##### Upstream parameters (`?key=value`)
+
+| Parameter       | Type          | Default | Description                                                              |
+| --------------- | ------------- | ------- | ------------------------------------------------------------------------ |
+| proxyProtocol   | `v2`          | (off)   | prepend a PROXY protocol v2 header naming the requesting client to every connection Blocky opens toward this upstream; such an upstream is then queried over TCP only. |
+
+The `proxyProtocol` parameter exists for upstreams whose answers depend on the querying client's
+address (for example a split-horizon authoritative server with BIND views): without it, such an
+upstream answers for Blocky's address instead of the real client's. Only plain (`tcp+udp`) upstreams
+accept it, because the header must describe a connection that belongs to a single client: on a
+DoT, DoH or DoQ connection, which many clients share, one header cannot name them all, and Blocky
+refuses the combination at startup instead. A proxy-enabled upstream is then queried over TCP
+only: the v2 header is written once per connection, and a server that processes it — it is the
+framing the target parses before the first query — does not parse it on UDP datagrams, so
+forwarding such a query over UDP as well could only ever delay the answer by a timeout. Queries
+Blocky makes itself, such as the upstream initialization test, have no client socket to name:
+their header describes Blocky's own connection.
 
 #### DNS Stamp Format
 

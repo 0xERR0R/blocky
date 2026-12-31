@@ -90,7 +90,10 @@ var ErrRateLimited = errors.New("client rate-limited")
 
 // Request represents client's DNS request
 type Request struct {
-	ClientIP        net.IP
+	ClientIP net.IP
+	// ClientPort is the source port of the client's connection or datagram,
+	// 0 when the query has no client socket to name (blocky's own queries).
+	ClientPort      uint16
 	RequestClientID string
 	Protocol        RequestProtocol
 	ClientNames     []string

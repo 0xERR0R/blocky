@@ -924,3 +924,62 @@ var _ = Describe("ParseUpstream", func() {
 		})
 	})
 })
+
+var _ = Describe("ParseUpstream proxyProtocol parameter", func() {
+	suiteBeforeEach()
+
+	It("parses the parameter on a plain upstream", func() {
+		result, err := ParseUpstream("tcp+udp:dns1.lan:53?proxyProtocol=v2")
+		Expect(err).Should(Succeed())
+		Expect(result.Net).Should(Equal(NetProtocolTcpUdp))
+		Expect(result.Host).Should(Equal("dns1.lan"))
+		Expect(result.Port).Should(Equal(uint16(53)))
+		Expect(result.ProxyProtocol).Should(Equal(ProxyProtocolV2))
+	})
+
+	It("keeps the parameter when the default port and net are implicit", func() {
+		result, err := ParseUpstream("dns1.lan?proxyProtocol=v2")
+		Expect(err).Should(Succeed())
+		Expect(result.ProxyProtocol).Should(Equal(ProxyProtocolV2))
+		Expect(result.String()).Should(Equal("tcp+udp:dns1.lan?proxyProtocol=v2"))
+	})
+
+	It("refuses a protocol the header cannot ride on", func() {
+		for _, upstream := range []string{
+			"https://dns.google/dns-query?proxyProtocol=v2",
+			"tcp-tls:dns.quad9.net?proxyProtocol=v2",
+			"quic:dns.example.com?proxyProtocol=v2",
+		} {
+			_, err := ParseUpstream(upstream)
+			Expect(err).Should(MatchError(ContainSubstring("proxyProtocol=v2 supports plain (tcp+udp) upstreams")))
+		}
+	})
+
+	It("refuses unknown versions and unknown parameters", func() {
+		_, err := ParseUpstream("dns1.lan?proxyProtocol=v1")
+		Expect(err).Should(MatchError(ContainSubstring("invalid proxyProtocol")))
+
+		_, err = ParseUpstream("dns1.lan?proxyProtocol=on")
+		Expect(err).Should(MatchError(ContainSubstring("invalid proxyProtocol")))
+
+		_, err = ParseUpstream("dns1.lan?udnsCache=30s")
+		Expect(err).Should(MatchError(ContainSubstring("unknown upstream parameter")))
+	})
+
+	It("parses combined with path and common name", func() {
+		result, err := ParseUpstream("tcp+udp:10.0.0.2:5353?proxyProtocol=v2")
+		Expect(err).Should(Succeed())
+		Expect(result.Port).Should(Equal(uint16(5353)))
+
+		result, err = ParseUpstream("https://dns.example/dns-query#alt-name")
+		Expect(err).Should(Succeed())
+		Expect(result.CommonName).Should(Equal("alt-name"))
+		Expect(result.Path).Should(Equal("/dns-query"))
+	})
+
+	It("leaves everything byte-identical without the parameter", func() {
+		result, err := ParseUpstream("tcp+udp:dns1.lan")
+		Expect(err).Should(Succeed())
+		Expect(result.ProxyProtocol).Should(BeEmpty())
+	})
+})
