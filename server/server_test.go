@@ -787,7 +787,7 @@ var _ = Describe("Running DNS server", func() {
 			DescribeTable("should return what the DNS listener returns for two questions in the header and one in the message",
 				func(method string) {
 					one := util.NewMsgWithQuestion("first.example.", A)
-					two := one.Copy()
+					two := util.CopyMsg(one)
 					two.Question = append(two.Question,
 						dns.Question{Name: "second.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET})
 
@@ -1668,7 +1668,7 @@ var _ = Describe("Running DNS server", func() {
 			// chainWithUpstreamCookie records the request as the chain saw it and answers like a
 			// cookie-supporting upstream.
 			chainWithUpstreamCookie := func(req *model.Request) *dns.Msg {
-				upstreamRequest = req.Req.Copy()
+				upstreamRequest = util.CopyMsg(req.Req)
 
 				res := chainResponse.SetReply(req.Req)
 				res.SetEdns0(4096, false)
@@ -1766,7 +1766,7 @@ var _ = Describe("Running DNS server", func() {
 			}
 
 			chainWithUpstreamOptions := func(req *model.Request) *dns.Msg {
-				upstreamRequest = req.Req.Copy()
+				upstreamRequest = util.CopyMsg(req.Req)
 
 				res := chainResponse.SetReply(req.Req)
 				res.SetEdns0(4096, false)
@@ -1862,7 +1862,7 @@ var _ = Describe("Running DNS server", func() {
 			// chainWith returns a chain whose reply, a new message each time, has rcode and the given options
 			chainWith := func(rcode int, options ...dns.EDNS0) func(*model.Request) *dns.Msg {
 				return func(req *model.Request) *dns.Msg {
-					res := chainResponse.Copy().SetRcode(req.Req, rcode)
+					res := util.CopyMsg(chainResponse).SetRcode(req.Req, rcode)
 					res.SetEdns0(4096, false)
 					res.IsEdns0().Option = append([]dns.EDNS0{}, options...)
 
@@ -2383,7 +2383,7 @@ var _ = Describe("Running DNS server", func() {
 
 				// premise: carrying the signatures would push the answer past the 512 bytes a
 				// client without EDNS0 accepts, and Truncate would drop records and set TC
-				signed := chainResponse.Copy()
+				signed := util.CopyMsg(chainResponse)
 				signed.SetQuestion("example.com.", dns.TypeA)
 				Expect(signed.Len()).Should(BeNumerically(">", dns.MinMsgSize))
 
@@ -2531,7 +2531,7 @@ var _ = Describe("Running DNS server", func() {
 
 				// guard the scenario: the answer must not fit 512 bytes on its own, otherwise
 				// this passes without the response ever needing compression.
-				uncompressed := resp.Res.Copy()
+				uncompressed := util.CopyMsg(resp.Res)
 				uncompressed.Compress = false
 				Expect(uncompressed.Len()).Should(BeNumerically(">", dns.MinMsgSize))
 

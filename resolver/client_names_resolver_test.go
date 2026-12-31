@@ -187,6 +187,47 @@ var _ = Describe("ClientResolver", Label("clientNamesResolver"), func() {
 		})
 	})
 
+	Describe("Resolve client name from the hosts file", func() {
+		BeforeEach(func() {
+			sutConfig = config.ClientLookup{}
+		})
+
+		It("should use the names of all lines of the IP on each lookup", func() {
+			tmpFile := NewTmpFolder("clientNames").CreateStringFile("hosts.txt",
+				"192.168.178.25 nas.lan nas",
+				"192.168.178.25 media.lan",
+				"192.168.178.25 tv.lan",
+				"192.168.178.26 tv.lan", // replaces the line above
+			)
+
+			hosts, err := NewHostsFileResolver(ctx, config.HostsFile{
+				Sources: config.NewBytesSources(tmpFile.Path),
+				Loading: config.SourceLoading{RefreshPeriod: -1},
+			}, systemResolverBootstrap)
+			Expect(err).Should(Succeed())
+
+			sut, err = NewClientNamesResolver(ctx, sutConfig, defaultUpstreamsConfig, nil, hosts)
+			Expect(err).Should(Succeed())
+			sut.Next(m)
+
+			for range 20 {
+				sut.FlushCache()
+
+				for ip, names := range map[string][]string{
+					"192.168.178.25": {"nas.lan", "nas", "media.lan"},
+					"192.168.178.26": {"tv.lan"},
+				} {
+					// the second lookup is answered from the cache
+					for range 2 {
+						request := newRequestWithClient("google.de.", dns.Type(dns.TypeA), ip)
+						Expect(sut.Resolve(ctx, request)).Should(HaveReturnCode(dns.RcodeSuccess))
+						Expect(request.ClientNames).Should(Equal(names))
+					}
+				}
+			}
+		})
+	})
+
 	Describe("Resolve client name via rDNS lookup", func() {
 		var testUpstream *MockUDPUpstreamServer
 
