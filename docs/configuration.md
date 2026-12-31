@@ -1268,8 +1268,9 @@ and is answered after it: of a failure and an answer of one query, the later sta
 `caching.cacheTimeFailure` is from 1s to 5m, the bounds of RFC 9520. A value outside of the bounds is not valid: Blocky
 logs a warning and uses the default. Failures are kept in every configuration, also with the cache of answers off
 (`caching.maxTime: -1`): RFC 9520 requires this of a resolver, and no setting turns it off. A query that got no reply
-in time is kept too, and gets Blocky's SERVFAIL at once while it is. Up to 1000 failures of the upstreams and up to
-1000 validation failures are kept, each kind with a bound of its own.
+in time is kept too, and gets Blocky's SERVFAIL at once while it is. Up to 1000 failures of the upstreams, up to 1000
+validation failures and up to 1000 failures of the DNSKEY and DS lookups of validation are kept, each kind with a bound
+of its own.
 
 The same query is one of a client of the same upstream group, for the same name, type and class, with the same RD, CD
 and DO flags, with EDNS or without it as the query that failed, and with the same client subnet if one goes to the
@@ -2051,8 +2052,12 @@ reply that reports a failure, with SERVFAIL, REFUSED or any other code than NOER
 reply: with it the upstream says that it failed, after its own tries. Blocky asks once more for a reply that came and
 did not answer, within `maxUpstreamQueries`. A lookup whose two tries both got such a reply is followed by the second
 ask for the response, as any validation failure is; a lookup whose first or second try got no reply is not. Blocky
-caches nothing of a zone for a lookup that failed: only the query that needed it gets SERVFAIL, and the next query,
-after the refusal described above, validates again. Records that came and do not verify are different: when the last
+caches nothing of a zone for a lookup that failed. A lookup that got no reply, or a reply that reports a failure, is a
+failed query of its own (see [Failed queries](#failed-queries)): for the time of `caching.cacheTimeFailure` it is not
+made again for the clients of its upstream group, and a query for any name that needs it gets SERVFAIL without it. Such
+a failure is kept apart from that of a client's own query for the DNSKEY or DS records, which may go to another
+upstream (see [Conditional DNS resolution](#conditional-dns-resolution)). A lookup whose reply came and did not answer
+is made again for the next query that needs it. Records that came and do not verify are different: when the last
 validation for a query finds them so, their zone is Bogus for a minute. The EDE code of the SERVFAIL tells the reason,
 for the response that was validated last:
 

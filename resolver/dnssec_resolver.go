@@ -32,8 +32,8 @@ type DNSSECResolver struct {
 }
 
 // NewDNSSECResolver creates a new DNSSEC resolver instance. failures is the cache of resolution
-// failures, in which it keeps the validation failures, and which empties what the validator
-// knows of the zones when it is emptied.
+// failures, in which it keeps the validation failures and the failures of the validator's
+// lookups, and which empties what the validator knows of the zones when it is emptied.
 func NewDNSSECResolver(
 	ctx context.Context, cfg config.DNSSEC, failures *FailureCache, upstream Resolver,
 ) (ChainedResolver, error) {
@@ -58,12 +58,18 @@ func NewDNSSECResolver(
 		// Create logger
 		_, logger := r.log(ctx)
 
+		// The DS and DNSKEY lookups of the validator are queries to the upstreams too, beside
+		// those of the clients: a lookup that failed is not made again while its failure is kept
+		// (RFC 9520 §3.2), whatever name of its zone needs it.
+		lookups := newFailureCacheResolver(failureOfLookups, failures, upstream)
+		lookups.Next(upstream)
+
 		// Create validator with upstream resolver and config values
 		r.validator = dnssec.NewValidator(
 			ctx,
 			trustAnchors,
 			logger,
-			upstream,
+			lookups,
 			cfg.CacheExpirationHours,
 			cfg.MaxChainDepth,
 			cfg.MaxNSEC3Iterations,

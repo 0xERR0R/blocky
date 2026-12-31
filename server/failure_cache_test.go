@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -127,6 +128,55 @@ var _ = Describe("Server with an upstream that cannot resolve a query", func() {
 
 		Expect(ask().Rcode).Should(Equal(dns.RcodeRefused))
 		Expect(upstream.GetCallCount() - started).Should(Equal(2))
+	})
+
+	It("asks the upstream once for the keys of a zone that it fails to give, for two names of the zone", func(ctx context.Context) {
+		var keysAsked atomic.Int32
+
+		// the answer to a question comes with a signature of the zone, and the query for the keys
+		// of the zone fails
+		upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+			question := request.Question[0]
+
+			if question.Qtype == dns.TypeDNSKEY {
+				keysAsked.Add(1)
+
+				return new(dns.Msg).SetRcode(request, dns.RcodeServerFailure)
+			}
+
+			reply := new(dns.Msg).SetReply(request)
+			reply.Answer = []dns.RR{
+				&dns.A{
+					Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+					A:   net.IPv4(192, 0, 2, 1),
+				},
+				&dns.RRSIG{
+					Hdr:         dns.RR_Header{Name: question.Name, Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: 300},
+					TypeCovered: dns.TypeA, Algorithm: dns.ECDSAP256SHA256, Labels: 3, OrigTtl: 300,
+					Inception:  uint32(time.Now().Add(-time.Hour).Unix()),
+					Expiration: uint32(time.Now().Add(time.Hour).Unix()),
+					KeyTag:     1, SignerName: "example.org.", Signature: "AAAA",
+				},
+			}
+
+			return reply
+		})
+
+		cfg := testConfig(upstream.Start())
+		cfg.DNSSEC.Validate = true
+		cfg.DNSSEC.TrustAnchors = []string{
+			"example.org. 300 IN DNSKEY 257 3 8 AwEAAaz/tAm8yTn4Mfeh5eyI96WSVexTBAvkMgJzkKTOiW1vkIbzxeF3",
+		}
+
+		send := serveUDP(ctx, cfg)
+
+		// The validator asks for the keys, beside the query of the client. Their failure is kept
+		// for the second name too, whose own query is asked.
+		for _, name := range []string{"a.example.org.", "b.example.org."} {
+			Expect(send(query(name)).Rcode).Should(Equal(dns.RcodeServerFailure))
+		}
+
+		Expect(keysAsked.Load()).Should(Equal(int32(1)))
 	})
 
 	It("asks the upstream once for the target of a customDNS alias that it answers with a failure", func(ctx context.Context) {

@@ -52,6 +52,10 @@ const (
 	// failureOfValidation: the answer failed validation. It stands above the cache of answers,
 	// which may hold the answer that failed (DNSSECResolver).
 	failureOfValidation failureKind = 'v'
+	// failureOfLookups: a DS or DNSKEY lookup of the validator got no reply, or a failure reply.
+	// It goes to the upstream group itself, and a client's query for the same may not (a
+	// conditional upstream), so neither stands in for the other.
+	failureOfLookups failureKind = 'l'
 )
 
 // FailureCache is the cache of resolution failures (RFC 9520 §3.2): no reply, a failure reply
@@ -181,6 +185,7 @@ func NewFailureCache(cfg config.Caching, ecsCfg config.ECS) *FailureCache {
 		entries: map[failureKind]*failureEntries{
 			failureOfUpstreams:  newFailureEntries(),
 			failureOfValidation: newFailureEntries(),
+			failureOfLookups:    newFailureEntries(),
 		},
 		first:   first,
 		longest: max(first, failureMemory),
@@ -260,7 +265,7 @@ func (c *FailureCache) resolved(key failureID) {
 	}
 }
 
-// Clear empties the cache, of both kinds of failure: a flush of the cache of answers is one of
+// Clear empties the cache, of every kind of failure: a flush of the cache of answers is one of
 // everything that is kept, so that the next query for a name is asked (see NewCachingResolver).
 // What the validator knows of the zones goes first: the status of a zone whose keys failed
 // would fail the next query for each of its names again.
@@ -544,12 +549,16 @@ func formOf(query *dns.Msg, subnet *dns.EDNS0_SUBNET) (form [sha256.Size]byte, p
 // FailureCacheResolver keeps the failures of the upstreams in the cache of resolution
 // failures: a query that got no reply, or a failure reply, gets that failure again for a
 // while. It is below the cache of answers and the ECS resolver, and above every resolver
-// that asks an upstream, so a kept failure stands in for the query that would go out.
+// that asks an upstream, so a kept failure stands in for the query that would go out. The
+// lookups of the validator go to the upstreams beside it, through one of their own (see
+// NewDNSSECResolver).
 type FailureCacheResolver struct {
 	NextResolver
 	typed
 
 	failures *FailureCache
+	// kind is the kind of failure that it keeps: of the upstreams, or of the validator's lookups
+	kind failureKind
 	// upstreams picks the upstream group of a client when there are several
 	upstreams *UpstreamTreeResolver
 }
@@ -557,9 +566,15 @@ type FailureCacheResolver struct {
 // NewFailureCacheResolver creates the resolver that keeps the failures of the upstreams in
 // failures. upstream is the resolver of the default upstreams.
 func NewFailureCacheResolver(failures *FailureCache, upstream Resolver) ChainedResolver {
+	return newFailureCacheResolver(failureOfUpstreams, failures, upstream)
+}
+
+// newFailureCacheResolver creates the resolver that keeps the failures of kind in failures
+func newFailureCacheResolver(kind failureKind, failures *FailureCache, upstream Resolver) *FailureCacheResolver {
 	r := &FailureCacheResolver{
 		typed:    withType("failure_cache"),
 		failures: failures,
+		kind:     kind,
 	}
 	// NewUpstreamTreeResolver returns the group resolver itself when only one group exists, so
 	// any other upstream means a single group
@@ -589,7 +604,7 @@ func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Reque
 		last  *resolutionFailure
 	)
 
-	if !r.failures.holdsNone(failureOfUpstreams) {
+	if !r.failures.holdsNone(r.kind) {
 		var refused *resolutionFailure
 
 		key, keyed = r.key(ctx, request), true
@@ -603,7 +618,7 @@ func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Reque
 	switch {
 	case err == nil && !isFailure(response):
 		// not only if a failure was kept when the query was asked: one may have come since
-		if !r.failures.holdsNone(failureOfUpstreams) {
+		if !r.failures.holdsNone(r.kind) {
 			if !keyed {
 				key = r.key(ctx, request)
 			}
@@ -655,5 +670,5 @@ func (r *FailureCacheResolver) key(ctx context.Context, request *model.Request) 
 		group = r.upstreams.upstreamGroupByClient(logger, request)
 	}
 
-	return failureKey(failureOfUpstreams, group, request.Req, util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req))
+	return failureKey(r.kind, group, request.Req, util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req))
 }

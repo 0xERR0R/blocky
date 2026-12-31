@@ -382,16 +382,20 @@ var _ = Describe("A resolution failure", func() {
 
 			Expect(asked()).Should(Equal(1))
 
-			// a validation failure is kept in the same cache, and goes with it
+			// a validation failure and the failure of a lookup of the validator are kept in the same
+			// cache, and go with it
 			failures.keep(failureKey(failureOfValidation, "", query().Req, nil), nil,
 				&resolutionFailure{err: errors.New("bogus")})
-			Expect(keptFailures(failures)).Should(Equal(2))
+			failures.keep(failureKey(failureOfLookups, "", query().Req, nil), nil,
+				&resolutionFailure{err: errors.New("no keys")})
+			Expect(keptFailures(failures)).Should(Equal(3))
 
 			answers.FlushCaches(ctx)
 
 			Expect(keptFailures(failures)).Should(BeZero())
 			Expect(failures.holdsNone(failureOfUpstreams)).Should(BeTrue())
 			Expect(failures.holdsNone(failureOfValidation)).Should(BeTrue())
+			Expect(failures.holdsNone(failureOfLookups)).Should(BeTrue())
 
 			resp, err := sut.Resolve(ctx, query())
 			Expect(err).Should(Succeed())
@@ -837,6 +841,7 @@ var _ = Describe("A resolution failure", func() {
 
 			Expect(named(failureOfUpstreams, "group", nil, unchanged)).ShouldNot(Equal(plain))
 			Expect(named(failureOfValidation, "", nil, unchanged)).ShouldNot(Equal(plain))
+			Expect(named(failureOfLookups, "", nil, unchanged)).ShouldNot(Equal(plain))
 
 			with := named(failureOfUpstreams, "", subnet("192.0.2.0"), unchanged)
 			Expect(with).ShouldNot(Equal(plain))
@@ -1136,9 +1141,15 @@ var _ = Describe("A resolution failure", func() {
 	})
 })
 
-// keptFailures is the number of failures of both kinds that failures holds
+// keptFailures is the number of failures of every kind that failures holds
 func keptFailures(failures *FailureCache) int {
-	return failures.entries[failureOfUpstreams].held.Len() + failures.entries[failureOfValidation].held.Len()
+	kept := 0
+
+	for _, entries := range failures.entries {
+		kept += entries.held.Len()
+	}
+
+	return kept
 }
 
 var _ = Describe("The cache of resolution failures", func() {
