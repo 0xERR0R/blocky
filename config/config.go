@@ -216,12 +216,19 @@ func (l *ListenConfig) UnmarshalYAML(unmarshal func(any) error) error {
 	return l.UnmarshalText([]byte(str))
 }
 
-// prefixPorts ensures all ports have a : prefix
+// prefixPorts trims the addresses and ensures all ports have a : prefix
 func (l *ListenConfig) prefixPorts() {
 	for i, addr := range *l {
-		if !strings.ContainsRune(addr, ':') {
-			(*l)[i] = ":" + addr
+		// With spaces but no port it stays as it is and fails: trimmed, it would listen on a random port.
+		if trimmed := strings.TrimSpace(addr); !strings.HasSuffix(":"+trimmed, ":") {
+			addr = trimmed
 		}
+
+		if !strings.ContainsRune(addr, ':') {
+			addr = ":" + addr
+		}
+
+		(*l)[i] = addr
 	}
 }
 
