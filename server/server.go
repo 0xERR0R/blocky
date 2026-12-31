@@ -1110,7 +1110,9 @@ func (s *Server) resolveQuery(
 
 	// the client as the resolver chain took it, which the scope of a subnet option depends on
 	query.client = resolver.ClientAddress(&s.cfg.ECS, query.subnet, request.ClientIP)
-	query.identity = resolver.OwnIdentityBlock(&s.cfg.ECS, query.subnet, request.ClientIP)
+	if query.subnet != nil {
+		query.identity = resolver.OwnIdentityBlock(&s.cfg.ECS, query.subnet, request.ClientIP)
+	}
 
 	// the same for an option of an upstream's reply on its way to the client
 	util.KeepEdns0Options(response.Res, func(code uint16) bool {

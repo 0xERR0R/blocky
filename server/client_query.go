@@ -52,7 +52,8 @@ type clientQuery struct {
 
 	// identity is the ECS option of an answer for the address block that the query was answered
 	// for as for blocky itself, with no subnet for the upstream, if the address of its client or
-	// of its option is unroutable (see resolver.OwnIdentityBlock), and else nil
+	// of its option is unroutable (see resolver.OwnIdentityBlock), and else nil. A query without
+	// a subnet option has none: no reply to it names a block.
 	identity *dns.EDNS0_SUBNET
 
 	// wantsDNSSEC is the state of the EDNS0 DO bit in the query.
