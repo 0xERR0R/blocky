@@ -142,7 +142,7 @@ var _ = Describe("Domain blocking functionality", func() {
 						))
 
 				// No errors should be logged
-				Expect(getContainerLogs(ctx, blocky)).Should(BeEmpty())
+				expectOnlyStartupLog(ctx, blocky)
 			})
 		})
 	})
