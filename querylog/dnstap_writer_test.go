@@ -1,6 +1,7 @@
 package querylog
 
 import (
+	"io"
 	"net"
 	"path/filepath"
 	"strings"
@@ -239,7 +240,9 @@ var _ = Describe("DnstapWriter", func() {
 				Expect(err).Should(Succeed())
 				DeferCleanup(listener.Close)
 
-				writer, err := NewDnstapWriter("unix:"+sockPath, time.Millisecond, "test-instance")
+				// golang-dnstap also uses the flush interval as the Frame Streams
+				// handshake deadline. Allow time to schedule the reader under -race.
+				writer, err := NewDnstapWriter("unix:"+sockPath, 250*time.Millisecond, "test-instance")
 				Expect(err).Should(Succeed())
 				DeferCleanup(func() { Expect(writer.Close()).Should(Succeed()) })
 
@@ -270,6 +273,11 @@ var _ = Describe("DnstapWriter", func() {
 				Expect(dt.GetMessage().GetType()).Should(Equal(dnstap.Message_CLIENT_RESPONSE))
 				Expect(dt.GetMessage().GetQueryMessage()).Should(Equal(queryWire))
 				Expect(dt.GetMessage().GetSocketProtocol()).Should(Equal(expectedSocketProtocol))
+
+				// Consume STOP so the bidirectional reader sends FINISH.
+				Expect(writer.Close()).Should(Succeed())
+				_, err = reader.ReadFrame(buf)
+				Expect(err).Should(MatchError(io.EOF))
 			},
 			Entry("UDP", model.RequestProtocolUDP, dnstap.SocketProtocol_UDP),
 			Entry("DNS over TLS", model.RequestProtocolTLS, dnstap.SocketProtocol_DOT),
