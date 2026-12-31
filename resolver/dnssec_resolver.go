@@ -239,11 +239,12 @@ func (r *DNSSECResolver) answer(
 // more of the budget, and its query does not go to the cache, whichever reply it was.
 //
 // A reply is not asked for again either if a DS or DNSKEY lookup of its validation ended without
-// a reply (see dnssec.Verdict), whatever the verdict rests on: the second ask would make that
-// lookup again and wait for it again. The upstream resolver made its tries for it (RFC 9520 §3.1:
-// a resolver "MUST NOT retry a given query to a server address over a given DNS transport more
-// than twice"), so the client gets its SERVFAIL after one wait for them. A lookup whose two tries
-// both got a reply that does not answer it is no such lookup: the reply is asked for again.
+// a reply (see dnssec.Verdict), whatever the verdict rests on: the second ask would meet the kept
+// failure of that lookup, and end the same way. The upstream resolver made its tries for it
+// (RFC 9520 §3.1: a resolver "MUST NOT retry a given query to a server address over a given DNS
+// transport more than twice"), so the client gets its SERVFAIL after one wait for them. A lookup
+// whose two tries both got a reply that does not answer it is no such lookup: the reply is asked
+// for again.
 //
 // A verdict that rests on such a lookup keeps nothing for its query. That is the resolution
 // failure of the lookup (RFC 9520 §2), and it is kept as such: this query, and every other that

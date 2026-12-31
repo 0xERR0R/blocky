@@ -254,8 +254,8 @@ func NewValidator(
 // resolver returned an error, timed out or answered with a failure reply, such as SERVFAIL or
 // REFUSED, after its own tries, for the first try of the lookup or for its second (see lookup).
 // Whatever the verdict rests on, the same
-// question asked again makes that lookup again and waits for it again: a reply that is Bogus
-// with it is not asked for again.
+// question asked again meets the kept failure of that lookup: a reply that is Bogus with it is
+// not asked for again.
 //
 // RestsOnNoReply says that such a lookup is why the reply is Bogus. The failure is then a
 // resolution failure of the lookup (RFC 9520 §2), and no validation failure of the reply.

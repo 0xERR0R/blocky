@@ -458,8 +458,9 @@ func (b *budget) lookupFailed(key lookupKey, err error) {
 // lookup asks upstream for the DS or DNSKEY RRset of name, for the chain of trust walk, and
 // returns the reply. It returns an error if the lookup could not be completed: upstream gave no
 // reply, or one that does not answer the query (see incomplete). What such a lookup leaves open
-// is for classifyUndetermined to say. Nothing of it is cached, so the next validation asks again
-// (issue #2120).
+// is for classifyUndetermined to say. Nothing of the zone is cached for it (issue #2120). A lookup
+// without a reply is not made again while the resolver that is asked keeps its failure; after any
+// other the next validation asks again.
 //
 // A reply that came and does not answer is asked for once more, which gives a resolver that
 // failed for a moment, or another one of the upstream group, the chance to answer. A query

@@ -2021,8 +2021,9 @@ the client gets:
   whose validation ran out of one of them is not asked for again.
 - A response is not asked for again either when a DNSKEY or DS lookup of its validation ended without a reply or
   with a reply that reports a failure, such as SERVFAIL or REFUSED, whatever else is wrong with the response:
-  asking again would make that lookup again and wait for it again. The upstream made its own tries for it (RFC 9520
-  §3.1), and the client gets its SERVFAIL after one wait for them.
+  that lookup is not made again while its failure is kept (see [Failed queries](#failed-queries)), so a second
+  response would fail the same way. The upstream made its own tries for it (RFC 9520 §3.1), and the client gets its
+  SERVFAIL after one wait for them.
 - The cache holds the second response in the place of the first, if it is one that can be cached.
 - A query that fails validation twice, because its second response failed too or did not come, is answered
   SERVFAIL for the time of `caching.cacheTimeFailure` (a second by default), with the EDE code of that failure,

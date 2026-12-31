@@ -1593,7 +1593,7 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(BeZero())
 			})
 
-			// Whatever the verdict rests on: a second ask would make the lookup again that got no reply.
+			// Whatever the verdict rests on: a second ask would meet the kept failure of the lookup.
 			// www.sub.example.com. A has an RRSIG of each of two zones. That of example.com. is the RRSIG
 			// of other data. That of sub.example.com. cannot be tried, as the query for the DS RRset of
 			// that zone gets no reply.
