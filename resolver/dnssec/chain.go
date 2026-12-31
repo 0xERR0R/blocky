@@ -63,8 +63,14 @@ func validationCacheKey(ctx context.Context, domain string) string {
 
 // cachedZoneStatus returns the unexpired cache entry for domain within the originating client's
 // view (see validationCacheKey), or nil. A walk records a cache hit for an entry that it uses: it
-// may look at one that it cannot use.
+// may look at one that it cannot use. The validation of a client-specific reply never reads the
+// cache: an entry was established from some other client's view of the zone (see
+// WithPerClientValidation).
 func (v *Validator) cachedZoneStatus(ctx context.Context, domain string) *zoneStatus {
+	if PerClientValidation(ctx) {
+		return nil
+	}
+
 	status, ttl := v.validationCache.Get(validationCacheKey(ctx, domain))
 	// The cache returns expired entries until its cleanup runs; keys must not outlive their TTL.
 	if status == nil || ttl <= 0 {
@@ -94,9 +100,13 @@ func (v *Validator) cachedZoneStatus(ctx context.Context, domain string) *zoneSt
 // Neither is a Bogus result of the validation of a first reply, after which the question is asked
 // once more: the fault may be that of one reply to a lookup, and the validation of the second
 // reply walks again and stores what it finds (see FirstAsk).
+//
+// Nothing is cached either for the validation of a client-specific reply: clients of one upstream
+// group share the cache, and what such a reply proves holds for that client's view only (see
+// WithPerClientValidation).
 func (v *Validator) setCachedZoneStatus(ctx context.Context, domain string, status zoneStatus) {
-	if status.result == ValidationResultIndeterminate || budgetFrom(ctx).ranOut() ||
-		status.result == ValidationResultBogus && asksAgain(ctx) {
+	if PerClientValidation(ctx) || status.result == ValidationResultIndeterminate ||
+		budgetFrom(ctx).ranOut() || status.result == ValidationResultBogus && asksAgain(ctx) {
 		return
 	}
 

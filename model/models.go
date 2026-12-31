@@ -76,6 +76,16 @@ type Response struct {
 	// keep the `reason` label bounded even with large deny lists.
 	ReasonLabel string
 	RType       ResponseType
+	// PerClient says that the answer was made for the client that asked it: it came from an
+	// upstream that answers differently per client — one tagged `?proxyProtocol=v2`, which is
+	// told the client's address in a PROXY v2 header on the connection carrying the query
+	// (see resolver/proxy_upstream.go). A cache shared between clients keys its entries by the
+	// question alone, which does not say for which client an answer was made, so such an answer
+	// must never be kept: the caching resolver passes these through uncached
+	// (see CachingResolver.putInCache). The DNSSEC validator keeps its two caches — of validation
+	// failures and of zone statuses — per upstream group for the same reason, and an answer made
+	// for one client feeds neither of them (see dnssec.WithPerClientValidation).
+	PerClient bool
 }
 
 // RequestProtocol represents the server protocol ENUM(

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"sync/atomic"
 
@@ -66,11 +67,32 @@ var _ = Describe("Query functions", func() {
 	Describe("withQueryBudget", func() {
 		It("should share one budget with every derived context", func() {
 			ctx := withQueryBudget(context.Background(), 2)
-			derived := WithClientContext(ctx, nil, nil, "", "view")
+			derived := WithClientContext(ctx, nil, 0, nil, "", "view")
 
 			Expect(sut.consumeQueryBudget(ctx)).Should(Succeed())
 			Expect(sut.consumeQueryBudget(derived)).Should(Succeed())
 			Expect(sut.consumeQueryBudget(ctx)).Should(MatchError(ContainSubstring("budget exhausted")))
+		})
+	})
+
+	Describe("queryRecords client identity", func() {
+		It("asks auxiliary queries as the client did and marks a client-specific reply", func() {
+			vctx := withQueryBudget(
+				WithClientContext(context.Background(), net.ParseIP("192.0.2.7"), 5342, nil, "", "view"), 5)
+
+			mockUpstream.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
+				Expect(req.ClientIP.String()).Should(Equal("192.0.2.7"))
+				Expect(req.ClientPort).Should(Equal(uint16(5342)))
+
+				return &model.Response{Res: new(dns.Msg), RType: model.ResponseTypeRESOLVED, PerClient: true}, nil
+			}
+
+			_, err := sut.queryRecords(vctx, "example.com.", dns.TypeTXT)
+			Expect(err).Should(Succeed())
+
+			// the auxiliary reply made for this client alone makes the whole validation
+			// client-specific, which is what the shared caches must not take (see PerClientValidation)
+			Expect(PerClientValidation(vctx)).Should(BeTrue())
 		})
 	})
 

@@ -469,6 +469,14 @@ func unpackReplyWithID0(packed []byte, query *dns.Msg) (*dns.Msg, error) {
 	return reply, nil
 }
 
+// perClient is true exactly when the client is proxy-enabled: every exchange of such a client
+// goes through r.proxy over TCP, each connection naming its client (see proxy_upstream.go), so
+// every answer it gets is made for that client. Without the proxy, the upstream answers for
+// blocky itself, and the answer is the same whoever asked.
+func (r *dnsUpstreamClient) perClient() bool {
+	return r.proxy != nil
+}
+
 func (r *dnsUpstreamClient) fmtURL(ip net.IP, port uint16, _ string) string {
 	return net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
 }
@@ -773,7 +781,17 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 		resp = failureFor(request.Req, resp)
 	}
 
-	return &model.Response{Res: attributed(resp), Reason: r.reason}, nil
+	// An answer of a proxy-enabled upstream is made for the client named in the header of the
+	// connection that carried its query, and for no other: say so, so no shared cache keeps it
+	// (see model.Response.PerClient). Only the plain-DNS client can be proxy-enabled — the
+	// config refuses the parameter on an encrypted upstream, where one connection carries many
+	// clients and no single header can describe them.
+	var perClient bool
+	if c, ok := r.upstreamClient.(*dnsUpstreamClient); ok {
+		perClient = c.perClient()
+	}
+
+	return &model.Response{Res: attributed(resp), Reason: r.reason, PerClient: perClient}, nil
 }
 
 // ask sends query, the query of request or one in its place, to the upstream, at the next of its

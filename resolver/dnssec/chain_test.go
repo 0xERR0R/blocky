@@ -109,6 +109,20 @@ var _ = Describe("Chain of trust validation", func() {
 			Expect(found).Should(BeTrue())
 			Expect(cached).Should(Equal(ValidationResultBogus))
 		})
+
+		It("shares nothing with the validation of a client-specific reply", func() {
+			perClient := WithPerClientValidation(ctx)
+
+			sut.setCachedValidation(ctx, "example.com.", ValidationResultSecure)
+			_, found := sut.getCachedValidation(perClient, "example.com.")
+			Expect(found).Should(BeFalse(),
+				"a status established from another client's view must not name the zone for a client-specific answer")
+
+			sut.setCachedValidation(perClient, "mine.example.", ValidationResultInsecure)
+			_, found = sut.getCachedValidation(ctx, "mine.example.")
+			Expect(found).Should(BeFalse(),
+				"what a client-specific reply proves must not enter the cache the group shares")
+		})
 	})
 
 	Describe("getParentDomain", func() {

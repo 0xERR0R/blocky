@@ -209,17 +209,14 @@ func (r *DNSSECResolver) answer(
 			return response, nil
 		}
 
-		// Preserve the originating client's identity so DS/DNSKEY sub-queries issued
-		// during validation resolve from the same upstream view as the answer.
-		validationCtx := dnssec.WithClientContext(ctx, request.ClientIP, request.ClientNames,
-			request.RequestClientID, q.view)
+		validationCtx := r.validationContext(ctx, request, q, response)
 
 		// The first reply to a question is asked for once more if it fails validation (see failed)
 		if !request.AskedAgain {
 			validationCtx = dnssec.FirstAsk(validationCtx)
 		}
 
-		verdict := r.validator.Validate(validationCtx, response.Res, request.Req.Question[0])
+		verdict := r.validate(validationCtx, response, request.Req.Question[0])
 		result := verdict.Result
 
 		logger.Debugf("DNSSEC validation result for %s: %s",
@@ -249,6 +246,44 @@ func (r *DNSSECResolver) answer(
 	}
 
 	return response, nil
+}
+
+// validationContext returns the ctx that validates response for request. It carries the
+// originating client's identity so DS/DNSKEY sub-queries issued during validation resolve from
+// the same upstream view as the answer, and it says when the answer was made for this client
+// alone: what validation walks over in such an answer belongs to that client's view and stays
+// out of the caches the group shares (see dnssec.WithPerClientValidation and
+// model.Response.PerClient).
+func (r *DNSSECResolver) validationContext(
+	ctx context.Context, request *model.Request, q *askedQuery, response *model.Response,
+) context.Context {
+	validationCtx := dnssec.WithClientContext(ctx, request.ClientIP, request.ClientPort,
+		request.ClientNames, request.RequestClientID, q.view)
+
+	if response.PerClient {
+		validationCtx = dnssec.WithPerClientValidation(validationCtx)
+	}
+
+	return validationCtx
+}
+
+// validate validates response for question in ctx. When an auxiliary reply only reveals mid-walk
+// that the validation is client-specific, it validates once more: the first walk may have taken
+// a cached zone-status ancestor established from another client's view while the shared cache
+// was still open to it, and the restart, with the cache now closed, walks to the zone again from
+// its root (see dnssec.PerClientValidation). The second walk spends from the same budget as the
+// first, and may come out less certain for it — never more trusting.
+func (r *DNSSECResolver) validate(
+	ctx context.Context, response *model.Response, question dns.Question,
+) dnssec.Verdict {
+	perClientBefore := dnssec.PerClientValidation(ctx)
+	verdict := r.validator.Validate(ctx, response.Res, question)
+
+	if !perClientBefore && dnssec.PerClientValidation(ctx) {
+		verdict = r.validator.Validate(ctx, response.Res, question)
+	}
+
+	return verdict
 }
 
 // failureCacheKey returns what names the query of request in the cache of validation failures, for
@@ -316,6 +351,11 @@ func failureCacheKey(request *model.Request, view string, subnet *dns.EDNS0_SUBN
 // of two (RFC 4035 §4.7) is for replies that are asked for again. A validation that a timeout or
 // an unreachable server stopped is a resolution failure (RFC 9520 §2.3), and "Resolvers MUST
 // cache resolution failures for at least 1 second" (RFC 9520 §3.2): it is kept from the first.
+//
+// A validation of an answer made for its client alone keeps nothing: that failure belongs to
+// the client's view, and must refuse no one else's query — as little does it become a refusal
+// when the answer itself was shared but an auxiliary reply of its validation was not (see
+// dnssec.PerClientValidation).
 func (r *DNSSECResolver) failed(
 	ctx context.Context, logger *logrus.Entry, request *model.Request, q *askedQuery, verdict dnssec.Verdict,
 ) (*model.Response, error) {
@@ -334,7 +374,7 @@ func (r *DNSSECResolver) failed(
 		logger.Debugf("No second reply for %s: %v", name, err)
 	}
 
-	if !verdict.RanOut {
+	if !verdict.RanOut && !dnssec.PerClientValidation(ctx) {
 		if key := q.failureKey(request); key != "" {
 			failure.refused = refusalAfter(q.last)
 			r.failureCache.Put(key, failure, failure.refused+failureMemory)

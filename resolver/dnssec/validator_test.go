@@ -606,7 +606,7 @@ var _ = Describe("DNSSECValidator", func() {
 		It("should preserve the originating client context on DNSKEY sub-queries", func() {
 			clientIP := net.ParseIP("203.0.113.9")
 			budgetCtx := withQueryBudget(ctx, 30)
-			budgetCtx = WithClientContext(budgetCtx, clientIP, []string{"client.lan"}, "client-1", "default")
+			budgetCtx = WithClientContext(budgetCtx, clientIP, 0, []string{"client.lan"}, "client-1", "default")
 
 			var captured *model.Request
 			mockUpstream.ResolveFn = func(_ context.Context, req *model.Request) (*model.Response, error) {
@@ -701,8 +701,8 @@ var _ = Describe("DNSSECValidator", func() {
 			// GHSA-x845-2f78-7v36 finding 3: the validation cache must not be keyed by bare
 			// domain name. A status established for one client view (upstream group) must not be
 			// reused for a different view, or one response path can seed DNSSEC state for another.
-			viewA := WithClientContext(ctx, net.ParseIP("203.0.113.1"), []string{"a.lan"}, "client-a", "group-a")
-			viewB := WithClientContext(ctx, net.ParseIP("198.51.100.2"), []string{"b.lan"}, "client-b", "group-b")
+			viewA := WithClientContext(ctx, net.ParseIP("203.0.113.1"), 0, []string{"a.lan"}, "client-a", "group-a")
+			viewB := WithClientContext(ctx, net.ParseIP("198.51.100.2"), 0, []string{"b.lan"}, "client-b", "group-b")
 
 			// A zone status is stored for a validation, whose context has a budget
 			sut.setCachedValidation(withQueryBudget(viewA, 10), victim, ValidationResultInsecure)
@@ -736,7 +736,7 @@ var _ = Describe("DNSSECValidator", func() {
 				{"192.0.2.11", "default", 3},
 				{"192.0.2.12", "other", 6},
 			} {
-				clientCtx := WithClientContext(ctx, net.ParseIP(client.ip), nil, "", client.view)
+				clientCtx := WithClientContext(ctx, net.ParseIP(client.ip), 0, nil, "", client.view)
 
 				Expect(v.ValidateResponse(clientCtx, response, question)).Should(Equal(ValidationResultSecure))
 				Expect(queries).Should(Equal(client.queries), "client %d", i)
