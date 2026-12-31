@@ -982,4 +982,42 @@ var _ = Describe("ParseUpstream proxyProtocol parameter", func() {
 		Expect(err).Should(Succeed())
 		Expect(result.ProxyProtocol).Should(BeEmpty())
 	})
+
+	It("keeps an HTTPS endpoint query string in the path", func() {
+		result, err := ParseUpstream("https://doh.example/dns-query?token=abc")
+		Expect(err).Should(Succeed())
+		Expect(result.Net).Should(Equal(NetProtocolHttps))
+		Expect(result.Host).Should(Equal("doh.example"))
+		Expect(result.Path).Should(Equal("/dns-query?token=abc"))
+		Expect(result.ProxyProtocol).Should(BeEmpty())
+
+		result, err = ParseUpstream("https://doh.example/dns-query?token=abc#alt-name")
+		Expect(err).Should(Succeed())
+		Expect(result.CommonName).Should(Equal("alt-name"))
+		Expect(result.Path).Should(Equal("/dns-query?token=abc"))
+		Expect(result.String()).Should(Equal("https://doh.example/dns-query?token=abc"))
+	})
+
+	It("refuses proxyProtocol on HTTPS even next to endpoint parameters", func() {
+		_, err := ParseUpstream("https://doh.example/dns-query?token=abc&proxyProtocol=v2")
+		Expect(err).Should(MatchError(ContainSubstring("proxyProtocol=v2 supports plain (tcp+udp) upstreams")))
+	})
+
+	It("refuses an explicitly empty value instead of reading it as absent", func() {
+		_, err := ParseUpstream("dns1.lan?proxyProtocol=")
+		Expect(err).Should(MatchError(ContainSubstring("invalid proxyProtocol")))
+
+		// the empty value must not pass as "no parameter": that would strip the
+		// endpoint query of the token it carries and accept the header silently
+		_, err = ParseUpstream("https://doh.example/dns-query?token=abc&proxyProtocol=")
+		Expect(err).Should(MatchError(ContainSubstring("invalid proxyProtocol")))
+	})
+
+	It("parses the documented order with the common name last", func() {
+		result, err := ParseUpstream("dns1.lan?proxyProtocol=v2#alt-name")
+		Expect(err).Should(Succeed())
+		Expect(result.Host).Should(Equal("dns1.lan"))
+		Expect(result.ProxyProtocol).Should(Equal(ProxyProtocolV2))
+		Expect(result.CommonName).Should(Equal("alt-name"))
+	})
 })

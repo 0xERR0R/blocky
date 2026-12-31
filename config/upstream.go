@@ -30,6 +30,10 @@ const (
 	// ProxyProtocolV2 is the PROXY protocol v2, the only version an upstream
 	// currently supports; see ProxyProtocol.
 	ProxyProtocolV2 ProxyProtocol = "v2"
+
+	// proxyProtocolParam is the name of the only upstream parameter defined
+	// so far; see ProxyProtocol.
+	proxyProtocolParam = "proxyProtocol"
 )
 
 // Upstream is the definition of external DNS server
@@ -115,6 +119,10 @@ func (u *Upstream) UnmarshalText(data []byte) error {
 // ParseUpstream creates new Upstream from passed string in format
 // [net:]host[:port][/path][?proxyProtocol=v2][#commonname]
 // or DNS Stamp format: sdns://...
+//
+// For HTTPS upstreams the query string is part of the endpoint URL and is kept
+// in Path (it reaches the DoH request), unless it names the proxyProtocol
+// parameter, which is refused as an upstream parameter.
 func ParseUpstream(upstream string) (Upstream, error) {
 	// Check if it's a DNS stamp
 	if isDNSStamp(upstream) {
@@ -126,14 +134,14 @@ func ParseUpstream(upstream string) (Upstream, error) {
 
 	var port uint16
 
-	upstream, params, err := extractQueryParams(upstream)
-	if err != nil {
-		return Upstream{}, err
-	}
-
 	commonName, upstream := extractCommonName(upstream)
 
 	n, upstream := extractNet(upstream)
+
+	upstream, params, err := extractQueryParams(upstream, n)
+	if err != nil {
+		return Upstream{}, err
+	}
 
 	path, upstream = extractPath(upstream)
 
@@ -186,10 +194,18 @@ func ParseUpstream(upstream string) (Upstream, error) {
 
 // extractQueryParams splits the `?key=value` parameter section off an upstream
 // string and parses it, refusing parameters Blocky does not know so a typo
-// fails at startup instead of silently doing nothing.
-func extractQueryParams(upstream string) (string, url.Values, error) {
+// fails at startup instead of silently doing nothing. net is the protocol the
+// string declares: on HTTPS the query string is part of the endpoint URL (it
+// is kept for extractPath to put in Path, exactly as before the parameter
+// existed) and is taken as a parameter section only when it names
+// proxyProtocol, so the transport check can still refuse it.
+func extractQueryParams(upstream string, net NetProtocol) (string, url.Values, error) {
 	base, query, hasQuery := strings.Cut(upstream, "?")
 	if !hasQuery {
+		return upstream, nil, nil
+	}
+
+	if net == NetProtocolHttps && !queryHasParam(query, proxyProtocolParam) {
 		return upstream, nil, nil
 	}
 
@@ -198,24 +214,45 @@ func extractQueryParams(upstream string) (string, url.Values, error) {
 		return "", nil, fmt.Errorf("invalid upstream parameters '%s': %w", query, err)
 	}
 
-	for name := range params {
-		if name != "proxyProtocol" {
-			return "", nil, fmt.Errorf("unknown upstream parameter '%s'", name)
+	// An HTTPS query reached here only because it names proxyProtocol; other
+	// keys are part of the endpoint URL, not Blocky's business. The proxyProtocol
+	// key itself is refused below by the transport check.
+	if net != NetProtocolHttps {
+		for name := range params {
+			if name != proxyProtocolParam {
+				return "", nil, fmt.Errorf("unknown upstream parameter '%s'", name)
+			}
 		}
 	}
 
 	return base, params, nil
 }
 
+// queryHasParam reports whether a raw query section names the given parameter
+// key, without fully parsing it: an HTTPS endpoint query can contain anything a
+// URL query can and must not be rejected for, say, a stray percent-escape.
+func queryHasParam(query, key string) bool {
+	for pair := range strings.SplitSeq(query, "&") {
+		if name, _, _ := strings.Cut(pair, "="); name == key {
+			return true
+		}
+	}
+
+	return false
+}
+
 // parseProxyProtocolParam reads the proxyProtocol parameter; net is the
 // protocol the upstream string declares, checked against what the header can
-// ride on. A value other than the one defined version fails loudly.
+// ride on. A value other than the one defined version fails loudly — an
+// explicitly empty value with it: ?proxyProtocol= names the parameter without
+// choosing the version, and on an HTTPS endpoint it would otherwise also strip
+// the endpoint query of its parameters.
 func parseProxyProtocolParam(params url.Values, net NetProtocol) (ProxyProtocol, error) {
-	value := params.Get("proxyProtocol")
-	if value == "" {
+	if !params.Has(proxyProtocolParam) {
 		return "", nil
 	}
 
+	value := params.Get(proxyProtocolParam)
 	if value != string(ProxyProtocolV2) {
 		return "", fmt.Errorf("invalid proxyProtocol '%s': only '%s' is supported", value, ProxyProtocolV2)
 	}
