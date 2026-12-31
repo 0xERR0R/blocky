@@ -530,13 +530,15 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 		resp, rtt = tcpResp, tcpRTT
 
 	case resp.Truncated:
-		// Re-ask over TCP, which has no size limit, with the original request. If TCP gives no reply,
-		// or a message that is not the reply to the request, the truncated UDP answer is kept: the
-		// downstream `Server` sets the TC bit if it is too big for the client's transport.
+		// Re-ask over TCP, which has no size limit, with the original request. A truncated reply is
+		// one to ignore and ask again for (RFC 2181 §9), not an answer: it must not be returned, and
+		// a TCP failure here fails the exchange.
 		tcpResp, tcpRTT, tcpErr := r.tcpClient.ExchangeContext(ctx, msg, upstreamURL)
-		if tcpErr == nil && isReplyTo(msg, tcpResp) {
-			resp, rtt = tcpResp, tcpRTT
+		if tcpErr != nil {
+			return nil, 0, fmt.Errorf("UDP response is truncated and TCP fallback failed: %w", tcpErr)
 		}
+
+		resp, rtt = tcpResp, tcpRTT
 
 	case resp.Rcode == dns.RcodeServerFailure:
 		// The upstream failed over UDP: re-ask over TCP, as a server may fail over one transport

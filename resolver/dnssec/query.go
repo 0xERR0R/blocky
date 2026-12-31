@@ -595,8 +595,8 @@ func (v *Validator) queryRecords(ctx context.Context, domain string, qtype uint1
 		return nil, &failureReplyError{rcode: response.Res.Rcode, domain: domain}
 	}
 
-	// The upstream keeps a truncated UDP reply when its TCP retry fails. Records may be missing
-	// from it, so it counts as a failed query, not as an answer without them.
+	// Records may be missing from a truncated reply, which an upstream can send over any
+	// transport: it counts as a failed query, not as an answer without them.
 	if response.Res.Truncated {
 		return nil, fmt.Errorf("upstream query failed: %w for %s", errTruncated, domain)
 	}

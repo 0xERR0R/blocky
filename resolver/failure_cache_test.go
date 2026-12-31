@@ -279,6 +279,47 @@ var _ = Describe("A resolution failure", func() {
 		Expect(keptFailures(failures)).Should(BeZero(), "the row of failures has ended")
 	})
 
+	// A reply that is truncated over UDP is asked for again over TCP. If that fails, the query got
+	// no reply: the truncated one is one to ignore (RFC 2181 §9), whatever it holds of an answer.
+	It("that is a truncated reply over UDP which TCP does not complete is kept, follows the one before, and ends with an answer",
+		func(ctx context.Context) {
+			var truncated atomic.Bool
+
+			truncated.Store(true)
+
+			server := newMockTCPUDPUpstreamServer(func(request *dns.Msg) *dns.Msg {
+				reply := replyWithRR(request, "example.com. 300 IN A 192.0.2.1")
+				reply.Truncated = truncated.Load()
+
+				return reply
+			}, nil) // TCP connections are refused
+			sut, failures := keeping(ctx, false, resolverFor(server.StartUDPOnly()))
+
+			for n, kept := range []time.Duration{time.Second, 2 * time.Second} {
+				_, err := sut.Resolve(ctx, query())
+				Expect(err).Should(MatchError(ContainSubstring("UDP response is truncated and TCP fallback failed")))
+				Expect(server.UDPCallCount()).Should(Equal(n + 1))
+
+				// within the time of the failure the query is not asked again
+				_, again := sut.Resolve(ctx, query())
+				Expect(again).Should(MatchError(ContainSubstring("not tried again yet: " + err.Error())))
+				Expect(server.UDPCallCount()).Should(Equal(n + 1))
+
+				// the second failure follows the first: a truncated reply ends no row of failures
+				failure, _ := failures.entries[failureOfUpstreams].Get(keyOf(false))
+				Expect(failure.refused).Should(Equal(kept))
+
+				later(failures, false)
+			}
+
+			// after that time the upstream is asked again, and its answer ends the row
+			truncated.Store(false)
+
+			Expect(sut.Resolve(ctx, query())).Should(BeDNSRecord("example.com.", A, "192.0.2.1"))
+			Expect(server.UDPCallCount()).Should(Equal(3))
+			Expect(keptFailures(failures)).Should(BeZero(), "the row of failures has ended")
+		})
+
 	It("does not stand in front of an answer that the cache of answers has", func(ctx context.Context) {
 		var recovered atomic.Bool
 

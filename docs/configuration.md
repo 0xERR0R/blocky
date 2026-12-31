@@ -1254,7 +1254,9 @@ With following parameters you can tune the caching behavior:
 A query whose resolution failed is not asked again at once
 ([RFC 9520 §3.2](https://www.rfc-editor.org/rfc/rfc9520#section-3.2)). A resolution fails when none of the upstreams
 that were asked has an answer: they sent no reply (a timeout or an error), or a reply that reports a failure, such as
-SERVFAIL or REFUSED; or, with [DNSSEC validation](#dnssec-validation), when the answer failed validation. For the time
+SERVFAIL or REFUSED; or, with [DNSSEC validation](#dnssec-validation), when the answer failed validation. A reply that
+comes truncated over UDP is asked for again over TCP, and counts as no reply when that fails: nothing of it is passed
+on ([RFC 2181 §9](https://www.rfc-editor.org/rfc/rfc2181#section-9)). For the time
 of `caching.cacheTimeFailure` the same query gets what the failed one got, its RCODE and its extended DNS errors, and no
 upstream is asked. A failure reply that is longer than 512 octets with its extended DNS errors is kept without them: the
 same query then gets its RCODE alone. Each time the query fails again within a minute after that, with no answer in

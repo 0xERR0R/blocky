@@ -325,7 +325,9 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 				Expect(mockUpstream.TCPCallCount()).Should(Equal(1))
 			})
 
-			It("returns the truncated UDP answer when TCP is unreachable", func() {
+			// A truncated reply is one to ignore and ask again for (RFC 2181 §9): what it holds of an
+			// answer is not returned
+			It("returns an error, and not the truncated UDP answer, when TCP is unreachable", func() {
 				mockUpstream := newMockTCPUDPUpstreamServer(
 					func(req *dns.Msg) *dns.Msg {
 						resp := replyWithRR(req, "example.com. 123 IN A 1.2.3.4")
@@ -340,9 +342,8 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 				sut := newUpstreamResolverUnchecked(sutConfig, nil)
 
 				resp, err := sut.Resolve(ctx, newRequest("example.com.", A))
-				Expect(err).Should(Succeed())
-				Expect(resp).Should(BeDNSRecord("example.com.", A, "1.2.3.4"))
-				Expect(resp.Res.Truncated).Should(BeTrue())
+				Expect(err).Should(MatchError(ContainSubstring("UDP response is truncated and TCP fallback failed")))
+				Expect(resp).Should(BeNil())
 
 				Expect(mockUpstream.UDPCallCount()).Should(Equal(1))
 			})
@@ -1063,16 +1064,14 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 			Expect(mockUpstream.TCPCallCount()).Should(Equal(1))
 		})
 
-		It("keeps a truncated UDP answer when the message over TCP is not the reply to the query", func() {
+		It("over TCP, after a truncated UDP answer, such a message is no reply, and neither is that answer", func() {
 			mockUpstream := newMockTCPUDPUpstreamServer(
 				replyWith(func(reply *dns.Msg) { reply.Truncated = true }), replyWith(otherName))
 			sutConfig.Upstream = mockUpstream.Start()
 			sut := newUpstreamResolverUnchecked(sutConfig, nil)
 
-			response, err := sut.Resolve(ctx, newRequest("example.com.", A))
-			Expect(err).Should(Succeed())
-			Expect(response).Should(BeDNSRecord("example.com.", A, "1.2.3.4"))
-			Expect(response.Res.Truncated).Should(BeTrue())
+			_, err := sut.Resolve(ctx, newRequest("example.com.", A))
+			Expect(err).Should(notTheReply)
 			Expect(mockUpstream.TCPCallCount()).Should(Equal(1))
 		})
 
