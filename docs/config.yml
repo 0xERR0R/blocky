@@ -86,7 +86,7 @@ conditional:
   # Only the client's most specific entry applies, in addition to mapping: the most specific domain wins, and on the same domain the client's entry
   clientMapping:
     192.168.178.0/24:
-      internal.example.com: 192.168.178.1
+      internal.example.net: 192.168.178.1
 
 # optional: use allow/denylists to block queries (for example ads, trackers, adult pages etc.)
 blocking:

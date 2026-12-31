@@ -256,6 +256,17 @@ var _ = Describe("ConditionalUpstreamResolver clientMapping", Label("conditional
 			})
 		})
 
+		When("the client's domain ends in an escaped dot", func() {
+			BeforeEach(func() {
+				cfg.ClientMapping["192.168.68.0/22"].Upstreams[`printer\.`] = answering(subnetIP)
+			})
+
+			It("doesn't answer a client from what is kept for clients without the mapping", func() {
+				Expect(resolve(`printer\..`, other)).Should(fromUpstream(`printer\..`, ResponseTypeRESOLVED))
+				Expect(resolve(`printer\..`, client)).Should(conditional(`printer\..`, subnetIP))
+			})
+		})
+
 		When("the client's upstream has no answer and the query falls back", func() {
 			BeforeEach(func() {
 				cfg.Rewrite = map[string]string{"example.com": "shared.example"}

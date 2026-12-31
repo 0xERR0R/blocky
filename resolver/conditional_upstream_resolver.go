@@ -179,8 +179,8 @@ func (r *ConditionalUpstreamResolver) mapsForClient(request *model.Request) bool
 	}
 
 	name, _ := rewriteDomain(util.ExtractDomain(request.Req.Question[0]), r.cfg.Rewrite)
-	// a rewrite to the root leaves a trailing dot
-	_, target, found := r.viewOf(request).targetFor(util.ExtractDomainOnly(name))
+	// a rewrite to the root leaves a trailing dot; Fqdn keeps one that is escaped
+	_, target, found := r.viewOf(request).targetFor(util.ExtractDomainOnly(dns.Fqdn(name)))
 
 	return found && target.ofClient
 }
