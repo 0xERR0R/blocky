@@ -1006,6 +1006,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#csv-query-log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CSV query log
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#dnstap-query-log" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2383,6 +2394,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#csv-query-log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CSV query log
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#dnstap-query-log" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3250,7 +3272,7 @@ editor autocomplete and validation (see <a href="#editor-support-and-validation"
 <span class="w">  </span><span class="nt">creationAttempts</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
 <span class="w">  </span><span class="c1"># optional: Time between the creation attempts, default: 2s</span>
 <span class="w">  </span><span class="nt">creationCooldown</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2s</span>
-<span class="w">  </span><span class="c1"># optional: Which fields should be logged. You can choose one or more from: clientIP, clientName, responseReason, responseAnswer, question, duration. If not defined, it logs all fields</span>
+<span class="w">  </span><span class="c1"># optional: Which fields should be logged. You can choose one or more from: clientIP, clientName, responseReason, responseAnswer, question, duration, transport. If not defined, it logs all fields</span>
 <span class="w">  </span><span class="nt">fields</span><span class="p">:</span>
 <span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">clientIP</span>
 <span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">duration</span>
@@ -4442,7 +4464,7 @@ prevented.</p>
 <p>This filter assumes <code>logFormat: text</code> (the default); with <code>logFormat: json</code> the field becomes <code>"client_ip":"&lt;HOST&gt;"</code> and the <abbr title="Regular expression">regex</abbr> must be adjusted accordingly.</p>
 <h3 id="metrics">Metrics</h3>
 <ul>
-<li><code>blocky_rate_limit_drops_total{protocol="TCP|UDP"}</code> — counter, incremented on every drop (label cardinality is bounded).</li>
+<li><code>blocky_rate_limit_drops_total{protocol="UDP|TCP|TLS|HTTP|HTTPS|HTTP3|API"}</code> — counter, incremented on every drop (label cardinality is bounded).</li>
 <li><code>blocky_rate_limit_cap_exhausted_total</code> — counter, incremented when a new client is dropped because the in-memory bucket store has reached its hard cap. A non-zero value means the store is under sustained pressure from many distinct clients.</li>
 <li><code>blocky_rate_limit_active_buckets</code> — gauge, current number of in-memory token buckets.</li>
 </ul>
@@ -5410,6 +5432,76 @@ in Excel or OpenOffice Calc) or MySQL/MariaDB database.</p>
 <li><strong>Do not copy only <code>querylog.db</code></strong> for offline reading — you would miss un-checkpointed rows. Instead copy all three files together, run <code>PRAGMA wal_checkpoint(TRUNCATE);</code> first, or use <code>sqlite3 querylog.db ".backup backup.db"</code> (or <code>VACUUM INTO</code>).</li>
 <li>Use a tool with WAL support (a modern <code>sqlite3</code> <abbr title="Command Line Interface">CLI</abbr> does).</li>
 </ul>
+<h4 id="csv-query-log"><abbr title="Comma-separated values">CSV</abbr> query log</h4>
+<p>The <code>csv</code> and <code>csv-client</code> targets write one tab-separated file per day into the directory set via <code>queryLog.target</code>.
+The <code>csv</code> target writes a single file, <code>&lt;YYYY-MM-DD&gt;_ALL.log</code>; <code>csv-client</code> writes one file per day and client,
+<code>&lt;YYYY-MM-DD&gt;_&lt;client&gt;.log</code>.</p>
+<p>The files have no header row, and every row has the same 12 tab-separated columns:</p>
+<table>
+<thead>
+<tr>
+<th>Column</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. Timestamp</td>
+<td>Start of the query, <code>YYYY-MM-DD HH:MM:SS</code>, in the server's local time</td>
+</tr>
+<tr>
+<td>2. Client IP</td>
+<td>Origin IP of the request; <code>0.0.0.0</code> when <code>clientIP</code> logging is disabled</td>
+</tr>
+<tr>
+<td>3. Client names</td>
+<td>Resolved client names, <code>;</code>-separated; <code>none</code> when <code>clientName</code> logging is disabled</td>
+</tr>
+<tr>
+<td>4. Duration</td>
+<td>Processing time in milliseconds; <code>0</code> when <code>duration</code> logging is disabled</td>
+</tr>
+<tr>
+<td>5. Response reason</td>
+<td>Why the response was sent, e.g. <code>RESOLVED</code>, <code>CUSTOM DNS</code> or <code>BLOCKED (ads: *.example.com)</code></td>
+</tr>
+<tr>
+<td>6. Question name</td>
+<td>Queried domain, obfuscated under <code>log.privacy</code>; empty when <code>question</code> logging is disabled</td>
+</tr>
+<tr>
+<td>7. Answer</td>
+<td>Returned <abbr title="Domain Name System">DNS</abbr> answers, obfuscated under <code>log.privacy</code>; empty when <code>responseAnswer</code> logging is disabled</td>
+</tr>
+<tr>
+<td>8. Response code</td>
+<td><abbr title="Domain Name System">DNS</abbr> response code, e.g. <code>NOERROR</code>, <code>NXDOMAIN</code>; empty when <code>responseReason</code> logging is disabled</td>
+</tr>
+<tr>
+<td>9. Response type</td>
+<td>Blocky response type, e.g. <code>RESOLVED</code>, <code>CACHED</code> or <code>BLOCKED</code>; empty when <code>responseReason</code> logging is disabled</td>
+</tr>
+<tr>
+<td>10. Question type</td>
+<td>Queried record type, e.g. <code>A</code>, <code>AAAA</code>; empty when <code>question</code> logging is disabled</td>
+</tr>
+<tr>
+<td>11. Blocky instance</td>
+<td>Hostname of the Blocky instance that answered the query</td>
+</tr>
+<tr>
+<td>12. Transport</td>
+<td>Transport the query arrived on: <code>udp</code>, <code>tcp</code>, <code>tls</code>, <code>http</code>, <code>https</code>, <code>http3</code> or <code>api</code>; empty when <code>transport</code> logging is disabled</td>
+</tr>
+</tbody>
+</table>
+<p>The <code>queryLog.fields</code> setting does not change the column count: a disabled field is logged as an empty or zero value.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Blocky always appends to the file of the current day. For blocky updates that append new log fields, it is
+recommended to rotate the current day's log file before starting the new version, so the columns stay consistent
+within each log file.</p>
+</div>
 <h4 id="dnstap-query-log">dnstap query log</h4>
 <p>The <code>dnstap</code> target streams structured <abbr title="Domain Name System">DNS</abbr> events to an external collector (e.g. <code>dnstap-read</code>, SIEM pipelines). Each resolved client query is sent as a dnstap <code>CLIENT_RESPONSE</code> frame containing wire-format query and response messages.</p>
 <p>Blocky encodes client names as JSON in the frame's optional <code>extra</code> field, for example <code>{"clientNames":["laptop.example","workstation.example"]}</code>.
@@ -5432,6 +5524,7 @@ If a name lookup fails, <code>clientNames</code> can contain the client's IP add
 <h3 id="query-log-fields">Query log fields</h3>
 <p>You can choose which information from processed <abbr title="Domain Name System">DNS</abbr> request and response should be logged in the target system. You can define one or more of following fields:</p>
 <ul>
+<li><code>transport</code>: the transport the request arrived on: <code>udp</code>, <code>tcp</code>, <code>tls</code> (<abbr title="Domain Name System">DNS</abbr> over TLS), <code>http</code>, <code>https</code>, <code>http3</code> (<abbr title="Domain Name System">DNS</abbr> over <abbr title="Hypertext Transfer Protocol">HTTP</abbr>/3), or <code>api</code> (for synthetic queries)</li>
 <li><code>clientIP</code>: origin IP address from the request</li>
 <li><code>clientName</code>: resolved client name(s) from the origins request</li>
 <li><code>responseReason</code>: reason for the response (e.g. from which upstream resolver), response type and code. For blocked
@@ -5441,9 +5534,16 @@ If a name lookup fails, <code>clientNames</code> can contain the client's IP add
 <li><code>question</code>: <abbr title="Domain Name System">DNS</abbr> question from the request</li>
 <li><code>duration</code>: request processing time in milliseconds</li>
 </ul>
+<p>The timestamp of the query and the hostname of the blocky instance are always logged, regardless of the <code>fields</code> setting.</p>
 <div class="admonition hint">
 <p class="admonition-title">Hint</p>
 <p>If not defined, blocky will log all available information. The <code>fields</code> setting does not apply to the <code>dnstap</code> target.</p>
+</div>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>dnstap records the transport as its own <code>socket_protocol</code>: <abbr title="Domain Name System">DNS</abbr> over TLS as <code>DOT</code>, <abbr title="Domain Name System">DNS</abbr> over <abbr title="Hypertext Transfer Protocol Secure">HTTPS</abbr> (including <abbr title="Hypertext Transfer Protocol">HTTP</abbr>/3) as <code>DOH</code>,
+and plain <abbr title="Domain Name System">DNS</abbr> as <code>UDP</code>/<code>TCP</code>. Plaintext <abbr title="Hypertext Transfer Protocol">HTTP</abbr> is reported as <code>DOH</code> because the <abbr title="Domain Name System">DNS</abbr> message format is
+identical to RFC 8484 (DOH). Synthetic <abbr title="Application Programming Interface">API</abbr> queries fall back to <code>TCP</code>.</p>
 </div>
 <p>Configuration parameters:</p>
 <table>
@@ -5494,7 +5594,7 @@ If a name lookup fails, <code>clientNames</code> can contain the client's IP add
 </tr>
 <tr>
 <td>queryLog.fields</td>
-<td>list enum (clientIP, clientName, responseReason, responseAnswer, question, duration)</td>
+<td>list enum (clientIP, clientName, responseReason, responseAnswer, question, duration, transport)</td>
 <td>no</td>
 <td>all</td>
 <td>which information should be logged; ignored for dnstap</td>
