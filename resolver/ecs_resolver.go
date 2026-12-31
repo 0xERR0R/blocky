@@ -209,6 +209,11 @@ func upstreamOption(cfg *config.ECS, request *model.Request) *dns.EDNS0_SUBNET {
 // address ip, is answered for as for blocky itself, because its address is unroutable (see
 // subnetFor): as the ECS option of an answer for that block. Every other query has none.
 func OwnIdentityBlock(cfg *config.ECS, own *dns.EDNS0_SUBNET, ip net.IP) *dns.EDNS0_SUBNET {
+	if own == nil {
+		// no reply to a query without the option names a block
+		return nil
+	}
+
 	_, block := subnetFor(cfg, own, ip)
 	if !block.IsValid() {
 		return nil
