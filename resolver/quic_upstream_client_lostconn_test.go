@@ -209,7 +209,7 @@ func lostConnQuery(c *quicUpstreamClient, addr string, timeout time.Duration) er
 	q := new(dns.Msg)
 	q.SetQuestion("example.com.", dns.TypeA)
 
-	_, _, err := c.callExternal(ctx, q, addr)
+	_, _, err := c.callExternal(ctx, q, addr, nil)
 
 	return err
 }
@@ -426,7 +426,7 @@ func TestQUICNoReplayAfterClose(t *testing.T) {
 	// The query has no deadline, so nothing but Close can end it while the
 	// test runs. t.Context() is cancelled when the test ends.
 	go func() {
-		_, _, err := c.callExternal(t.Context(), q, addr)
+		_, _, err := c.callExternal(t.Context(), q, addr, nil)
 		done <- err
 	}()
 
@@ -487,7 +487,7 @@ func TestQUICCancelledQueryKeepsConnection(t *testing.T) {
 	q := new(dns.Msg)
 	q.SetQuestion("example.com.", dns.TypeA)
 
-	if _, _, err := c.callExternal(ctx, q, addr); !errors.Is(err, context.Canceled) {
+	if _, _, err := c.callExternal(ctx, q, addr, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a query with a cancelled context must fail with context.Canceled, got: %v", err)
 	}
 

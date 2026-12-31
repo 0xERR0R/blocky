@@ -28,18 +28,26 @@ type clientContextKey struct{}
 // upstream view that answers them.
 type clientContext struct {
 	ip       net.IP
+	port     uint16
 	names    []string
 	clientID string
 	view     string
+	// sawPerClient says that an auxiliary reply to this validation was made for the client
+	// alone (see queryRecords). It is a pointer so that a reply the walk reads can mark the
+	// context every later decision of the same validation reads (see PerClientValidation).
+	sawPerClient *atomic.Bool
 }
 
 // WithClientContext returns a context carrying the originating client's identity so
 // DNSSEC auxiliary queries issued during validation preserve it. view names the upstream
 // group those queries reach; validation results are cached per view. Called by the DNSSEC
 // resolver before validating a response.
-func WithClientContext(ctx context.Context, ip net.IP, names []string, clientID, view string) context.Context {
+func WithClientContext(
+	ctx context.Context, ip net.IP, port uint16, names []string, clientID, view string,
+) context.Context {
 	return context.WithValue(ctx, clientContextKey{},
-		clientContext{ip: ip, names: names, clientID: clientID, view: view})
+		clientContext{ip: ip, port: port, names: names, clientID: clientID, view: view,
+			sawPerClient: new(atomic.Bool)})
 }
 
 // clientContextFrom extracts the originating client's identity from the context.
@@ -47,6 +55,36 @@ func clientContextFrom(ctx context.Context) (clientContext, bool) {
 	cc, ok := ctx.Value(clientContextKey{}).(clientContext)
 
 	return cc, ok
+}
+
+// perClientKey is the context key marking the validation of a reply that was made
+// for the client that asked it, to the exclusion of any other (see
+// model.Response.PerClient): what such a validation walks over belongs to that
+// client's view of the zone alone.
+type perClientKey struct{}
+
+// WithPerClientValidation marks ctx as validating such a client-specific reply:
+// what the walk finds may neither come from nor go to the shared cache of zone
+// statuses, which clients of an upstream group share (see validationCacheKey).
+func WithPerClientValidation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, perClientKey{}, true)
+}
+
+// PerClientValidation says whether ctx validates a reply made for the client that asked it,
+// to the exclusion of any other: either the answer itself was one (see WithPerClientValidation)
+// or the validation drew on an auxiliary reply that was one (see queryRecords). Either way,
+// what the validation walks over belongs to that client's view alone, and the caches the
+// clients of an upstream group share must neither feed it nor take from it.
+func PerClientValidation(ctx context.Context) bool {
+	if on, _ := ctx.Value(perClientKey{}).(bool); on {
+		return true
+	}
+
+	if cc, ok := clientContextFrom(ctx); ok && cc.sawPerClient != nil {
+		return cc.sawPerClient.Load()
+	}
+
+	return false
 }
 
 // askKey is the context key for which of the two replies to a question a validation is for (see
@@ -578,6 +616,7 @@ func (v *Validator) queryRecords(ctx context.Context, domain string, qtype uint1
 	}
 	if cc, ok := clientContextFrom(ctx); ok {
 		req.ClientIP = cc.ip
+		req.ClientPort = cc.port
 		req.ClientNames = cc.names
 		req.RequestClientID = cc.clientID
 	}
@@ -586,6 +625,15 @@ func (v *Validator) queryRecords(ctx context.Context, domain string, qtype uint1
 	response, err := v.upstream.Resolve(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errNoReply, err)
+	}
+
+	// An auxiliary reply made for the client alone says what its view of the zone holds,
+	// no more than the answer itself would: the validation that consumes it is as little
+	// shared as that, and says so from here on (see PerClientValidation).
+	if response.PerClient {
+		if cc, ok := clientContextFrom(ctx); ok && cc.sawPerClient != nil {
+			cc.sawPerClient.Store(true)
+		}
 	}
 
 	// With a failure reply the upstream says that it failed, after its own tries, as it does

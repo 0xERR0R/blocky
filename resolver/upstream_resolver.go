@@ -87,12 +87,15 @@ func (c upstreamConfig) IsEnabled() bool {
 
 // LogConfig implements `config.Configurable`.
 func (c upstreamConfig) LogConfig(logger *logrus.Entry) {
-	if len(c.CertificateFingerprints) > 0 {
+	switch {
+	case len(c.CertificateFingerprints) > 0:
 		logger.WithFields(logrus.Fields{
 			"cert_pinning":  true,
 			"pinned_hashes": len(c.CertificateFingerprints),
 		}).Info(c.Upstream)
-	} else {
+	case c.ProxyProtocol != "":
+		logger.WithField("proxy_protocol", string(c.ProxyProtocol)).Info(c.Upstream)
+	default:
 		logger.Info(c.Upstream)
 	}
 }
@@ -114,7 +117,7 @@ type upstreamClient interface {
 
 	fmtURL(ip net.IP, port uint16, path string) string
 	callExternal(
-		ctx context.Context, msg *dns.Msg, upstreamURL string,
+		ctx context.Context, msg *dns.Msg, upstreamURL string, request *model.Request,
 	) (response *dns.Msg, rtt time.Duration, err error)
 }
 
@@ -125,6 +128,11 @@ type dnsUpstreamClient struct {
 	// (truncation, question mismatch, UDP failure) and so does not benefit from
 	// pooling.
 	pool *connPool
+	// proxy, set for an upstream configured with `?proxyProtocol=v2`, prepends
+	// a PROXY protocol v2 header naming the requesting client to every
+	// connection opened to the upstream; such an upstream is queried over
+	// TCP only (see proxy_upstream.go).
+	proxy *upstreamProxyHeader
 }
 
 type httpUpstreamClient struct {
@@ -181,7 +189,11 @@ func createCertificatePinningVerifier(
 	}
 }
 
-func createUpstreamClient(cfg upstreamConfig) upstreamClient {
+// newUpstreamTLSConfig builds the client TLS config shared by the encrypted
+// upstream transports: the name (or the DNS stamp's common name), optional
+// certificate pinning, and session resumption — which Go skips the pin check
+// on, so it stays off whenever a pin is configured.
+func newUpstreamTLSConfig(cfg upstreamConfig) *tls.Config {
 	tlsConfig := tls.Config{
 		ServerName: cfg.Host,
 		MinVersion: tls.VersionTLS12,
@@ -206,10 +218,16 @@ func createUpstreamClient(cfg upstreamConfig) upstreamClient {
 		tlsConfig.ClientSessionCache = tls.NewLRUClientSessionCache(0)
 	}
 
+	return &tlsConfig
+}
+
+func createUpstreamClient(cfg upstreamConfig) upstreamClient {
+	tlsConfig := newUpstreamTLSConfig(cfg)
+
 	switch cfg.Net {
 	case config.NetProtocolHttps:
 		transport := util.DefaultHTTPTransport()
-		transport.TLSClientConfig = &tlsConfig
+		transport.TLSClientConfig = tlsConfig
 		// set on http.DefaultTransport once that was used, and the copy of it would keep
 		// this transport on HTTP/1.1
 		transport.TLSNextProto = nil
@@ -225,7 +243,7 @@ func createUpstreamClient(cfg upstreamConfig) upstreamClient {
 
 	case config.NetProtocolTcpTls:
 		tcpClient := &dns.Client{
-			TLSConfig: &tlsConfig,
+			TLSConfig: tlsConfig,
 			Net:       cfg.Net.String(),
 		}
 
@@ -235,10 +253,10 @@ func createUpstreamClient(cfg upstreamConfig) upstreamClient {
 		}
 
 	case config.NetProtocolQuic:
-		return newQuicUpstreamClient(&tlsConfig, cfg.QUIC)
+		return newQuicUpstreamClient(tlsConfig, cfg.QUIC)
 
 	case config.NetProtocolTcpUdp:
-		return &dnsUpstreamClient{
+		client := &dnsUpstreamClient{
 			tcpClient: &dns.Client{
 				Net: transportTCP,
 			},
@@ -246,6 +264,11 @@ func createUpstreamClient(cfg upstreamConfig) upstreamClient {
 				Net: transportUDP,
 			},
 		}
+		if cfg.ProxyProtocol != "" {
+			client.proxy = &upstreamProxyHeader{}
+		}
+
+		return client
 
 	default:
 		log.Log().Fatalf("invalid protocol %s", cfg.Net)
@@ -363,7 +386,7 @@ func (r *httpUpstreamClient) attempt(
 }
 
 func (r *httpUpstreamClient) callExternal(
-	ctx context.Context, msg *dns.Msg, upstreamURL string,
+	ctx context.Context, msg *dns.Msg, upstreamURL string, _ *model.Request,
 ) (*dns.Msg, time.Duration, error) {
 	start := time.Now()
 
@@ -446,6 +469,14 @@ func unpackReplyWithID0(packed []byte, query *dns.Msg) (*dns.Msg, error) {
 	return reply, nil
 }
 
+// perClient is true exactly when the client is proxy-enabled: every exchange of such a client
+// goes through r.proxy over TCP, each connection naming its client (see proxy_upstream.go), so
+// every answer it gets is made for that client. Without the proxy, the upstream answers for
+// blocky itself, and the answer is the same whoever asked.
+func (r *dnsUpstreamClient) perClient() bool {
+	return r.proxy != nil
+}
+
 func (r *dnsUpstreamClient) fmtURL(ip net.IP, port uint16, _ string) string {
 	return net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
 }
@@ -461,7 +492,7 @@ func (r *dnsUpstreamClient) Close() error {
 }
 
 func (r *dnsUpstreamClient) callExternal(
-	ctx context.Context, msg *dns.Msg, upstreamURL string,
+	ctx context.Context, msg *dns.Msg, upstreamURL string, request *model.Request,
 ) (response *dns.Msg, rtt time.Duration, err error) {
 	if r.udpClient == nil {
 		// Single connection-oriented client (DoT): reuse pooled connections when a
@@ -486,6 +517,15 @@ func (r *dnsUpstreamClient) callExternal(
 		return resp, rtt, nil
 	}
 
+	// A proxy-enabled upstream is queried over TCP only: the v2 header is
+	// framing the target parses at the start of a connection, and a server
+	// that processes it does not parse it on UDP datagrams (measured on
+	// BIND 9.20: PROXY-tagged UDP is silent in every header form), so a UDP
+	// attempt could only burn the deadline and starve the fallback.
+	if r.proxy != nil {
+		return r.proxy.exchangeTCP(ctx, msg, upstreamURL, request)
+	}
+
 	return r.exchangeUDPWithTCPFallback(ctx, msg, upstreamURL)
 }
 
@@ -500,6 +540,7 @@ func (r *dnsUpstreamClient) callExternal(
 // Note the UDP exchange shares the per-attempt context deadline with the fallback: if UDP fails by
 // timing out, the TCP fallback inherits an (almost) expired context and fails immediately, and the
 // retry in Resolve takes over. The fallback helps when UDP fails fast (e.g. ICMP port unreachable).
+// Reached only by non-proxy upstreams: a proxy-enabled one goes straight to the TCP exchange above.
 func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 	ctx context.Context, msg *dns.Msg, upstreamURL string,
 ) (*dns.Msg, time.Duration, error) {
@@ -740,7 +781,17 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 		resp = failureFor(request.Req, resp)
 	}
 
-	return &model.Response{Res: attributed(resp), Reason: r.reason}, nil
+	// An answer of a proxy-enabled upstream is made for the client named in the header of the
+	// connection that carried its query, and for no other: say so, so no shared cache keeps it
+	// (see model.Response.PerClient). Only the plain-DNS client can be proxy-enabled — the
+	// config refuses the parameter on an encrypted upstream, where one connection carries many
+	// clients and no single header can describe them.
+	var perClient bool
+	if c, ok := r.upstreamClient.(*dnsUpstreamClient); ok {
+		perClient = c.perClient()
+	}
+
+	return &model.Response{Res: attributed(resp), Reason: r.reason, PerClient: perClient}, nil
 }
 
 // ask sends query, the query of request or one in its place, to the upstream, at the next of its
@@ -770,7 +821,7 @@ func (r *UpstreamResolver) ask(
 			defer cancel()
 
 			sent := sentTo(query, ip) // its ECS option may depend on the transport
-			response, rtt, err := r.exchange(ctx, sent, upstreamURL)
+			response, rtt, err := r.exchange(ctx, sent, upstreamURL, request)
 			if err != nil {
 				return fmt.Errorf("can't resolve request via upstream server %s (%s): %w", r.cfg, upstreamURL, err)
 			}
@@ -795,15 +846,16 @@ func (r *UpstreamResolver) ask(
 
 // exchange sends msg to the upstream at upstreamURL, padded if the transport is encrypted. What
 // came for it is returned as it came: isReplyTo is asked of that, before takenFor takes a record out.
+// The request travels along: a proxy-enabled upstream names its client in the header.
 func (r *UpstreamResolver) exchange(
-	ctx context.Context, msg *dns.Msg, upstreamURL string,
+	ctx context.Context, msg *dns.Msg, upstreamURL string, request *model.Request,
 ) (*dns.Msg, time.Duration, error) {
 	query := msg
 	if r.cfg.Net != config.NetProtocolTcpUdp {
 		query = paddedQuery(msg, r.cfg.Net != config.NetProtocolTcpTls)
 	}
 
-	return r.upstreamClient.callExternal(ctx, query, upstreamURL)
+	return r.upstreamClient.callExternal(ctx, query, upstreamURL, request)
 }
 
 func (r *UpstreamResolver) logRetry(

@@ -63,6 +63,11 @@ func (r *ECSClientResolver) Resolve(ctx context.Context, request *model.Request)
 		so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
 		if namesOne(so) {
 			logger.Debugf("using request's edns0 address as internal client IP: %s", so.Address)
+			if !request.ClientIP.Equal(so.Address) {
+				// the port is that of the socket the replaced address came from, and
+				// says nothing about the client the option names (see model.Request.ClientPort)
+				request.ClientPort = 0
+			}
 			request.ClientIP = so.Address
 		}
 	}

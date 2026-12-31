@@ -131,7 +131,7 @@ func TestDoHPing(t *testing.T) {
 					defer cancel()
 
 					_, _, err := sut.callExternal(ctx, new(dns.Msg).SetQuestion("example.com.", dns.TypeA),
-						"https://example.com/dns-query")
+						"https://example.com/dns-query", nil)
 
 					return err
 				}

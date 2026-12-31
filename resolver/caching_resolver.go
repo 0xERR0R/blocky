@@ -250,8 +250,11 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, key string) (*[]
 
 	// only refresh entries the normal put path would cache: upstream-derived,
 	// successful, not truncated, without the CD flag and not for another question
-	// (mirrors putInCache).
-	if !isCacheableResponseType(response.RType) ||
+	// (mirrors putInCache). A per-client answer is never cached (see putInCache), and a reload
+	// can get one even under a key whose entry came from a plain upstream: a group may mix
+	// proxy-enabled and plain upstreams, and the reload names no client for a header.
+	if response.PerClient ||
+		!isCacheableResponseType(response.RType) ||
 		response.Res.Rcode != dns.RcodeSuccess || !isResponseCacheable(req.Req, response.Res) {
 		return nil, 0
 	}
@@ -500,6 +503,14 @@ func isCacheableResponseType(rType model.ResponseType) bool {
 func (r *CachingResolver) putInCache(ctx context.Context, view string, subnet *dns.EDNS0_SUBNET,
 	request *model.Request, response *model.Response, ttl time.Duration,
 ) {
+	// A per-client answer is not kept: every key below names the question (at most its client
+	// subnet), never the client the answer was made for, so a later client would be served an
+	// answer that the split-horizon upstream composed for someone else. The query simply goes
+	// to the upstream every time (see model.Response.PerClient).
+	if response.PerClient {
+		return
+	}
+
 	// The response to a request with CD may hold data that failed validation (RFC 4035 §3.2.2),
 	// whether or not the upstream copied the flag into it. A failure reply is not kept, and one
 	// with an RCODE above 15 could not even be packed without its OPT record.

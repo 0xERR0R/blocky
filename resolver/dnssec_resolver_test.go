@@ -1040,6 +1040,91 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(asked[dns.TypeA]).Should(Equal(2), "the question is not asked a third time")
 			})
 
+			It("keeps no failure whose answer was made for its client alone", func() {
+				every := mockUpstream.ResolveFn
+				mockUpstream.ResolveFn = func(c context.Context, req *model.Request) (*model.Response, error) {
+					resp, err := every(c, req)
+					if resp != nil {
+						resp.PerClient = true
+					}
+
+					return resp, err
+				}
+
+				// neither reply verifies: the question fails validation twice over
+				replies = []*dns.Msg{{Answer: []dns.RR{a}}, {Answer: []dns.RR{a}},
+					{Answer: []dns.RR{a}}, {Answer: []dns.RR{a}}}
+
+				resp := resolve()
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+
+				failure, _ := kept()
+				Expect(failure).Should(BeNil(),
+					"the failure of a client-specific answer must refuse no other client's query")
+
+				askedBefore := asked[dns.TypeA]
+				resp = resolve()
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(asked[dns.TypeA]).Should(Equal(askedBefore+2),
+					"the next query is asked upstream again, not refused from the cache")
+			})
+
+			It("keeps no failure whose validation drew on a client-specific auxiliary reply", func() {
+				// a mixed group: the answer itself is shared, the DS and DNSKEY replies
+				// come from a proxy-enabled upstream and hold for the client alone
+				every := mockUpstream.ResolveFn
+				mockUpstream.ResolveFn = func(c context.Context, req *model.Request) (*model.Response, error) {
+					resp, err := every(c, req)
+					if resp != nil && req.Req.Question[0].Qtype != dns.TypeA {
+						resp.PerClient = true
+					}
+
+					return resp, err
+				}
+
+				replies = []*dns.Msg{{Answer: []dns.RR{a}}, {Answer: []dns.RR{a}},
+					{Answer: []dns.RR{a}}, {Answer: []dns.RR{a}}}
+
+				resp := resolve()
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+
+				failure, _ := kept()
+				Expect(failure).Should(BeNil(),
+					"a failure the client's own auxiliary records proved must refuse no other client's query")
+
+				askedBefore := asked[dns.TypeA]
+				resp = resolve()
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+				Expect(asked[dns.TypeA]).Should(Equal(askedBefore+2),
+					"the next query is asked upstream again, not refused from the cache")
+			})
+
+			It("restarts a walk once auxiliary replies make it client-specific mid-walk", func() {
+				// every auxiliary reply holds for this client alone
+				every := mockUpstream.ResolveFn
+				mockUpstream.ResolveFn = func(c context.Context, req *model.Request) (*model.Response, error) {
+					resp, err := every(c, req)
+					if resp != nil && req.Req.Question[0].Qtype != dns.TypeA {
+						resp.PerClient = true
+					}
+
+					return resp, err
+				}
+
+				replies = []*dns.Msg{{Answer: []dns.RR{a}}, {Answer: []dns.RR{a}},
+					{Answer: []dns.RR{a}}, {Answer: []dns.RR{a}}}
+
+				resp := resolve()
+				Expect(resp.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+
+				// the zone's keys are fetched four times where two fetches would do: both
+				// validation asks walk once more after their walk took a client-specific
+				// reply, so that no walk rests on a cached ancestor it read while the
+				// shared cache was still open to it
+				Expect(asked[dns.TypeDNSKEY]).Should(Equal(4),
+					"the walk that drew on a client-specific reply walks to the zone again without cached ancestors")
+			})
+
 			// An upstream's failure reply is no answer: it is not validated, and it is no validation
 			// failure. That is so for every RCODE with which an upstream says that it failed.
 			Describe("the upstream answers with a failure reply", func() {

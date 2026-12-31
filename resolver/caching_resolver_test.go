@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/0xERR0R/blocky/cache"
@@ -2436,6 +2437,171 @@ var _ = Describe("CachingResolver", func() {
 		})
 	})
 })
+
+var _ = Describe("Caching with a proxy-enabled upstream", Label("proxyProtocol"), func() {
+	var (
+		ctx      context.Context
+		cancelFn context.CancelFunc
+		sut      *CachingResolver
+		upstream *perClientProxyUpstream
+	)
+
+	ask := func(client string) *Response {
+		req := newRequestWithClient("example.com.", A, client)
+		req.ClientPort = 51000
+
+		resp, err := sut.Resolve(ctx, req)
+		Expect(err).Should(Succeed())
+
+		return resp
+	}
+
+	BeforeEach(func() {
+		ctx, cancelFn = context.WithCancel(context.Background())
+		DeferCleanup(cancelFn)
+
+		upstream = startPerClientProxyUpstream()
+
+		cachingCfg := config.Caching{}
+		Expect(defaults.Set(&cachingCfg)).Should(Succeed())
+
+		var err error
+
+		sut, err = NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, config.Upstreams{}, nil, nil)
+		Expect(err).Should(Succeed())
+
+		up, err := config.ParseUpstream(upstream.stamp())
+		Expect(err).Should(Succeed())
+
+		upstreams := defaultUpstreamsConfig
+		upstreams.Timeout = config.Duration(5 * time.Second)
+
+		sut.Next(newUpstreamResolverUnchecked(
+			newUpstreamConfig(up, upstreams), systemResolverBootstrap))
+	})
+
+	It("gives every client the answer it caused and keeps none of them for the others", func() {
+		first := ask("192.168.178.44")
+		Expect(first.RType).Should(Equal(ResponseTypeRESOLVED))
+		Expect(first.Res).Should(BeDNSRecord("example.com.", A, "10.0.0.44"))
+
+		// another client asks the same question: the shared cache is keyed by the question
+		// alone, so the first client's split-horizon answer must not be served here —
+		// this client gets its own answer, from the upstream, named by its own header
+		second := ask("192.168.178.55")
+		Expect(second.RType).ShouldNot(Equal(ResponseTypeCACHED))
+		Expect(second.Res).Should(BeDNSRecord("example.com.", A, "10.0.0.55"))
+
+		// and the first client still gets its own answer, not the second's
+		Expect(ask("192.168.178.44").Res).Should(BeDNSRecord("example.com.", A, "10.0.0.44"))
+
+		// every query reached the upstream — each with its own header — and nothing was
+		// cached, not even through the subnet index
+		Expect(upstream.tcpCalls()).Should(Equal(3))
+		Expect(sut.resultCache.TotalCount()).Should(BeZero())
+	})
+
+	It("lets no prefetch reload keep such an answer either", func() {
+		ask("192.168.178.44")
+
+		// a reload names no client, so whatever it brings back is not made for anyone in
+		// particular; the group it asks may mix proxy-enabled and plain upstreams, and the
+		// answer that arrives over a header must not enter the entry the reload refreshes
+		packed, ttl := sut.reloadCacheEntry(ctx, ownKey(newRequest("example.com.", A).Req.Question[0], answerKind))
+		Expect(packed).Should(BeNil())
+		Expect(ttl).Should(BeZero())
+		Expect(sut.resultCache.TotalCount()).Should(BeZero())
+	})
+})
+
+// perClientProxyUpstream is a proxy-aware test upstream for the PROXY v2 feature: a TCP server
+// that reads the v2 header before the query and answers with a payload specific to the client
+// named in it — the A record it returns ends with that client's last octet, so a test can tell
+// whose answer a response holds. A split-horizon authority (BIND views) in miniature. One
+// connection carries one header and one query, as exchangeTCP opens one connection per query.
+type perClientProxyUpstream struct {
+	tcp  net.Listener
+	port uint16
+
+	mu   sync.Mutex
+	nTCP int
+}
+
+func startPerClientProxyUpstream() *perClientProxyUpstream {
+	// one port claimed on both protocols, the UDP socket closed again: a proxy-enabled
+	// upstream is queried over TCP only, nothing may reach the datagram socket
+	udpConn, tcpLn, port := listenUDPAndTCP(net.ParseIP("127.0.0.1"))
+	_ = udpConn.Close()
+
+	m := &perClientProxyUpstream{tcp: tcpLn, port: uint16(port)}
+
+	go m.serve()
+	DeferCleanup(m.close)
+
+	return m
+}
+
+func (m *perClientProxyUpstream) stamp() string {
+	return fmt.Sprintf("tcp+udp:127.0.0.1:%d?proxyProtocol=v2", m.port)
+}
+
+func (m *perClientProxyUpstream) tcpCalls() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.nTCP
+}
+
+func (m *perClientProxyUpstream) close() {
+	_ = m.tcp.Close()
+}
+
+func (m *perClientProxyUpstream) serve() {
+	for {
+		conn, err := m.tcp.Accept()
+		if err != nil {
+			return
+		}
+
+		go m.serveConn(conn)
+	}
+}
+
+func (m *perClientProxyUpstream) serveConn(conn net.Conn) {
+	defer conn.Close()
+
+	// never outlive the suite: a desync must fail the connection, not hang ginkgo
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+
+	h, err := readV2StreamHeaderForTest(conn)
+	if err != nil {
+		return
+	}
+
+	client := h.SourceAddr.(*net.TCPAddr).IP.To4()
+
+	dc := &dns.Conn{Conn: conn}
+
+	query, err := dc.ReadMsg()
+	if err != nil || len(query.Question) == 0 || client == nil {
+		return
+	}
+
+	m.mu.Lock()
+	m.nTCP++
+	m.mu.Unlock()
+
+	// the client-specific answer: it ends with the last octet of the client the header named
+	rr, err := dns.NewRR(fmt.Sprintf("%s 300 IN A 10.0.0.%d", query.Question[0].Name, client[3]))
+	if err != nil {
+		return
+	}
+
+	reply := new(dns.Msg).SetReply(query)
+	reply.Answer = []dns.RR{rr}
+
+	_ = dc.WriteMsg(reply)
+}
 
 // putRecorder is a cache above the cache of a resolver, as the Redis cache is one. It notes the
 // keys that are put through it.
