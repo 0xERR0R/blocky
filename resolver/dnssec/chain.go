@@ -4,6 +4,7 @@ package dnssec
 // It walks the DNSSEC chain from root (trust anchors) to the target domain.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -63,7 +64,8 @@ func validationCacheKey(ctx context.Context, domain string) string {
 
 // cachedZoneStatus returns the unexpired cache entry for domain within the originating client's
 // view (see validationCacheKey), or nil. A walk records a cache hit for an entry that it uses: it
-// may look at one that it cannot use.
+// may look at one that it cannot use. A Bogus status comes with the time at which its entry
+// ends: what is Bogus for it is so until then, and has no time of its own (see Verdict).
 func (v *Validator) cachedZoneStatus(ctx context.Context, domain string) *zoneStatus {
 	status, ttl := v.validationCache.Get(validationCacheKey(ctx, domain))
 	// The cache returns expired entries until its cleanup runs; keys must not outlive their TTL.
@@ -71,7 +73,14 @@ func (v *Validator) cachedZoneStatus(ctx context.Context, domain string) *zoneSt
 		return nil
 	}
 
-	return status
+	if status.result != ValidationResultBogus {
+		return status
+	}
+
+	kept := *status
+	kept.err = &keptUntilError{error: cmp.Or(status.err, errKeptBogus), until: time.Now().Add(ttl)}
+
+	return &kept
 }
 
 // Clear empties the cache of what the walks found: the next validation walks to each zone again,

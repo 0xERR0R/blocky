@@ -1,7 +1,9 @@
 package dnssec
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"net"
 	"time"
 
@@ -74,6 +76,19 @@ var _ = Describe("Validation that cannot be completed", func() {
 		return Verdict{
 			Result: ValidationResultBogus, EDE: noReachableAuthority, Text: text, NoReply: true, RestsOnNoReply: true,
 		}
+	}
+
+	// keptBogus returns what matches verdict for a reply that is Bogus for a zone which the
+	// validator keeps so, until whatever time
+	keptBogus := func(verdict Verdict) OmegaMatcher {
+		return SatisfyAll(
+			HaveField("Until", Not(BeZero())),
+			WithTransform(func(got Verdict) Verdict {
+				got.Until = time.Time{}
+
+				return got
+			}, Equal(verdict)),
+		)
 	}
 
 	BeforeEach(func(specCtx SpecContext) {
@@ -200,6 +215,19 @@ var _ = Describe("Validation that cannot be completed", func() {
 		Entry("a failure reply", "DS signed.example.", servfail, "SERVFAIL reply to the DS query for signed.example."),
 	)
 
+	It("says the time of the lookup that it tells of, and of nothing else that is kept beside it", func() {
+		until := time.Now().Add(time.Minute)
+		lookup := &extendedError{code: noReachableAuthority, text: "no reply", cause: errNoReply}
+		beside := &keptUntilError{error: errKeptBogus, until: until}
+
+		Expect(newVerdict(ValidationResultBogus, errors.Join(lookup, beside)).Until).Should(BeZero())
+
+		lookup.cause = &keptUntilError{error: errNoReply, until: until.Add(-time.Second)}
+
+		Expect(newVerdict(ValidationResultBogus, errors.Join(beside, lookup)).Until).
+			Should(BeTemporally("==", until.Add(-time.Second)))
+	})
+
 	DescribeTable("validates when the lookup is answered at its second try",
 		func(query string, first *dns.Msg) {
 			once[query] = first
@@ -304,9 +332,50 @@ var _ = Describe("Validation that cannot be completed", func() {
 
 		c.queries = nil
 
-		Expect(v.Validate(ctx, signed, question)).Should(Equal(bad))
+		Expect(v.Validate(ctx, signed, question)).Should(keptBogus(bad))
 		Expect(c.queries).Should(BeEmpty())
 	})
+
+	// What is Bogus for the kept status of a zone is so until the entry of that status ends,
+	// however late in its minute the reply comes
+	DescribeTable("says until when the zone that a reply is Bogus for is kept so",
+		func(query string, reply func() *dns.Msg, noReason bool) {
+			bad := refused(dns.ExtendedErrorCodeDNSBogus, "the chain of trust to signed.example. is bogus")
+			noSig := refused(dns.ExtendedErrorCodeDNSBogus, "www.signed.example. A failed validation")
+			c.replies[query] = reply()
+
+			// The validation that finds the zone Bogus rests on nothing that is kept
+			Expect(v.Validate(ctx, signed, question)).Should(Equal(bad))
+
+			// 40 seconds of the minute are over
+			key := validationCacheKey(ctx, c.child)
+			status, _ := v.validationCache.Get(key)
+			v.validationCache.Put(key, status, 20*time.Second)
+
+			// What is kept gives a reason also when the status says no more than that the zone is Bogus
+			Expect(status.err == nil).Should(Equal(noReason))
+			Expect(v.cachedZoneStatus(ctx, c.child).err).Should(MatchError(cmp.Or(status.err, errKeptBogus)))
+
+			for _, reply := range []struct {
+				answer  *dns.Msg
+				verdict Verdict
+			}{{signed, bad}, {unsigned, noSig}} {
+				got := v.Validate(ctx, reply.answer, question)
+				Expect(got.Until).Should(BeTemporally("~", time.Now().Add(20*time.Second), time.Second))
+				Expect(got).Should(keptBogus(reply.verdict))
+			}
+		},
+		Entry("a DNSKEY RRset that no key which the DS RRset names has signed", "DNSKEY signed.example.",
+			func() *dns.Msg {
+				other, otherPriv, _ := newSignedZoneKey(c.child)
+
+				return &dns.Msg{Answer: []dns.RR{
+					other, signRRset([]dns.RR{other}, dns.TypeDNSKEY, other, otherPriv, c.child),
+				}}
+			}, false),
+		Entry("a DS RRset without its RRSIG, of which the status says no more than that it is Bogus",
+			"DS signed.example.", func() *dns.Msg { return &dns.Msg{Answer: []dns.RR{c.ds}} }, true),
+	)
 
 	// A reply that fails validation is asked for once more, and so are the replies to the lookups
 	// of its validation: the validation of a first reply stores no Bogus zone status, and that of
@@ -351,8 +420,8 @@ var _ = Describe("Validation that cannot be completed", func() {
 
 		c.queries = nil
 
-		Expect(v.Validate(FirstAsk(ctx), signed, question)).Should(Equal(bad))
-		Expect(v.Validate(ctx, signed, question)).Should(Equal(bad))
+		Expect(v.Validate(FirstAsk(ctx), signed, question)).Should(keptBogus(bad))
+		Expect(v.Validate(ctx, signed, question)).Should(keptBogus(bad))
 		Expect(c.queries).Should(BeEmpty())
 	})
 

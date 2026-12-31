@@ -1559,6 +1559,47 @@ var _ = Describe("DNSSECResolver", func() {
 				}
 			})
 
+			// A zone whose keys come and do not verify is Bogus for a minute, and so is every reply
+			// for a name of it in that minute. A query that fails by the kept status is refused until
+			// the minute is over and has no time of its own, which would begin when the query is asked
+			// and outlast the minute (RFC 9520 §3.2: no failure is kept for longer than five).
+			It("refuses a name that is asked while its zone is kept as Bogus until that is over", func() {
+				// The DNSKEY RRset comes without its RRSIG, for both replies to the question, and is
+				// as it should be after that
+				other := newRR("www.example.com. 300 IN A 192.0.2.2")
+				keys = []*dns.Msg{{Answer: []dns.RR{key}}, {Answer: []dns.RR{key}}, {Answer: signed(key)}}
+				replies = []*dns.Msg{{Answer: signed(a)}, {Answer: signed(a)}, {Answer: signed(other)}}
+
+				// The query that finds the zone Bogus is refused for a time of its own
+				told(resolve())
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 2}))
+
+				failure, left := kept()
+				Expect(failure.refused).Should(Equal(time.Second))
+				Expect(left).Should(BeNumerically("<=", time.Second+failureMemory))
+
+				// another name of the zone: its reply is asked for twice, and the keys are not
+				request = &model.Request{Req: util.NewMsgWithQuestion("www.example.com.", A)}
+
+				Expect(told(resolve()).ExtraText).Should(ContainSubstring("the chain of trust to example.com. is bogus"))
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 4, dns.TypeDNSKEY: 2}))
+
+				// It is refused for what is left of the minute, and nothing is asked for it
+				Expect(endOf(validationKeyOf(request))).Should(
+					BeTemporally("~", time.Now().Add(dnssec.BogusTTL+failureMemory), time.Second),
+				)
+
+				told(resolve())
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 4, dns.TypeDNSKEY: 2}))
+
+				// When the minute is over the name is asked and the keys are looked up again
+				sut.validator.Clear()
+				leave(failureMemory)
+
+				Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 5, dns.TypeDNSKEY: 3}))
+			})
+
 			It("makes a lookup that failed again when the cache of failures is emptied", func() {
 				other := newRR("www.example.com. 300 IN A 192.0.2.2")
 				replies = []*dns.Msg{{Answer: signed(a)}, {Answer: signed(other)}}

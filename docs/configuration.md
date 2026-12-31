@@ -1258,9 +1258,9 @@ SERVFAIL or REFUSED; or, with [DNSSEC validation](#dnssec-validation), when the 
 comes truncated over UDP is asked for again over TCP, and counts as no reply when that fails: nothing of it is passed
 on ([RFC 2181 §9](https://www.rfc-editor.org/rfc/rfc2181#section-9)). For the time
 of `caching.cacheTimeFailure` the same query gets what the failed one got, its RCODE and its extended DNS errors, and no
-upstream is asked. (With [DNSSEC validation](#dnssec-validation), a query that failed for want of a DNSKEY or DS lookup
-is kept until the failure of that lookup is over, and not for a time of its own.) A failure reply that is longer than
-512 octets with its extended DNS errors is kept without them: the
+upstream is asked. (With [DNSSEC validation](#dnssec-validation), a query that failed for want of a DNSKEY or DS lookup,
+or in a zone that is Bogus for a minute, is kept until that is over, and not for a time of its own.) A failure reply
+that is longer than 512 octets with its extended DNS errors is kept without them: the
 same query then gets its RCODE alone. Each time the query fails again within a minute after that, with no answer in
 between, the time doubles, up to a minute, or up to `caching.cacheTimeFailure` if that is longer. So a name that fails
 costs the upstreams few queries, and a name that failed stays failed for up to that time after its upstream has
@@ -2063,8 +2063,10 @@ or a reply that reports a failure, is a failed query of its own (see [Failed que
 needs it gets SERVFAIL without it. Such a failure is kept apart from that of a client's own query for the DNSKEY or DS
 records, which may go to another upstream (see [Conditional DNS resolution](#conditional-dns-resolution)). A lookup
 whose reply came and did not answer is made again for the next query that needs it. Records that came and do not verify
-are different: when the last validation for a query finds them so, their zone is Bogus for a minute. The EDE code of the
-SERVFAIL tells the reason, for the response that was validated last:
+are different: when the last validation for a query finds them so, their zone is Bogus for a minute. A query that then
+fails because the zone is Bogus is answered SERVFAIL until the minute is over, without further upstream queries and
+without validating again, and has no time of its own. The EDE code of the SERVFAIL tells the reason, for the response
+that was validated last:
 
 | EDE code                           | Reason                                                                                         |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------- |

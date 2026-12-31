@@ -187,6 +187,9 @@ var (
 
 	// errTruncated says that the reply to a query came truncated
 	errTruncated = errors.New("truncated reply")
+
+	// errKeptBogus stands for why a zone is Bogus whose kept status says no more than that
+	errKeptBogus = errors.New("the zone is kept as Bogus")
 )
 
 // failureReplyError says that upstream answered the query for domain with a failure reply

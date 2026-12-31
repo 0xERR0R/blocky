@@ -263,6 +263,8 @@ func NewValidator(
 // RestsOnNoReply says that such a lookup is why the reply is Bogus. The same question then fails
 // the same way until Until, the time until which the upstream resolver keeps the failure of that
 // lookup (see Resolver): the zero time if it keeps none, and the next validation makes the lookup.
+// For any other reply Until is the time until which a zone that it is Bogus for is kept so (see
+// cachedZoneStatus), and the zero time if it rests on none.
 type Verdict struct {
 	Result    ValidationResult
 	EDE       uint16    // The INFO-CODE, one of dns.ExtendedErrorCode*
@@ -272,7 +274,7 @@ type Verdict struct {
 	NoReply   bool      // A DS or DNSKEY lookup of the validation got no reply
 
 	RestsOnNoReply bool      // The reply is Bogus because such a lookup got no reply
-	Until          time.Time // The failure of that lookup is kept until then
+	Until          time.Time // What the reply is Bogus for is kept until then
 }
 
 // newVerdict returns the verdict for a reply with the status result. err is why it is Bogus, if
@@ -295,7 +297,13 @@ func newVerdict(result ValidationResult, err error, sections ...[]rrsetResult) V
 
 	verdict := Verdict{Result: result, EDE: why.code, Text: why.text, RestsOnNoReply: errors.Is(why, errNoReply)}
 
-	if kept, ok := errors.AsType[*keptUntilError](why); ok {
+	// Of the lookup that is why, and of nothing else that failed beside it
+	from := err
+	if verdict.RestsOnNoReply {
+		from = why
+	}
+
+	if kept, ok := errors.AsType[*keptUntilError](from); ok {
 		verdict.Until = kept.until
 	}
 
