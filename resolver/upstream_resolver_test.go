@@ -359,7 +359,7 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 						return resp
 					},
 					func(*dns.Msg) *dns.Msg {
-						return failed.Copy()
+						return util.CopyMsg(failed)
 					},
 				)
 

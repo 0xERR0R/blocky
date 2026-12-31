@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	. "github.com/0xERR0R/blocky/helpertest"
+	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -38,7 +39,7 @@ var _ = Describe("The query to an upstream", Label("upstreamResolver"), func() {
 		mu.Lock()
 		defer mu.Unlock()
 
-		queries = append(queries, request.Copy())
+		queries = append(queries, util.CopyMsg(request))
 
 		reply := new(dns.Msg)
 		reply.Answer = []dns.RR{&dns.A{

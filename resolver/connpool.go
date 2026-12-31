@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
 )
 
@@ -326,7 +327,7 @@ func (c *muxConn) exchange(
 ) (*dns.Msg, time.Duration, error) {
 	defer func() { <-c.slots }()
 
-	query := msg.Copy()
+	query := util.CopyMsg(msg)
 	ch := make(chan reply, 1)
 
 	id, err := c.register(query, ch)

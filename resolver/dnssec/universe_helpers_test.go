@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/0xERR0R/blocky/model"
+	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
 	. "github.com/onsi/gomega"
 	"github.com/sirupsen/logrus"
@@ -968,7 +969,7 @@ func uniParts(m *dns.Msg) []uniPart {
 
 // uniReply returns a copy of m whose answer and authority sections hold copies of parts.
 func uniReply(m *dns.Msg, parts ...uniPart) *dns.Msg {
-	out := m.Copy()
+	out := util.CopyMsg(m)
 	out.Answer, out.Ns = nil, nil
 
 	for _, p := range parts {
@@ -1163,7 +1164,7 @@ func (u *universe) mutations(question string, m *dns.Msg) []uniMutant {
 	} {
 		if r := u.reply(replay[1]).msg; replay[1] != question {
 			same := r.Rcode == m.Rcode && uniText(r.Answer) == uniText(m.Answer) && uniText(r.Ns) == uniText(m.Ns)
-			out = append(out, uniMutant{"replay." + replay[0], r.Copy(), same})
+			out = append(out, uniMutant{"replay." + replay[0], util.CopyMsg(r), same})
 		}
 	}
 
@@ -1221,7 +1222,7 @@ func (u *universe) respelt(question string) uniCase {
 		return name[:shared] + strings.ToUpper(name[shared:])
 	}
 
-	c := uniCase{id: question + "+upper.qname", question: question, msg: truth.msg.Copy(), want: truth.status.String()}
+	c := uniCase{id: question + "+upper.qname", question: question, msg: util.CopyMsg(truth.msg), want: truth.status.String()}
 	c.qname, c.msg.Question[0].Name = qname, qname
 	c.msg.Answer, c.msg.Ns = uniOwned(c.msg.Answer, echo), uniOwned(c.msg.Ns, echo)
 
@@ -1340,7 +1341,7 @@ func (u *universe) validator(ctx context.Context, c uniCase, asked *[]string) *V
 			return nil, errors.New("upstream unreachable")
 		}
 
-		return &model.Response{Res: m.Copy()}, nil
+		return &model.Response{Res: util.CopyMsg(m)}, nil
 	}
 
 	return NewValidator(ctx, anchors, u.logger, uniUpstream(upstream), 1, 10, c.limit, 30, 3600)
@@ -1376,12 +1377,12 @@ func (u *universe) honest(ctx context.Context, questions []string) []uniResult {
 	for _, question := range questions {
 		truth := u.reply(question)
 
-		r := u.judge(ctx, shared, uniCase{id: question, question: question, msg: truth.msg.Copy(), want: truth.status.String()})
+		r := u.judge(ctx, shared, uniCase{id: question, question: question, msg: util.CopyMsg(truth.msg), want: truth.status.String()})
 		if r.broken == "" {
 			r.broken = u.unearned(ctx, probes, question, truth)
 		}
 
-		_, cold := u.validator(ctx, uniCase{}, nil).validate(ctx, truth.msg.Copy(), uniQuestion(question))
+		_, cold := u.validator(ctx, uniCase{}, nil).validate(ctx, util.CopyMsg(truth.msg), uniQuestion(question))
 		r.honest, r.coldVerifications, r.coldHashes = true, cold.verifications.Load(), cold.hashes.Load()
 		r.ranOut = r.ranOut || cold.ranOut()
 
@@ -1420,7 +1421,7 @@ func (u *universe) mutated(ctx context.Context, questions, subQuestions []string
 	for _, question := range subQuestions {
 		var asked []string
 
-		u.validator(ctx, uniCase{}, &asked).ValidateResponse(ctx, u.reply(question).msg.Copy(), uniQuestion(question))
+		u.validator(ctx, uniCase{}, &asked).ValidateResponse(ctx, util.CopyMsg(u.reply(question).msg), uniQuestion(question))
 
 		for _, query := range asked {
 			if mutated[query] {
@@ -1437,7 +1438,7 @@ func (u *universe) mutated(ctx context.Context, questions, subQuestions []string
 
 			for _, m := range mutants {
 				c := mutant(question+"@"+query, question, m)
-				c.msg, c.sub = u.reply(question).msg.Copy(), map[string]*dns.Msg{query: m.msg}
+				c.msg, c.sub = util.CopyMsg(u.reply(question).msg), map[string]*dns.Msg{query: m.msg}
 				results = append(results, u.judge(ctx, u.validator(ctx, c, nil), c))
 			}
 		}
@@ -1467,7 +1468,7 @@ func (u *universe) unearned(ctx context.Context, v *Validator, question string, 
 			continue
 		}
 
-		broken, without := truth.msg.Copy(), truth.msg.Copy()
+		broken, without := util.CopyMsg(truth.msg), util.CopyMsg(truth.msg)
 		broken.Ns[i] = uniFailing(rr, 1)[0]
 		without.Ns = slices.DeleteFunc(without.Ns, func(rr dns.RR) bool {
 			other, isSig := rr.(*dns.RRSIG)
@@ -1515,7 +1516,7 @@ func (u *universe) judge(ctx context.Context, v *Validator, c uniCase) uniResult
 		clock := &uniClock{entries: map[string]uniClockEntry{}}
 		v.validationCache = clock
 
-		v.ValidateResponse(ctx, c.msg.Copy(), q)
+		v.ValidateResponse(ctx, util.CopyMsg(c.msg), q)
 		clock.now += BogusTTL + time.Second
 	}
 
@@ -1621,7 +1622,7 @@ func (u *universe) curated() []uniCase {
 		return uniReply(&dns.Msg{Response: true, Rcode: rcode},
 			uniPart{0, answer, nil}, uniPart{1, slices.Concat(authority...), nil})
 	}
-	honest := func(question string) *dns.Msg { return u.reply(question).msg.Copy() }
+	honest := func(question string) *dns.Msg { return util.CopyMsg(u.reply(question).msg) }
 	// forged returns an A RRset that no zone holds.
 	forged := func(name string) []dns.RR { return []dns.RR{uniRR(".", name+" A 203.0.113.66")} }
 	wildcardA := func(z *uniZone, name string) []dns.RR {
@@ -2028,7 +2029,7 @@ func (u *universe) curatedDNAME() []uniCase {
 		return uniReply(&dns.Msg{Response: true, Rcode: rcode},
 			uniPart{0, answer, nil}, uniPart{1, slices.Concat(authority...), nil})
 	}
-	honest := func(question string) *dns.Msg { return u.reply(question).msg.Copy() }
+	honest := func(question string) *dns.Msg { return util.CopyMsg(u.reply(question).msg) }
 	cname := func(owner, target string) []dns.RR {
 		return []dns.RR{&dns.CNAME{Hdr: uniHdr(owner, dns.TypeCNAME), Target: target}}
 	}
