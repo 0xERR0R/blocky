@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
@@ -201,6 +202,18 @@ func (e *failureReplyError) Error() string {
 
 func (e *failureReplyError) Unwrap() error {
 	return errNoReply
+}
+
+// keptUntilError is a failure that is kept until a time: what fails by it fails the same way
+// until then, and has no time of its own (see Verdict)
+type keptUntilError struct {
+	error
+
+	until time.Time
+}
+
+func (e *keptUntilError) Unwrap() error {
+	return e.error
 }
 
 // budgetKey is the context key for the budget of a validation
@@ -587,13 +600,13 @@ func (v *Validator) queryRecords(ctx context.Context, domain string, qtype uint1
 	// Query upstream
 	response, err := v.upstream.Resolve(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errNoReply, err)
+		return nil, v.kept(ctx, req, fmt.Errorf("%w: %w", errNoReply, err))
 	}
 
 	// With a failure reply the upstream says that it failed, after its own tries, as it does
 	// with an error. Asking again would make those tries again.
 	if util.IsFailureRcode(response.Res.Rcode) {
-		return nil, &failureReplyError{rcode: response.Res.Rcode, domain: domain}
+		return nil, v.kept(ctx, req, &failureReplyError{rcode: response.Res.Rcode, domain: domain})
 	}
 
 	// Records may be missing from a truncated reply, which an upstream can send over any
@@ -603,6 +616,16 @@ func (v *Validator) queryRecords(ctx context.Context, domain string, qtype uint1
 	}
 
 	return response.Res, nil
+}
+
+// kept returns failed, why the query of req got no reply, with the time until which upstream
+// keeps that failure, if it keeps it
+func (v *Validator) kept(ctx context.Context, req *model.Request, failed error) error {
+	if until := v.upstream.KeptUntil(ctx, req); !until.IsZero() {
+		return &keptUntilError{error: failed, until: until}
+	}
+
+	return failed
 }
 
 // answerRRset returns the RRset of name and rrType that reply, the reply to a query about name,

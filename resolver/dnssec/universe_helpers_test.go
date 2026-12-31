@@ -1313,6 +1313,8 @@ func (f uniUpstream) Resolve(ctx context.Context, request *model.Request) (*mode
 	return f(ctx, request)
 }
 
+func (f uniUpstream) KeptUntil(context.Context, *model.Request) time.Time { return time.Time{} }
+
 // validator returns a new validator for c, with blocky's default limits unless c has its own. Its
 // queries get the honest reply, or the one in c.sub; asked, if not nil, collects them.
 func (u *universe) validator(ctx context.Context, c uniCase, asked *[]string) *Validator {

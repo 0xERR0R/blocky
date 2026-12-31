@@ -385,9 +385,9 @@ var _ = Describe("A resolution failure", func() {
 			// a validation failure and the failure of a lookup of the validator are kept in the same
 			// cache, and go with it
 			failures.keep(failureKey(failureOfValidation, "", query().Req, nil), nil,
-				&resolutionFailure{err: errors.New("bogus")})
+				&resolutionFailure{err: errors.New("bogus")}, time.Time{})
 			failures.keep(failureKey(failureOfLookups, "", query().Req, nil), nil,
-				&resolutionFailure{err: errors.New("no keys")})
+				&resolutionFailure{err: errors.New("no keys")}, time.Time{})
 			Expect(keptFailures(failures)).Should(Equal(3))
 
 			answers.FlushCaches(ctx)
@@ -860,6 +860,28 @@ var _ = Describe("A resolution failure", func() {
 			sut.LogConfig(logger)
 			Expect(hook.Messages).Should(ContainElement(ContainSubstring("not asked again for 1s, and for up to 1m0s")))
 		})
+
+		It("says until when the failure of a query is kept, and the zero time for a query that is asked",
+			func(ctx context.Context) {
+				next := &mockResolver{}
+				next.On("Resolve", mock.Anything)
+				next.ResolveFn = func(context.Context, *Request) (*Response, error) { return nil, errors.New("no reply") }
+
+				failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+				sut := newFailureCacheResolver(failureOfLookups, failures, next)
+				sut.Next(next)
+
+				Expect(sut.KeptUntil(ctx, query())).Should(BeZero())
+
+				before := time.Now()
+				_, err := sut.Resolve(ctx, query())
+				Expect(err).Should(HaveOccurred())
+
+				Expect(sut.KeptUntil(ctx, query())).Should(And(
+					BeTemporally(">=", before.Add(time.Second)), BeTemporally("<=", time.Now().Add(time.Second)),
+				))
+				Expect(sut.KeptUntil(ctx, newRequest("other.example.", A))).Should(BeZero())
+			})
 	})
 
 	Describe("its key", func() {
@@ -886,7 +908,8 @@ var _ = Describe("A resolution failure", func() {
 			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
 			held, other, sent := query().Req, util.NewMsgWithQuestion("other.example.", A), subnet("192.0.2.0")
 
-			failures.keep(failureKey(failureOfUpstreams, "", held, nil), nil, &resolutionFailure{err: errors.New("no reply")})
+			failures.keep(failureKey(failureOfUpstreams, "", held, nil), nil,
+				&resolutionFailure{err: errors.New("no reply")}, time.Time{})
 
 			for _, asked := range []*dns.Msg{held, other} {
 				Expect(testing.AllocsPerRun(100, func() {
@@ -1224,11 +1247,11 @@ var _ = Describe("The cache of resolution failures", func() {
 			failure := func() *resolutionFailure { return &resolutionFailure{err: errors.New("no reply")} }
 
 			validation := failureKey(failureOfValidation, "", query("bogus.example."), nil)
-			failures.keep(validation, nil, failure())
+			failures.keep(validation, nil, failure(), time.Time{})
 
 			for i := range failureCacheSize + 1 {
 				name := fmt.Sprintf("n%d.example.", i)
-				failures.keep(failureKey(failureOfUpstreams, "", query(name), nil), nil, failure())
+				failures.keep(failureKey(failureOfUpstreams, "", query(name), nil), nil, failure(), time.Time{})
 			}
 
 			Expect(failures.entries[failureOfUpstreams].held.Len()).Should(Equal(failureCacheSize))
@@ -1256,14 +1279,49 @@ var _ = Describe("The cache of resolution failures", func() {
 		key := failureKey(failureOfUpstreams, "", util.NewMsgWithQuestion("example.com.", A), nil)
 
 		first := &resolutionFailure{err: errors.New("no reply")}
-		failures.keep(key, nil, first)
+		failures.keep(key, nil, first, time.Time{})
 
 		// its query was asked while the cache remembered the failure, and fails when that time is over
 		failures.entries[failureOfUpstreams].Put(key, first, -time.Second)
 
 		next := &resolutionFailure{err: errors.New("no reply")}
-		failures.keep(key, first, next)
+		failures.keep(key, first, next, time.Time{})
 		Expect(next.refused).Should(Equal(time.Second))
+	})
+
+	// One failure is answered from for its time, and no longer (RFC 9520 §3.2)
+	It("refuses the query of a failure that rests on a kept one until the refusal of that one ends", func() {
+		failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+		lookup := failureKey(failureOfLookups, "", util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeDNSKEY)), nil)
+		query := failureKey(failureOfValidation, "", util.NewMsgWithQuestion("www.example.com.", A), nil)
+
+		// nothing is kept of the lookup, and then its failure, of which half a minute is left
+		Expect(failures.refusedUntil(lookup)).Should(BeZero())
+
+		before := time.Now()
+		failures.entries[failureOfLookups].Put(lookup, &resolutionFailure{err: errors.New("no reply")},
+			failureMemory+time.Minute/2)
+
+		until := failures.refusedUntil(lookup)
+		Expect(until).Should(And(
+			BeTemporally(">=", before.Add(time.Minute/2)), BeTemporally("<=", time.Now().Add(time.Minute/2)),
+		))
+
+		// a failure that rests on it is a first one of its query, and ends with it
+		failure := &resolutionFailure{err: errors.New("no keys")}
+		failures.keep(query, nil, failure, until)
+		Expect(failure.refused).Should(Equal(time.Second))
+
+		refused, _ := failures.lookup(query)
+		Expect(refused).Should(BeIdenticalTo(failure))
+		Expect(failures.refusedUntil(query)).Should(BeTemporally("==", until))
+
+		// when the refusal of the lookup is over, the cache remembers the failure and refuses nothing
+		failures.entries[failureOfLookups].Put(lookup, &resolutionFailure{err: errors.New("no reply")}, failureMemory)
+		Expect(failures.refusedUntil(lookup)).Should(BeZero())
+
+		// a query that the cache does not keep is refused until no time
+		Expect(failures.refusedUntil(failureID{})).Should(BeZero())
 	})
 
 	It("holds none before its first failure and after the time of its last entry: no query needs a key then",
@@ -1273,7 +1331,7 @@ var _ = Describe("The cache of resolution failures", func() {
 
 			Expect(failures.holdsNone(failureOfUpstreams)).Should(BeTrue())
 
-			failures.keep(key, nil, &resolutionFailure{err: errors.New("no reply")})
+			failures.keep(key, nil, &resolutionFailure{err: errors.New("no reply")}, time.Time{})
 			Expect(failures.holdsNone(failureOfUpstreams)).Should(BeFalse())
 			Expect(failures.holdsNone(failureOfValidation)).Should(BeTrue())
 

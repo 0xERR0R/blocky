@@ -2351,7 +2351,7 @@ var _ = Describe("CachingResolver", func() {
 			kept := func() (failures *FailureCache, refused func() bool) {
 				failures = NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Minute)}, config.ECS{})
 				key := failureKey(failureOfUpstreams, "", newRequest("example.com.", A).Req, nil)
-				failures.keep(key, nil, &resolutionFailure{err: context.DeadlineExceeded})
+				failures.keep(key, nil, &resolutionFailure{err: context.DeadlineExceeded}, time.Time{})
 
 				return failures, func() bool {
 					refused, _ := failures.lookup(key)

@@ -3,6 +3,7 @@ package dnssec
 import (
 	"context"
 	"net"
+	"time"
 
 	"github.com/0xERR0R/blocky/log"
 	"github.com/0xERR0R/blocky/model"
@@ -171,6 +172,32 @@ var _ = Describe("Validation that cannot be completed", func() {
 		Entry("a name error for the DNSKEY RRset of the zone, twice",
 			"DNSKEY signed.example.", nameError, dnskeyMissing,
 			"no records of the DNSKEY RRset in the reply to the DNSKEY query for signed.example.", 2),
+	)
+
+	// The upstream resolver keeps the failure of a query for a time and gives it again without
+	// asking (RFC 9520 §3.2): a reply that is Bogus for a lookup is so until then
+	DescribeTable("says until when the failure of the lookup that a reply is Bogus for is kept",
+		func(query string, reply *dns.Msg, text string) {
+			c.replies[query] = reply
+
+			until := time.Now().Add(time.Minute)
+			upstream.KeptUntilFn = func(req *model.Request) time.Time {
+				if q := req.Req.Question[0]; dns.TypeToString[q.Qtype]+" "+q.Name != query {
+					return time.Time{}
+				}
+
+				return until
+			}
+
+			verdict := unanswered(text)
+			verdict.Until = until
+
+			for _, answer := range []*dns.Msg{signed, unsigned} {
+				Expect(v.Validate(ctx, answer, question)).Should(Equal(verdict))
+			}
+		},
+		Entry("no reply", "DNSKEY signed.example.", noReply, "no reply to the DNSKEY query for signed.example."),
+		Entry("a failure reply", "DS signed.example.", servfail, "SERVFAIL reply to the DS query for signed.example."),
 	)
 
 	DescribeTable("validates when the lookup is answered at its second try",

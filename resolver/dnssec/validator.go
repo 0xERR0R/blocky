@@ -107,6 +107,9 @@ func unsupported(format string, args ...any) *extendedError {
 // Resolver is the interface for DNS resolution (minimal interface to avoid import cycles)
 type Resolver interface {
 	Resolve(ctx context.Context, request *model.Request) (*model.Response, error)
+	// KeptUntil returns the time until which the resolver keeps the failure of the query of
+	// request, and gives it again without asking (RFC 9520 §3.2): the zero time if it keeps none
+	KeptUntil(ctx context.Context, request *model.Request) time.Time
 }
 
 // ValidationResult represents the result of DNSSEC validation. The results are ordered from worst
@@ -257,8 +260,9 @@ func NewValidator(
 // question asked again meets the kept failure of that lookup: a reply that is Bogus with it is
 // not asked for again.
 //
-// RestsOnNoReply says that such a lookup is why the reply is Bogus. The failure is then a
-// resolution failure of the lookup (RFC 9520 §2), and no validation failure of the reply.
+// RestsOnNoReply says that such a lookup is why the reply is Bogus. The same question then fails
+// the same way until Until, the time until which the upstream resolver keeps the failure of that
+// lookup (see Resolver): the zero time if it keeps none, and the next validation makes the lookup.
 type Verdict struct {
 	Result    ValidationResult
 	EDE       uint16    // The INFO-CODE, one of dns.ExtendedErrorCode*
@@ -267,7 +271,8 @@ type Verdict struct {
 	RanOut    bool      // The validation ran out of a budget
 	NoReply   bool      // A DS or DNSKEY lookup of the validation got no reply
 
-	RestsOnNoReply bool // The reply is Bogus because such a lookup got no reply
+	RestsOnNoReply bool      // The reply is Bogus because such a lookup got no reply
+	Until          time.Time // The failure of that lookup is kept until then
 }
 
 // newVerdict returns the verdict for a reply with the status result. err is why it is Bogus, if
@@ -288,7 +293,13 @@ func newVerdict(result ValidationResult, err error, sections ...[]rrsetResult) V
 		why = bogus("the reply failed validation")
 	}
 
-	return Verdict{Result: result, EDE: why.code, Text: why.text, RestsOnNoReply: errors.Is(why, errNoReply)}
+	verdict := Verdict{Result: result, EDE: why.code, Text: why.text, RestsOnNoReply: errors.Is(why, errNoReply)}
+
+	if kept, ok := errors.AsType[*keptUntilError](why); ok {
+		verdict.Until = kept.until
+	}
+
+	return verdict
 }
 
 // Validate validates response as the reply to question according to RFC 4035 and returns its

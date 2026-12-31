@@ -60,8 +60,9 @@ const (
 
 // FailureCache is the cache of resolution failures (RFC 9520 §3.2): no reply, a failure reply
 // and a validation failure. A query that matches an entry is answered with the failure again,
-// and nothing is sent for it, for the time of refusalAfter; the entry stays for failureMemory
-// after that. It is not the cache of answers, and none of that cache's settings is about it.
+// and nothing is sent for it, for the time of refusalAfter, or of the kept failure that its own
+// rests on (see keep); the entry stays for failureMemory after that. It is not the cache of
+// answers, and none of that cache's settings is about it.
 type FailureCache struct {
 	// entries has a cache of failureCacheSize for each kind: failures of the upstreams, which a
 	// client can cause in any number, do not push out validation failures (RFC 4035 §4.7)
@@ -129,13 +130,11 @@ func (e *failureEntries) Put(key failureID, failure *resolutionFailure, ttl time
 	e.lock.Lock()
 	defer e.lock.Unlock()
 
-	e.put(key, failure, ttl)
+	e.put(key, failure, time.Now().Add(ttl))
 }
 
-// put is Put for a caller that holds the lock
-func (e *failureEntries) put(key failureID, failure *resolutionFailure, ttl time.Duration) {
-	until := time.Now().Add(ttl)
-
+// put holds failure for key until the time that is given, for a caller that holds the lock
+func (e *failureEntries) put(key failureID, failure *resolutionFailure, until time.Time) {
 	e.held.Add(key, heldFailure{failure: failure, until: until})
 
 	if last := int64(until.Sub(e.since)); last > e.last.Load() {
@@ -225,7 +224,11 @@ func (c *FailureCache) lookup(key failureID) (refused, last *resolutionFailure) 
 // What the cache holds for the query now says which failure this one is: the one after last if
 // that is still held, and a first one if nothing is, as an answer (see resolved), a flush or the
 // bound of the cache has ended the row. Another failure that came meanwhile is one with it.
-func (c *FailureCache) keep(key failureID, last, failure *resolutionFailure) {
+//
+// A failure that rests on another one that is kept has no time of its own: until is the time at
+// which the refusal of that one ends (see refusedUntil), and this query is refused until then.
+// It is the zero time for any other failure.
+func (c *FailureCache) keep(key failureID, last, failure *resolutionFailure, until time.Time) {
 	if key.none() {
 		return
 	}
@@ -242,7 +245,31 @@ func (c *FailureCache) keep(key failureID, last, failure *resolutionFailure) {
 		failure.refused = held.refused
 	}
 
-	entries.put(key, failure, failure.refused+failureMemory)
+	if until.IsZero() {
+		until = time.Now().Add(failure.refused)
+	}
+
+	entries.put(key, failure, until.Add(failureMemory))
+}
+
+// refusedUntil returns the time at which the refusal of the query that key names ends, and the
+// zero time if the query is asked (see lookup). It leaves the entry as it is.
+func (c *FailureCache) refusedUntil(key failureID) time.Time {
+	if key.none() {
+		return time.Time{}
+	}
+
+	entries := c.entries[key.kind]
+
+	entries.lock.Lock()
+	defer entries.lock.Unlock()
+
+	entry, found := entries.held.Peek(key)
+	if until := entry.until.Add(-failureMemory); found && time.Until(until) > 0 {
+		return until
+	}
+
+	return time.Time{}
 }
 
 // refusalAfter returns for how long a query is refused whose failure goes to the cache: the
@@ -632,10 +659,17 @@ func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Reque
 			key = r.key(ctx, request)
 		}
 
-		r.failures.keep(key, last, newResolutionFailure(request, response, err))
+		r.failures.keep(key, last, newResolutionFailure(request, response, err), time.Time{})
 	}
 
 	return response, err
+}
+
+// KeptUntil returns the time until which the query of request is refused for the failure that
+// the cache keeps of it, and the zero time if it is asked. The validator asks it of the
+// resolver of its lookups (see dnssec.Resolver).
+func (r *FailureCacheResolver) KeptUntil(ctx context.Context, request *model.Request) time.Time {
+	return r.failures.refusedUntil(r.key(ctx, request))
 }
 
 // again returns what the client of request gets for refused, the failure that its query is

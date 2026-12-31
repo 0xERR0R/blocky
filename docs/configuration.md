@@ -1258,7 +1258,9 @@ SERVFAIL or REFUSED; or, with [DNSSEC validation](#dnssec-validation), when the 
 comes truncated over UDP is asked for again over TCP, and counts as no reply when that fails: nothing of it is passed
 on ([RFC 2181 §9](https://www.rfc-editor.org/rfc/rfc2181#section-9)). For the time
 of `caching.cacheTimeFailure` the same query gets what the failed one got, its RCODE and its extended DNS errors, and no
-upstream is asked. A failure reply that is longer than 512 octets with its extended DNS errors is kept without them: the
+upstream is asked. (With [DNSSEC validation](#dnssec-validation), a query that failed for want of a DNSKEY or DS lookup
+is kept until the failure of that lookup is over, and not for a time of its own.) A failure reply that is longer than
+512 octets with its extended DNS errors is kept without them: the
 same query then gets its RCODE alone. Each time the query fails again within a minute after that, with no answer in
 between, the time doubles, up to a minute, or up to `caching.cacheTimeFailure` if that is longer. So a name that fails
 costs the upstreams few queries, and a name that failed stays failed for up to that time after its upstream has
@@ -2035,9 +2037,10 @@ the client gets:
   its client and for its name, type and class: a query for another class, without the RD flag or in a form that
   the clients of a resolver do not send is asked as usual, and so is one of a client that sets the CD bit, for
   which nothing is validated. A validation that ran out of its limits (see [DoS Protection](#dos-protection)) is
-  not kept. A query that fails because a lookup got no reply, or one that reports a failure, is answered SERVFAIL
-  for as long as the failure of that lookup is kept, and has no time of its own. Other names of a zone that fails
-  validation cost two upstream queries and two validations each.
+  not kept. A query that fails because a lookup got no reply, or one that reports a failure, is kept in the same
+  way, without further upstream queries and without validating again, but has no time of its own: it is answered
+  SERVFAIL until the kept failure of that lookup is over, and then it is asked and the lookup made again. Other
+  names of a zone that fails validation cost two upstream queries and two validations each.
 - With [DNS64](#dns64), the AAAA response and the A response that AAAA records are synthesized from are validated
   one after the other, each as a response of its own, with a second ask and limits of its own (see
   [DoS Protection](#dos-protection)). When one of the two fails validation, the client gets its SERVFAIL, and
