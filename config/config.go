@@ -216,12 +216,19 @@ func (l *ListenConfig) UnmarshalYAML(unmarshal func(any) error) error {
 	return l.UnmarshalText([]byte(str))
 }
 
-// prefixPorts ensures all ports have a : prefix
+// prefixPorts trims the addresses and ensures all ports have a : prefix
 func (l *ListenConfig) prefixPorts() {
 	for i, addr := range *l {
-		if !strings.ContainsRune(addr, ':') {
-			(*l)[i] = ":" + addr
+		// With spaces but no port it stays as it is and fails: trimmed, it would listen on a random port.
+		if trimmed := strings.TrimSpace(addr); !strings.HasSuffix(":"+trimmed, ":") {
+			addr = trimmed
 		}
+
+		if !strings.ContainsRune(addr, ':') {
+			addr = ":" + addr
+		}
+
+		(*l)[i] = addr
 	}
 }
 
@@ -758,9 +765,12 @@ func loadConfig(logger *logrus.Entry, path string, mandatory bool) (rCfg *Config
 		return nil, err
 	}
 
-	// Normalize rewrite keys to lowercase after unmarshaling
-	cfg.CustomDNS.NormalizeRewrites()
-	cfg.Conditional.NormalizeRewrites()
+	if err := cfg.CustomDNS.NormalizeRewrites(); err != nil {
+		return nil, fmt.Errorf("customDNS.rewrite: %w", err)
+	}
+	if err := cfg.Conditional.NormalizeRewrites(); err != nil {
+		return nil, fmt.Errorf("conditional.rewrite: %w", err)
+	}
 
 	return &cfg, nil
 }
@@ -1037,11 +1047,6 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 
 	if err := cfg.Caching.validate(); err != nil {
 		return err
-	}
-
-	if cfg.Caching.IsEnabled() && cfg.Caching.Prefetching && len(cfg.Upstreams.Groups) > 1 {
-		logger.Warn("Prefetching is enabled but there is more than one upstream group. " +
-			"No answer is reloaded: a reload has no client, whose group it could ask.")
 	}
 
 	// DNS64 validation

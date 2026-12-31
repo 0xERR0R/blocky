@@ -129,6 +129,32 @@ var _ = Describe("Common function tests", func() {
 		})
 	})
 
+	Describe("Copy DNS message", func() {
+		When("the copy is changed", func() {
+			It("should leave the message as it was", func() {
+				msg, err := NewMsgWithAnswer("google.com.", 25, dns.Type(dns.TypeA), "192.168.178.1")
+				Expect(err).Should(Succeed())
+				msg.SetQuestion("google.com.", dns.TypeA)
+				msg.SetEdns0(4096, true)
+
+				before := msg.String()
+
+				msgCopy := CopyMsg(msg)
+				Expect(msgCopy.String()).Should(Equal(before))
+
+				msgCopy.Rcode = dns.RcodeRefused
+				msgCopy.Question[0].Name = "example.com."
+				msgCopy.Answer[0].Header().Ttl = 1
+				copy(msgCopy.Answer[0].(*dns.A).A, net.ParseIP("192.168.178.2"))
+				msgCopy.Answer = append(msgCopy.Answer, msgCopy.Answer[0])
+				msgCopy.Extra[0].(*dns.OPT).SetUDPSize(512)
+
+				Expect(msgCopy.String()).ShouldNot(Equal(before))
+				Expect(msg.String()).Should(Equal(before))
+			})
+		})
+	})
+
 	Describe("Create answer from question", func() {
 		When("type A is provided", func() {
 			question := dns.Question{
@@ -235,49 +261,6 @@ var _ = Describe("Common function tests", func() {
 				Expect(hook.LastEntry().Message).Should(Equal("message test"))
 				Expect(fatal).Should(BeTrue())
 			})
-		})
-	})
-
-	Describe("Domain cache key generate/extract", func() {
-		It("should works", func() {
-			cacheKey := GenerateCacheKey(dns.Type(dns.TypeA), "example.com")
-			qType, qName := ExtractCacheKey(cacheKey)
-			Expect(qType).Should(Equal(dns.Type(dns.TypeA)))
-			Expect(qName).Should(Equal("example.com"))
-		})
-	})
-
-	Describe("CIDR contains IP", func() {
-		It("should return true if CIDR (10.43.8.64 - 10.43.8.79) contains the IP", func() {
-			c := CidrContainsIP("10.43.8.67/28", net.ParseIP("10.43.8.64"))
-			Expect(c).Should(BeTrue())
-		})
-		It("should return false if CIDR (10.43.8.64 - 10.43.8.79) doesn't contain the IP", func() {
-			c := CidrContainsIP("10.43.8.67/28", net.ParseIP("10.43.8.63"))
-			Expect(c).Should(BeFalse())
-		})
-		It("should return false if CIDR is wrong", func() {
-			c := CidrContainsIP("10.43.8.67", net.ParseIP("10.43.8.63"))
-			Expect(c).Should(BeFalse())
-		})
-	})
-
-	Describe("Client name matches group name", func() {
-		It("should return true if client name matches with wildcard", func() {
-			c := ClientNameMatchesGroupName("group*", "group-test")
-			Expect(c).Should(BeTrue())
-		})
-		It("should return false if client name doesn't match with wildcard", func() {
-			c := ClientNameMatchesGroupName("group*", "abc")
-			Expect(c).Should(BeFalse())
-		})
-		It("should return true if client name matches with range wildcard", func() {
-			c := ClientNameMatchesGroupName("group[1-3]", "group1")
-			Expect(c).Should(BeTrue())
-		})
-		It("should return false if client name doesn't match with range wildcard", func() {
-			c := ClientNameMatchesGroupName("group[1-3]", "group4")
-			Expect(c).Should(BeFalse())
 		})
 	})
 

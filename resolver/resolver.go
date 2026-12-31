@@ -70,7 +70,7 @@ func newRequestWithClientID(question string, rType dns.Type, ip, requestClientID
 // for another question: the client's query with that question, with its flags and its OPT
 // record, for the same client. request itself is not changed.
 func requestFor(request *model.Request, question dns.Question) *model.Request {
-	query := request.Req.Copy()
+	query := util.CopyMsg(request.Req)
 	query.Question = []dns.Question{question}
 
 	onBehalf := *request

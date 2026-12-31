@@ -21,6 +21,7 @@ linters:
     - errname
     - exptostd
     - fatcontext
+    - forbidigo
     - forcetypeassert
     - funlen
     - ginkgolinter
@@ -84,11 +85,16 @@ linters:
     - whitespace
     - zerologlint
   disable:
-    - forbidigo
     - gosmopolitan
     - recvcheck
     - wrapcheck
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^dns\.Msg\.Copy$
+          pkg: ^github\.com/miekg/dns$
+          msg: use util.CopyMsg
     ginkgolinter:
       forbid-focus-container: true
     mnd:

@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/model"
-	"github.com/0xERR0R/blocky/util"
 	"github.com/sirupsen/logrus"
 )
 
@@ -22,6 +23,11 @@ type UpstreamTreeResolver struct {
 	typed
 
 	branches map[string]Resolver
+	// clients has the names of the groups, classified once: by their form in lower case, in which
+	// a client's name is compared with them, each with the names that have it
+	clients clientIndex[[]string]
+	// byAddress has the groups whose name is the address of a client, as net.IP writes it
+	byAddress map[netip.Addr]string
 }
 
 func NewUpstreamTreeResolver(ctx context.Context, cfg config.Upstreams, bootstrap *Bootstrap) (Resolver, error) {
@@ -46,10 +52,36 @@ func NewUpstreamTreeResolver(ctx context.Context, cfg config.Upstreams, bootstra
 		configurable: withConfig(&cfg),
 		typed:        withType(upstreamTreeResolverType),
 
-		branches: branches,
+		branches:  branches,
+		clients:   newClientIndex(groupsByID(branches)),
+		byAddress: groupsByAddress(branches),
 	}
 
 	return &r, nil
+}
+
+func groupsByID(branches map[string]Resolver) map[string][]string {
+	byID := make(map[string][]string, len(branches))
+
+	for group := range branches {
+		id := strings.ToLower(group)
+		byID[id] = append(byID[id], group)
+	}
+
+	return byID
+}
+
+func groupsByAddress(branches map[string]Resolver) map[netip.Addr]string {
+	byAddress := make(map[netip.Addr]string)
+
+	for group := range branches {
+		// an address in another spelling is not the text of a client's address
+		if addr, err := netip.ParseAddr(group); err == nil && addr.Unmap().String() == group {
+			byAddress[addr.Unmap()] = group
+		}
+	}
+
+	return byAddress
 }
 
 func createUpstreamBranches(
@@ -124,29 +156,47 @@ func (r *UpstreamTreeResolver) Resolve(ctx context.Context, request *model.Reque
 	return resp, nil
 }
 
+// upstreamGroupByClient returns the upstream group of request, which the request then keeps: the
+// resolvers above that keep answers by group ask for it too, and the query goes to the group
+// under which they keep its answer
 func (r *UpstreamTreeResolver) upstreamGroupByClient(logger *logrus.Entry, request *model.Request) string {
-	groups := make([]string, 0, len(r.branches))
-	clientIP := request.ClientIP.String()
-
-	// try IP
-	if _, exists := r.branches[clientIP]; exists {
-		return clientIP
+	if request.UpstreamGroup == "" {
+		request.UpstreamGroup = r.groupOfClient(logger, request)
 	}
+
+	return request.UpstreamGroup
+}
+
+func (r *UpstreamTreeResolver) groupOfClient(logger *logrus.Entry, request *model.Request) string {
+	// try IP
+	if addr, ok := netip.AddrFromSlice(request.ClientIP); ok {
+		if group, exists := r.byAddress[addr.Unmap()]; exists {
+			return group
+		}
+	}
+
+	// a client matches few groups: their slice is not allocated
+	var few [4]string
+
+	groups := few[:0]
 
 	// try client names
 	for _, name := range request.ClientNames {
-		for group := range r.branches {
-			if util.ClientNameMatchesGroupName(group, name) {
-				groups = append(groups, group)
+		name = strings.ToLower(name)
+		groups = append(groups, r.clients.byID[name]...)
+
+		for _, glob := range r.clients.names {
+			if matched, _ := filepath.Match(glob.pattern, name); matched {
+				groups = append(groups, glob.value...)
 			}
 		}
 	}
 
 	// try CIDR (only if no client name matched)
 	if len(groups) == 0 {
-		for cidr := range r.branches {
-			if util.CidrContainsIP(cidr, request.ClientIP) {
-				groups = append(groups, cidr)
+		for _, cidr := range r.clients.cidrs {
+			if cidr.ipNet.Contains(request.ClientIP) {
+				groups = append(groups, cidr.value...)
 			}
 		}
 	}
@@ -159,8 +209,8 @@ func (r *UpstreamTreeResolver) upstreamGroupByClient(logger *logrus.Entry, reque
 
 			logger.WithFields(logrus.Fields{
 				"clientNames": request.ClientNames,
-				"clientIP":    clientIP,
-				"groups":      groups,
+				"clientIP":    request.ClientIP.String(),
+				"groups":      slices.Clone(groups),
 			}).Warn("client matches multiple groups")
 		}
 
