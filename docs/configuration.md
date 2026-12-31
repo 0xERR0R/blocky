@@ -1602,6 +1602,10 @@ Parsing is handled not by Blocky, but third-party libraries, therefore the full 
 
 You can enable resolving of entries, located in local hosts file.
 
+If several lines have the same IP address, a reverse lookup of that address returns the names of all of them, up to 100
+names. A name that is on lines for several IPv4 addresses is returned only for the one that a lookup of the name
+returns. The same applies to IPv6 addresses.
+
 Configuration parameters:
 
 | Parameter                | Type                           | Mandatory | Default value | Description                                     |
