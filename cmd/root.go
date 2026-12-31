@@ -80,8 +80,18 @@ func newAPIClient() (*api.ClientWithResponses, error) {
 }
 
 func initConfigPreRun(cmd *cobra.Command, args []string) error {
+	cliHost, cliPort := apiHost, apiPort
+
 	if err := initConfig(); err != nil {
 		return err
+	}
+
+	if cmd.Flags().Changed("apiHost") {
+		apiHost = strings.ReplaceAll(cliHost, "%", "%25")
+	}
+
+	if cmd.Flags().Changed("apiPort") {
+		apiPort = cliPort
 	}
 
 	// the command logs its answer at info level, so log.level must not hide it
