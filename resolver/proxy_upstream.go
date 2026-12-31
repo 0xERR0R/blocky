@@ -1,6 +1,8 @@
 package resolver
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -29,6 +31,10 @@ import (
 // callExternal in upstream_resolver.go). Encrypted and multiplexed upstreams
 // (DoT, DoH, DoQ) are refused at config parse time: one connection there
 // carries many clients, which no single header can describe.
+
+// proxyV2FixedTail is the size of the v2 fixed part behind the 12-byte signature:
+// version|command, family|protocol, and the 16-bit address-block length.
+const proxyV2FixedTail = 4
 
 // upstreamProxyHeader writes the v2 stream headers for one proxy-enabled
 // upstream. It carries no state: each header names the client of the query
@@ -184,17 +190,63 @@ func (p upstreamProxyHeader) exchangeTCP(
 	return response, time.Since(start), nil
 }
 
-// readFramedListen reads one 2-byte-length-prefixed DNS message.
+// readFramedListen reads one 2-byte-length-prefixed DNS message. A server
+// that acts on the v2 header we sent may or may not echo it back on the
+// reply; when the reply starts with a v2 header, the header is discarded and
+// the DNS frame behind it is returned. A bare frame reads exactly as before.
 func readFramedListen(conn net.Conn) ([]byte, error) {
+	r := bufio.NewReader(conn)
+
+	// The v2 fixed signature, taken from the same library constant that
+	// streamHeader writes — whatever the upstream saw from us is what an
+	// echoing upstream puts back. (Note: the constant ends 0x0A while the
+	// spec table ends 0x0D; keep detection and writing byte-consistent.)
+	//
+	// A bare DNS frame is at least 2+12 bytes and a v2 header at least 16,
+	// so the first 12 bytes of any well-formed reply arrive together. Peek
+	// buffers those (plus whatever came in the same segment) without
+	// consuming them; the reads below take them from the buffer first and
+	// only fetch the remainder from the conn. The conn deadline set by
+	// exchangeTCP bounds every read here.
+	head, err := r.Peek(len(proxyproto.SIGV2))
+	if err != nil {
+		return nil, err
+	}
+
+	if bytes.Equal(head, proxyproto.SIGV2) {
+		if err := discardProxyV2Header(r); err != nil {
+			return nil, err
+		}
+	}
+
 	frame := make([]byte, 2)
-	if _, err := io.ReadFull(conn, frame); err != nil {
+	if _, err := io.ReadFull(r, frame); err != nil {
 		return nil, err
 	}
 
 	msg := make([]byte, binary.BigEndian.Uint16(frame))
-	if _, err := io.ReadFull(conn, msg); err != nil {
+	if _, err := io.ReadFull(r, msg); err != nil {
 		return nil, err
 	}
 
 	return msg, nil
+}
+
+// discardProxyV2Header consumes an echoed v2 header from r: the 12 signature
+// bytes already peeked, then the 4 bytes carrying ver|cmd, fam|proto and the
+// 16-bit address-block length, then that many address bytes.
+func discardProxyV2Header(r *bufio.Reader) error {
+	if _, err := r.Discard(len(proxyproto.SIGV2)); err != nil {
+		return err
+	}
+
+	// tail of the v2 fixed part behind the signature: ver|cmd, fam|proto, length
+	fixed := make([]byte, proxyV2FixedTail)
+	if _, err := io.ReadFull(r, fixed); err != nil {
+		return err
+	}
+
+	_, err := r.Discard(int(binary.BigEndian.Uint16(fixed[2:])))
+
+	return err
 }

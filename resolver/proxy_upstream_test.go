@@ -201,6 +201,25 @@ var _ = Describe("PROXY protocol v2 toward upstreams", Label("proxyProtocol"), f
 			Consistently(mock.udpCalls, "250ms", "50ms").Should(BeZero())
 		})
 
+		It("strips a PROXY v2 header the upstream echoes back on the reply", func() {
+			cfg := buildCfg(mock)
+			client := createUpstreamClient(cfg)
+
+			// the reply now arrives as v2 header + DNS frame: reading the
+			// first two bytes as the message length would see 0x0d0a, chew
+			// through the header as DNS data, and hang until the deadline —
+			// the header must be detected and skipped instead
+			mock.setEcho(true)
+
+			req := queryRequest()
+			resp, _, err := client.callExternal(ctx, req.Req, mock.address(), req)
+			Expect(err).Should(Succeed())
+			Expect(resp.Response).Should(BeTrue())
+			Expect(resp.Rcode).Should(Equal(dns.RcodeSuccess))
+			Expect(resp.Question).Should(HaveLen(1))
+			Expect(resp.Question[0].Name).Should(Equal("example.com."))
+		})
+
 		It("describes blocky's own socket when the query has no client", func() {
 			cfg := buildCfg(mock)
 			client := createUpstreamClient(cfg)
@@ -261,6 +280,7 @@ type proxyAwareUpstreamMock struct {
 
 	mu   sync.Mutex
 	hdrs map[string]*proxyproto.Header // recorded by question name, from the TCP stream
+	echo bool                          // when set, the TCP server echoes the v2 header back before each reply
 	nUDP int
 	nTCP int
 }
@@ -298,6 +318,13 @@ func (m *proxyAwareUpstreamMock) tcpCalls() int {
 	defer m.mu.Unlock()
 
 	return m.nTCP
+}
+
+func (m *proxyAwareUpstreamMock) setEcho(on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.echo = on
 }
 
 func (m *proxyAwareUpstreamMock) waitForHeader(question string) *proxyproto.Header {
@@ -371,6 +398,7 @@ func (m *proxyAwareUpstreamMock) serveTCPConn(conn net.Conn) {
 		reply.SetReply(query)
 
 		m.mu.Lock()
+		echo := m.echo
 		m.nTCP++
 
 		if len(query.Question) > 0 {
@@ -378,6 +406,14 @@ func (m *proxyAwareUpstreamMock) serveTCPConn(conn net.Conn) {
 		}
 
 		m.mu.Unlock()
+
+		// some upstreams that act on the header echo it back on the reply;
+		// write it straight onto the stream, ahead of the framed DNS message
+		if echo {
+			if _, err := h.WriteTo(conn); err != nil {
+				return
+			}
+		}
 
 		if err := dc.WriteMsg(reply); err != nil {
 			return
