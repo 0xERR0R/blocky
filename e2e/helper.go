@@ -80,16 +80,22 @@ func startContainerWithNetwork(ctx context.Context, req testcontainers.Container
 	return deferTerminate(testcontainers.GenericContainer(ctx, greq))
 }
 
-// doDNSRequest sends the given DNS message to the container and returns the response.
+// doDNSRequest sends the given DNS message over TCP.
 func doDNSRequest(ctx context.Context, container testcontainers.Container, message *dns.Msg) (*dns.Msg, error) {
+	return doDNSRequestWithTransport(ctx, container, message, "tcp")
+}
+
+func doDNSRequestWithTransport(ctx context.Context, container testcontainers.Container, message *dns.Msg,
+	transport string,
+) (*dns.Msg, error) {
 	const timeout = 5 * time.Second
 
 	c := &dns.Client{
-		Net:     "tcp",
+		Net:     transport,
 		Timeout: timeout,
 	}
 
-	host, port, err := getContainerHostPort(ctx, container, "53/tcp")
+	host, port, err := getContainerHostPort(ctx, container, "53/"+transport)
 	if err != nil {
 		return nil, err
 	}
