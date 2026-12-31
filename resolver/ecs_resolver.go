@@ -130,7 +130,7 @@ func withSubnet(query *dns.Msg, subnet *dns.EDNS0_SUBNET) *dns.Msg {
 		return query
 	}
 
-	sent := query.Copy()
+	sent := util.CopyMsg(query)
 
 	if subnet == nil {
 		util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](sent)
@@ -236,7 +236,7 @@ func sentTo(query *dns.Msg, to net.IP) *dns.Msg {
 		return query
 	}
 
-	sent := query.Copy()
+	sent := util.CopyMsg(query)
 	util.SetEdns0Option(sent, withoutAddress(to))
 
 	return sent

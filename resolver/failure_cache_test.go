@@ -294,7 +294,7 @@ var _ = Describe("A resolution failure", func() {
 		Expect(defaults.Set(&cachingCfg)).Should(Succeed())
 
 		failures := NewFailureCache(cachingCfg, config.ECS{})
-		answers, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, nil, nil)
+		answers, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, config.Upstreams{}, nil, nil, nil)
 		Expect(err).Should(Succeed())
 
 		sut := Chain(answers, NewFailureCacheResolver(failures, resolver), resolver)
@@ -330,7 +330,7 @@ var _ = Describe("A resolution failure", func() {
 			}
 
 			failures := NewFailureCache(cachingCfg, config.ECS{})
-			answers, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, failures, nil)
+			answers, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, config.Upstreams{}, nil, failures, nil)
 			Expect(err).Should(Succeed())
 
 			sut := Chain(answers, NewFailureCacheResolver(failures, resolver), resolver)

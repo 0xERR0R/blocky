@@ -523,7 +523,7 @@ func plainQuery(query *dns.Msg, opt *dns.OPT) bool {
 func formOf(query *dns.Msg, subnet *dns.EDNS0_SUBNET) (form [sha256.Size]byte, packed bool) {
 	sent := withSubnet(query, subnet)
 	if sent == query {
-		sent = query.Copy()
+		sent = util.CopyMsg(query)
 	}
 
 	sent.Id = 0
