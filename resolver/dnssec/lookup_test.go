@@ -70,7 +70,9 @@ var _ = Describe("Validation that cannot be completed", func() {
 	}
 	// unanswered returns the verdict for a reply that is Bogus because a lookup got no reply
 	unanswered := func(text string) Verdict {
-		return Verdict{Result: ValidationResultBogus, EDE: noReachableAuthority, Text: text, NoReply: true}
+		return Verdict{
+			Result: ValidationResultBogus, EDE: noReachableAuthority, Text: text, NoReply: true, RestsOnNoReply: true,
+		}
 	}
 
 	BeforeEach(func(specCtx SpecContext) {

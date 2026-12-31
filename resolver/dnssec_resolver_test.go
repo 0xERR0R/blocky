@@ -968,6 +968,17 @@ var _ = Describe("DNSSECResolver", func() {
 
 				sut.failures.entries[failureOfValidation].Put(validationKeyOf(request), failure, left)
 			}
+			// keptLookup returns the failure that the cache holds for the one lookup of the validator
+			// that failed
+			keptLookup := func() *resolutionFailure {
+				lookups := sut.failures.entries[failureOfLookups]
+				Expect(lookups.held.Len()).Should(Equal(1))
+
+				failure, _ := lookups.Get(lookups.held.Keys()[0])
+				Expect(failure).ShouldNot(BeNil())
+
+				return failure
+			}
 			// lookupsLeave is leave for the lookups of the validator whose failure the cache holds
 			lookupsLeave := func(left time.Duration) {
 				lookups := sut.failures.entries[failureOfLookups]
@@ -1385,57 +1396,51 @@ var _ = Describe("DNSSECResolver", func() {
 
 			// The second ask is for a reply that came and failed validation. A DS or DNSKEY lookup that
 			// got no reply was tried as often as the upstream resolver tries (RFC 9520 §3.1): the
-			// question is not asked again, and the failure is kept from the first (RFC 9520 §3.2).
-			It("does not ask again when a lookup of the validation got no reply, and refuses the query", func() {
+			// question is not asked again. The failure is that of the lookup, and is kept for it alone.
+			It("does not ask again when a lookup of the validation got no reply, and keeps the failure of the lookup", func() {
 				// The reply is authentic, and the upstream fails the first query for the keys of its zone
 				replies = []*dns.Msg{{Answer: signed(a)}}
 				keys = []*dns.Msg{nil, {Answer: signed(key)}}
-				once := map[uint16]int{dns.TypeA: 1, dns.TypeDNSKEY: 1}
 
 				ede := told(resolve())
 				Expect(ede.InfoCode).Should(Equal(dns.ExtendedErrorCodeNoReachableAuthority))
 				Expect(ede.ExtraText).Should(ContainSubstring("no reply to the DNSKEY query for example.com."))
-				Expect(asked).Should(Equal(once))
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 1, dns.TypeDNSKEY: 1}))
 
-				// The query is refused for its second with that error, and nothing is asked for it
-				failure, left := kept()
-				Expect(failure.refused).Should(Equal(time.Second))
-				Expect(left).Should(BeNumerically("~", time.Second+failureMemory, time.Second))
+				// The lookup is refused for its second, and the query fails by it with that error
+				Expect(keptLookup().refused).Should(Equal(time.Second))
+				Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(BeZero())
 
 				Expect(told(resolve()).InfoCode).Should(Equal(dns.ExtendedErrorCodeNoReachableAuthority))
-				Expect(asked).Should(Equal(once))
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 1}))
 
-				// After it the query is asked again, and so is the lookup, whose own failure was kept
-				// until then. It is answered, and the reply validates.
-				leave(failureMemory)
+				// After it the lookup is made again. It is answered, and the reply validates.
 				lookupsLeave(failureMemory)
 
 				Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
-				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 2}))
-				Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(Equal(0))
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 3, dns.TypeDNSKEY: 2}))
 			})
 
 			// With a failure reply the upstream says that it failed, after its own tries: that is no
 			// reply to the lookup either. The lookup is made once, and the question is not asked again.
-			DescribeTable("does not ask again when a lookup of the validation got a failure reply, and refuses the query",
+			DescribeTable("does not ask again when a lookup of the validation got a failure reply, and keeps the failure of the lookup",
 				func(rcode int, text string) {
 					// The reply is authentic, and the upstream answers the first query for the keys of
 					// its zone with the failure reply
 					replies = []*dns.Msg{{Answer: signed(a)}}
 					keys = []*dns.Msg{{Rcode: rcode}, {Answer: signed(key)}}
-					once := map[uint16]int{dns.TypeA: 1, dns.TypeDNSKEY: 1}
 
 					ede := told(resolve())
 					Expect(ede.InfoCode).Should(Equal(dns.ExtendedErrorCodeNoReachableAuthority))
 					Expect(ede.ExtraText).Should(ContainSubstring(text))
-					Expect(asked).Should(Equal(once))
+					Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 1, dns.TypeDNSKEY: 1}))
 
-					// The query is refused for its second with that error, and nothing is asked for it
-					failure, _ := kept()
-					Expect(failure.refused).Should(Equal(time.Second))
+					// The lookup is refused for its second, and the query fails by it with that error
+					Expect(keptLookup().refused).Should(Equal(time.Second))
+					Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(BeZero())
 
 					Expect(told(resolve()).InfoCode).Should(Equal(dns.ExtendedErrorCodeNoReachableAuthority))
-					Expect(asked).Should(Equal(once))
+					Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 1}))
 				},
 				Entry("SERVFAIL", dns.RcodeServerFailure, "SERVFAIL reply to the DNSKEY query for example.com."),
 				Entry("REFUSED", dns.RcodeRefused, "REFUSED reply to the DNSKEY query for example.com."),
@@ -1460,9 +1465,8 @@ var _ = Describe("DNSSECResolver", func() {
 					Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 1}))
 					Expect(sut.failures.entries[failureOfLookups].held.Len()).Should(Equal(1))
 
-					// When the time of the failures is over the keys are asked for again. They come, the
+					// When the time of the failure is over the keys are asked for again. They come, the
 					// reply validates, and nothing is kept of the lookup.
-					leave(failureMemory)
 					lookupsLeave(failureMemory)
 
 					Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
@@ -1472,6 +1476,31 @@ var _ = Describe("DNSSECResolver", func() {
 				Entry("no reply", nil),
 				Entry("a failure reply", &dns.Msg{Rcode: dns.RcodeServerFailure}),
 			)
+
+			// The failure of a lookup has one time. A query that fails by it has none of its own,
+			// which would begin when the query is asked and outlast the failure of the lookup.
+			It("answers a name that was first asked while the failure of a lookup was kept as soon as that time is over", func() {
+				other := newRR("www.example.com. 300 IN A 192.0.2.2")
+				replies = []*dns.Msg{{Answer: signed(a)}, {Answer: signed(other)}}
+				keys = []*dns.Msg{nil, {Answer: signed(key)}}
+
+				told(resolve())
+
+				// another name of the zone, asked when half of that time is over
+				lookupsLeave(failureMemory + time.Second/2)
+
+				request = &model.Request{Req: util.NewMsgWithQuestion("www.example.com.", A)}
+
+				Expect(told(resolve()).InfoCode).Should(Equal(dns.ExtendedErrorCodeNoReachableAuthority))
+				Expect(asked[dns.TypeDNSKEY]).Should(Equal(1))
+
+				failure, _ := kept()
+				Expect(failure).Should(BeNil())
+
+				lookupsLeave(failureMemory)
+
+				Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
+			})
 
 			It("makes a lookup that failed again when the cache of failures is emptied", func() {
 				other := newRR("www.example.com. 300 IN A 192.0.2.2")
@@ -1560,8 +1589,8 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(ede.ExtraText).Should(ContainSubstring("no reply to the DNSKEY query for example.com."))
 				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 1, dns.TypeDNSKEY: 2}))
 
-				failure, _ := kept()
-				Expect(failure.refused).Should(Equal(time.Second))
+				Expect(keptLookup().refused).Should(Equal(time.Second))
+				Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(BeZero())
 			})
 
 			// Whatever the verdict rests on: a second ask would make the lookup again that got no reply.

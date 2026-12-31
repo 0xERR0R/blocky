@@ -2024,18 +2024,19 @@ the client gets:
   asking again would make that lookup again and wait for it again. The upstream made its own tries for it (RFC 9520
   §3.1), and the client gets its SERVFAIL after one wait for them.
 - The cache holds the second response in the place of the first, if it is one that can be cached.
-- A query that fails validation twice, because its second response failed too or did not come, or once because a
-  lookup got no reply (or one that reports a failure), is answered SERVFAIL for the time of
-  `caching.cacheTimeFailure` (a second by default), with the EDE code of that failure, without further upstream
-  queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2 and §3.4). Each time it fails so again within
-  a minute after that, with no response that validated in between, the time doubles, up to a minute or to
-  `caching.cacheTimeFailure` if that is longer; with the default, a failure that passes costs a second, and one
-  that stays is asked once a minute. These are the times of every failed query (see
+- A query that fails validation twice, because its second response failed too or did not come, is answered
+  SERVFAIL for the time of `caching.cacheTimeFailure` (a second by default), with the EDE code of that failure,
+  without further upstream queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2 and §3.4). Each time
+  it fails so again within a minute after that, with no response that validated in between, the time doubles, up
+  to a minute or to `caching.cacheTimeFailure` if that is longer; with the default, a failure that passes costs a
+  second, and one that stays is asked once a minute. These are the times of every failed query (see
   [Failed queries](#failed-queries)). Blocky keeps up to 1000 validation failures, each for the upstream group of
   its client and for its name, type and class: a query for another class, without the RD flag or in a form that
   the clients of a resolver do not send is asked as usual, and so is one of a client that sets the CD bit, for
   which nothing is validated. A validation that ran out of its limits (see [DoS Protection](#dos-protection)) is
-  not kept. Other names of a zone that fails validation cost two upstream queries and two validations each.
+  not kept. A query that fails because a lookup got no reply, or one that reports a failure, is answered SERVFAIL
+  for as long as the failure of that lookup is kept, and has no time of its own. Other names of a zone that fails
+  validation cost two upstream queries and two validations each.
 - With [DNS64](#dns64), the AAAA response and the A response that AAAA records are synthesized from are validated
   one after the other, each as a response of its own, with a second ask and limits of its own (see
   [DoS Protection](#dos-protection)). When one of the two fails validation, the client gets its SERVFAIL, and

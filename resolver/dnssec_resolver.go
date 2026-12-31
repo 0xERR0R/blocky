@@ -245,10 +245,12 @@ func (r *DNSSECResolver) answer(
 // than twice"), so the client gets its SERVFAIL after one wait for them. A lookup whose two tries
 // both got a reply that does not answer it is no such lookup: the reply is asked for again.
 //
-// The query of such a validation goes to the cache as one that failed twice does. The threshold
-// of two (RFC 4035 §4.7) is for replies that are asked for again. A validation that a timeout or
-// an unreachable server stopped is a resolution failure (RFC 9520 §2.3), and "Resolvers MUST
-// cache resolution failures for at least 1 second" (RFC 9520 §3.2): it is kept from the first.
+// A verdict that rests on such a lookup keeps nothing for its query. That is the resolution
+// failure of the lookup (RFC 9520 §2), and it is kept as such: this query, and every other that
+// needs the lookup, fails by it until its time is over. A time of the query's own would begin
+// when it is asked, and outlast it. With any other verdict the query goes to the cache as one
+// that failed twice does: the threshold of two (RFC 4035 §4.7) is for replies that are asked
+// for again.
 func (r *DNSSECResolver) failed(
 	ctx context.Context, logger *logrus.Entry, request *model.Request, q *askedQuery, verdict dnssec.Verdict,
 ) (*model.Response, error) {
@@ -267,7 +269,7 @@ func (r *DNSSECResolver) failed(
 		logger.Debugf("No second reply for %s: %v", name, err)
 	}
 
-	if !verdict.RanOut {
+	if !verdict.RanOut && !verdict.RestsOnNoReply {
 		r.failures.keep(q.validationKey(request), q.last, newResolutionFailure(request, failure, nil))
 	}
 

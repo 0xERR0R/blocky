@@ -256,6 +256,9 @@ func NewValidator(
 // Whatever the verdict rests on, the same
 // question asked again makes that lookup again and waits for it again: a reply that is Bogus
 // with it is not asked for again.
+//
+// RestsOnNoReply says that such a lookup is why the reply is Bogus. The failure is then a
+// resolution failure of the lookup (RFC 9520 §2), and no validation failure of the reply.
 type Verdict struct {
 	Result    ValidationResult
 	EDE       uint16    // The INFO-CODE, one of dns.ExtendedErrorCode*
@@ -263,6 +266,8 @@ type Verdict struct {
 	Lifetimes Lifetimes // Of the RRsets of the answer and authority sections
 	RanOut    bool      // The validation ran out of a budget
 	NoReply   bool      // A DS or DNSKEY lookup of the validation got no reply
+
+	RestsOnNoReply bool // The reply is Bogus because such a lookup got no reply
 }
 
 // newVerdict returns the verdict for a reply with the status result. err is why it is Bogus, if
@@ -283,7 +288,7 @@ func newVerdict(result ValidationResult, err error, sections ...[]rrsetResult) V
 		why = bogus("the reply failed validation")
 	}
 
-	return Verdict{Result: result, EDE: why.code, Text: why.text}
+	return Verdict{Result: result, EDE: why.code, Text: why.text, RestsOnNoReply: errors.Is(why, errNoReply)}
 }
 
 // Validate validates response as the reply to question according to RFC 4035 and returns its

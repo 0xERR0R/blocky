@@ -463,10 +463,11 @@ var _ = Describe("DNSSECValidator", func() {
 
 			question := dns.Question{Name: "host.signed.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
 			Expect(sut.Validate(ctx, response, question)).Should(Equal(Verdict{
-				Result:  ValidationResultBogus,
-				EDE:     dns.ExtendedErrorCodeNoReachableAuthority,
-				Text:    "no reply to the DNSKEY query for .",
-				NoReply: true,
+				Result:         ValidationResultBogus,
+				EDE:            dns.ExtendedErrorCodeNoReachableAuthority,
+				Text:           "no reply to the DNSKEY query for .",
+				NoReply:        true,
+				RestsOnNoReply: true,
 			}), "a signed answer whose chain of trust could not be reached was served, or refused as a bogus signature")
 		})
 
@@ -507,10 +508,11 @@ var _ = Describe("DNSSECValidator", func() {
 
 			question := dns.Question{Name: "host.signed.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
 			Expect(v.Validate(ctx, response, question)).Should(Equal(Verdict{
-				Result:  ValidationResultBogus,
-				EDE:     dns.ExtendedErrorCodeNoReachableAuthority,
-				Text:    "no reply to the DS query for signed.example.",
-				NoReply: true,
+				Result:         ValidationResultBogus,
+				EDE:            dns.ExtendedErrorCodeNoReachableAuthority,
+				Text:           "no reply to the DS query for signed.example.",
+				NoReply:        true,
+				RestsOnNoReply: true,
 			}), "a signed answer below an unreachable ancestor DS sub-query was served, or refused as a bogus signature")
 		})
 
