@@ -2048,25 +2048,25 @@ Validation needs an upstream resolver that passes on every DNSSEC record of an a
 of a proof out of both responses, the query is answered SERVFAIL although the zone is signed correctly, and nothing
 that Blocky could ask differently changes that.
 
-A DNSKEY or DS lookup fails when it gets no reply, or a reply that does not answer it: a truncated one, one without the
-DNSKEY records of the zone, or, for DS records, one with neither the records nor NSEC/NSEC3 records that deny them. A
-reply that reports a failure, with SERVFAIL, REFUSED or any other code than NOERROR, NXDOMAIN and YXDOMAIN, counts as no
-reply: with it the upstream says that it failed, after its own tries. Blocky asks once more for a reply that came and
-did not answer, within `maxUpstreamQueries`. A lookup whose two tries both got such a reply is followed by the second
-ask for the response, as any validation failure is; a lookup whose first or second try got no reply is not. Blocky
-caches nothing of a zone for a lookup that failed. A lookup that got no reply, or a reply that reports a failure, is a
-failed query of its own (see [Failed queries](#failed-queries)): for the time of `caching.cacheTimeFailure` it is not
-made again for the clients of its upstream group, and a query for any name that needs it gets SERVFAIL without it. Such
-a failure is kept apart from that of a client's own query for the DNSKEY or DS records, which may go to another
-upstream (see [Conditional DNS resolution](#conditional-dns-resolution)). A lookup whose reply came and did not answer
-is made again for the next query that needs it. Records that came and do not verify are different: when the last
-validation for a query finds them so, their zone is Bogus for a minute. The EDE code of the SERVFAIL tells the reason,
-for the response that was validated last:
+A DNSKEY or DS lookup fails when it gets no reply, or a reply that does not answer it: one that came truncated over TCP,
+DoT, DoH or DoQ, one without the DNSKEY records of the zone, or, for DS records, one with neither the records nor
+NSEC/NSEC3 records that deny them. A reply that reports a failure, with SERVFAIL, REFUSED or any other code than
+NOERROR, NXDOMAIN and YXDOMAIN, counts as no reply: with it the upstream says that it failed, after its own tries.
+Blocky asks once more for a reply that came and did not answer, within `maxUpstreamQueries`. A lookup whose two tries
+both got such a reply is followed by the second ask for the response, as any validation failure is; a lookup whose first
+or second try got no reply is not. Blocky caches nothing of a zone for a lookup that failed. A lookup that got no reply,
+or a reply that reports a failure, is a failed query of its own (see [Failed queries](#failed-queries)): for the time of
+`caching.cacheTimeFailure` it is not made again for the clients of its upstream group, and a query for any name that
+needs it gets SERVFAIL without it. Such a failure is kept apart from that of a client's own query for the DNSKEY or DS
+records, which may go to another upstream (see [Conditional DNS resolution](#conditional-dns-resolution)). A lookup
+whose reply came and did not answer is made again for the next query that needs it. Records that came and do not verify
+are different: when the last validation for a query finds them so, their zone is Bogus for a minute. The EDE code of the
+SERVFAIL tells the reason, for the response that was validated last:
 
 | EDE code                           | Reason                                                                                         |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `22 (No Reachable Authority)`      | A DNSKEY or DS lookup got no reply from the upstream (an error or a timeout), or one that reports a failure, such as SERVFAIL or REFUSED |
-| `23 (Network Error)`               | The reply to a DNSKEY or DS lookup came truncated, or the reply to a DS lookup had the code YXDOMAIN |
+| `23 (Network Error)`               | The reply to a DNSKEY or DS lookup came truncated over TCP, DoT, DoH or DoQ, or the reply to a DS lookup had the code YXDOMAIN |
 | `9 (DNSKEY Missing)`               | The reply to a DNSKEY lookup had the code YXDOMAIN, or did not hold the DNSKEY records of the zone |
 | `12 (NSEC Missing)`                | The reply to a DS lookup held neither the DS records nor NSEC/NSEC3 records that deny them     |
 | `10 (RRSIGs Missing)`              | A record set of a signed zone came without signature                                           |
