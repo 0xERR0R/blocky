@@ -246,9 +246,10 @@ func (q clientQuery) setSubnet(res *dns.Msg) {
 		return
 	}
 
-	// Blocky asked as itself and gives its answer to every address of that block, to "cover all
-	// of the relevant private space" (RFC 7871 §10): it is an answer for the block with the
-	// block's prefix as its scope, 8 for 10.1.2.0/24, whatever option the reply came with.
+	// Blocky asked as itself, and the client's upstreams have one answer for every address of that
+	// block, to "cover all of the relevant private space" (RFC 7871 §10): it is an answer for the
+	// block with the block's prefix as its scope, 8 for 10.1.2.0/24, whatever option the reply came
+	// with.
 	if q.identity != nil && len(res.Answer) > 0 {
 		answered = q.identity
 	}

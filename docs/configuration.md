@@ -1768,9 +1768,10 @@ of the option is never wider than the network within which blocky gives the same
 - the whole prefix, when the option names, with a full prefix, the address of the client that blocky answered: the
   address that the query came from, or the one that `ecs.useAsClient` took from the option. What blocky does by
   client, such as blocking, is for that address alone;
-- the prefix of the address block of an unroutable address, when blocky asked for that address as for itself: every
-  address of the block gets that answer ([RFC 7871 §10](https://www.rfc-editor.org/rfc/rfc7871#section-10)), so the
-  scope is 8 for `10.1.2.0/24`. It is an answer for that block, and what follows holds for it as for an upstream's;
+- the prefix of the address block of an unroutable address, when blocky asked for that address as for itself: the
+  client's upstreams have one answer for every address of the block
+  ([RFC 7871 §10](https://www.rfc-editor.org/rfc/rfc7871#section-10)), so the scope is 8 for `10.1.2.0/24`. It is an
+  answer for that block, and what follows holds for it as for an upstream's;
 - 0, which says every address of the family, only where the answer is tied to no network: no subnet went to the
   upstream for another reason, the upstream's answer has a scope of 0, or the reply has no answer, as a failure to any
   other client;
