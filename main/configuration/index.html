@@ -5605,6 +5605,9 @@ Its queries are still answered and filtered as usual; they just aren't written t
 </div>
 <h2 id="hosts-file">Hosts file</h2>
 <p>You can enable resolving of entries, located in local hosts file.</p>
+<p>If several lines have the same IP address, a reverse lookup of that address returns the names of all of them, up to 100
+names. A name that is on lines for several IPv4 addresses is returned only for the one that a lookup of the name
+returns. The same applies to IPv6 addresses.</p>
 <p>Configuration parameters:</p>
 <table>
 <thead>
