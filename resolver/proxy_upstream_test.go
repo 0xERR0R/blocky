@@ -61,18 +61,96 @@ var _ = Describe("PROXY protocol v2 toward upstreams", Label("proxyProtocol"), f
 
 			src, ok := h.SourceAddr.(*net.TCPAddr)
 			Expect(ok).Should(BeTrue())
-			Expect(src.IP).Should(Equal(net.IPv4(192, 168, 178, 44)))
+			// Equal, not DeepEqual-on-representation: a v4 client rides as plain
+			// IPv4 (unwrapped from the 16-byte net.IPv4 form) per streamHeader
+			Expect(src.IP.Equal(net.IPv4(192, 168, 178, 44))).Should(BeTrue())
 			Expect(src.Port).Should(Equal(51000))
 		})
 
-		It("falls back to the real connection when there is no client, or an unnameable family", func() {
+		It("falls back to the real connection when there is no client", func() {
 			conn := dial()
 
-			for _, client := range []net.IP{nil, net.ParseIP("fd00::44")} {
-				h, err := streamHeader(conn, client, 51000)
-				Expect(err).Should(Succeed())
-				Expect(h.SourceAddr.String()).Should(Equal(conn.LocalAddr().String()))
+			h, err := streamHeader(conn, nil, 51000)
+			Expect(err).Should(Succeed())
+			Expect(h.SourceAddr.String()).Should(Equal(conn.LocalAddr().String()))
+			Expect(h.DestinationAddr.String()).Should(Equal(conn.LocalAddr().String()))
+		})
+
+		It("names an IPv4 client toward an IPv6 connection, with a v4 destination", func() {
+			ln6, err := net.Listen("tcp", "[::1]:0")
+			if err != nil {
+				Skip(fmt.Sprintf("no IPv6 loopback in this environment: %s", err))
 			}
+			DeferCleanup(ln6.Close)
+
+			conn, err := net.Dial("tcp", ln6.Addr().String())
+			Expect(err).Should(Succeed())
+			DeferCleanup(conn.Close)
+
+			h, err := streamHeader(conn, net.IPv4(192, 168, 178, 44), 51000)
+			Expect(err).Should(Succeed())
+			Expect(h.TransportProtocol).Should(Equal(proxyproto.TCPv4),
+				"the header family follows the client, not the dialed socket")
+
+			src, ok := h.SourceAddr.(*net.TCPAddr)
+			Expect(ok).Should(BeTrue())
+			Expect(src.IP.Equal(net.IPv4(192, 168, 178, 44))).Should(BeTrue())
+			Expect(src.Port).Should(Equal(51000))
+
+			dst, ok := h.DestinationAddr.(*net.TCPAddr)
+			Expect(ok).Should(BeTrue())
+			Expect(dst.IP.To4()).ShouldNot(BeNil(), "BIND requires the destination to share the source's family")
+			Expect(dst.IP.Equal(net.IPv4(127, 0, 0, 1))).Should(BeTrue())
+			Expect(dst.Port).Should(Equal(conn.LocalAddr().(*net.TCPAddr).Port),
+				"BIND refuses a header whose destination port is 0 — the connection dies before any query")
+		})
+
+		It("names an IPv6 client toward an IPv4 connection with a ::1 placeholder destination", func() {
+			conn := dial()
+
+			h, err := streamHeader(conn, net.ParseIP("fd00::44"), 5342)
+			Expect(err).Should(Succeed())
+			Expect(h.TransportProtocol).Should(Equal(proxyproto.TCPv6))
+
+			src, ok := h.SourceAddr.(*net.TCPAddr)
+			Expect(ok).Should(BeTrue())
+			Expect(src.IP.Equal(net.ParseIP("fd00::44"))).Should(BeTrue())
+			Expect(src.Port).Should(Equal(5342))
+
+			dst, ok := h.DestinationAddr.(*net.TCPAddr)
+			Expect(ok).Should(BeTrue())
+			Expect(dst.IP.Equal(net.IPv6loopback)).Should(BeTrue())
+			Expect(dst.Port).Should(Equal(conn.LocalAddr().(*net.TCPAddr).Port))
+
+			// what the upstream sees after the wire: the library round-trip
+			// accepts the placeholder and names the client
+			var buf bytes.Buffer
+
+			n, err := h.WriteTo(&buf)
+			Expect(err).Should(Succeed())
+
+			rt, err := proxyproto.Read(bufio.NewReader(bytes.NewReader(buf.Bytes()[:n])))
+			Expect(err).Should(Succeed())
+			Expect(rt.SourceAddr.String()).Should(Equal("[fd00::44]:5342"))
+			Expect(rt.DestinationAddr.String()).Should(
+				Equal(fmt.Sprintf("[::1]:%d", conn.LocalAddr().(*net.TCPAddr).Port)))
+		})
+
+		It("writes a v4-mapped IPv6 client as plain IPv4", func() {
+			conn := dial()
+
+			// a client that arrived over an IPv6 socket and was mapped; port 0
+			// means unknown and must ride through as-is
+			h, err := streamHeader(conn, net.ParseIP("::ffff:192.168.178.44"), 0)
+			Expect(err).Should(Succeed())
+			Expect(h.TransportProtocol).Should(Equal(proxyproto.TCPv4))
+
+			src, ok := h.SourceAddr.(*net.TCPAddr)
+			Expect(ok).Should(BeTrue())
+			Expect(src.IP).Should(HaveLen(net.IPv4len),
+				"mapped client must ride as plain IPv4, not ::ffff:... (BIND needs match-mapped-addresses for the mapped form)")
+			Expect(src.IP.String()).Should(Equal("192.168.178.44"))
+			Expect(src.Port).Should(BeZero())
 		})
 	})
 

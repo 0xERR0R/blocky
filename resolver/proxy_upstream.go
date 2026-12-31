@@ -36,13 +36,20 @@ import (
 type upstreamProxyHeader struct{}
 
 // streamHeader builds the v2 stream header for a just-dialed conn. src is the
-// client the query came from; when the query has no client socket (Blocky's
-// own bootstrap or upstream-test queries), or the client's address family
-// cannot ride on the dialed socket, the header truthfully describes the real
-// connection instead. The destination is Blocky's side of the connection,
-// which is what an upstream has to have seen as the peer of the original
-// connection at most; the client address is the half that matters to
-// split-horizon answers.
+// client the query came from: the header's address family follows the client
+// address, not the family of the dialed socket, so a client that arrived over
+// an IPv6 path (a DoH server on ::1, say) keeps its identity toward an IPv4
+// upstream and vice versa. A v4-mapped IPv6 client (::ffff:a.b.c.d) is
+// unwrapped to plain IPv4: BIND matches a mapped source against its IPv4
+// view entries only with match-mapped-addresses enabled. The destination must
+// share the source's family — BIND rejects a mixed-family header — so it is
+// Blocky's local address when the families match and a same-family
+// placeholder (127.0.0.1 for an IPv4 client, ::1 for an IPv6 client)
+// otherwise; the destination is a placeholder, the client half is what
+// split-horizon views key on. Only a query with no client socket (Blocky's own
+// bootstrap or upstream-test queries) falls back to the real connection. The
+// client port may be 0 — unknown — and is written through as-is; 0 means
+// unknown in the v2 header.
 func streamHeader(conn net.Conn, clientIP net.IP, clientPort uint16) (*proxyproto.Header, error) {
 	local, ok := conn.LocalAddr().(*net.TCPAddr)
 	if !ok {
@@ -51,8 +58,14 @@ func streamHeader(conn net.Conn, clientIP net.IP, clientPort uint16) (*proxyprot
 
 	src, dst := local, local
 
-	if clientIP != nil && sameFamily(clientIP, local.IP) {
-		src = &net.TCPAddr{IP: clientIP, Port: int(clientPort)}
+	if clientIP != nil {
+		client := clientIP
+		if v4 := client.To4(); v4 != nil {
+			client = v4 // an IPv4 client, mapped or not, rides as plain IPv4
+		}
+
+		src = &net.TCPAddr{IP: client, Port: int(clientPort)}
+		dst = destinationFor(client, local)
 	}
 
 	family := proxyproto.TCPv4
@@ -84,6 +97,27 @@ func writeStreamHeader(ctx context.Context, conn net.Conn, h *proxyproto.Header)
 	_, err := h.WriteTo(conn)
 
 	return err
+}
+
+// destinationFor returns the destination half of the header for a client named
+// by src: Blocky's own side of the connection, or, when the client is of another
+// family than the carrier is — BIND accepts a header only when its source and
+// destination share a family — the loopback placeholder of the client's family.
+// The placeholder carries the connection's own local port, not 0:
+// BIND's isc__nm_valid_proxy_addresses refuses a port-0 destination, and the
+// connection would be dropped before any query.
+func destinationFor(client net.IP, local *net.TCPAddr) *net.TCPAddr {
+	if sameFamily(client, local.IP) {
+		return local
+	}
+
+	if client.To4() != nil {
+		placeholder := net.IPv4(127, 0, 0, 1).To4() //nolint:mnd // loopback is that number by definition
+
+		return &net.TCPAddr{IP: placeholder, Port: local.Port}
+	}
+
+	return &net.TCPAddr{IP: net.IPv6loopback, Port: local.Port}
 }
 
 func sameFamily(a, b net.IP) bool {
