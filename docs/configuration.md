@@ -2449,6 +2449,44 @@ for detailed information, how to create and configure SSL certificates.
 
 DoH url: `https://host:port/dns-query`
 
+### JSON over DoH
+
+The DoH endpoint (by default `/dns-query`) also supports `application/dns-json`.
+Supply a `name` and optionally a `type` (a record type mnemonic such as `AAAA` or its numeric code, such as `28`).
+Omitting `type` selects `A`.
+
+For **GET**, explicitly request JSON with `Accept: application/dns-json`.
+Without that header, a request with only `?name=example.com` returns HTTP 400 because binary DoH requires
+the `dns` parameter.
+
+```sh
+curl -H 'Accept: application/dns-json' 'https://host:port/dns-query?name=example.com'
+```
+
+When listing multiple formats, give JSON a higher quality than `application/dns-message`.
+The most specific matching media range sets the binary preference. For example,
+`Accept: application/dns-json;q=0.5, */*;q=1` selects binary DNS. Binary DNS also wins ties.
+
+For **POST**, set `Content-Type: application/dns-json` and send one UTF-8 JSON object of at most 512 bytes.
+The request's `Content-Type` selects the response format, so `Accept` is optional.
+
+```sh
+curl -H 'Content-Type: application/dns-json' -d '{"name":"example.com","type":"AAAA"}' 'https://host:port/dns-query'
+```
+
+The JSON response includes the DNS response code in `Status`, the `TC`, `RD`, `RA`, `AD` and `CD` flags,
+and the `Question` and `Answer` arrays. It omits the Authority and Additional sections.
+DNS errors such as SERVFAIL still return HTTP 200. Check `Status` for the DNS result.
+
+Each answer's `data` contains only the record's RDATA. For NULL and unknown record types, Blocky uses
+RFC 3597 notation with the byte count and hexadecimal payload. For example, the bytes `ff 00 80` appear
+as `"data":"\\# 3 ff0080"` in JSON. An empty payload appears as `"data":"\\# 0"`.
+
+JSON queries ignore the unsupported **DNSSEC** parameters `do` and `cd` and set neither AD nor DO.
+Blocky therefore reports `AD: false` even for a validated answer. `CD: false` means the client did not
+disable checking. Neither flag tells you whether [DNSSEC validation](#dnssec-validation) ran.
+Use binary DoH to control these flags.
+
 ## Sources
 
 Sources are a concept shared by the blocking and hosts file resolvers. They represent where to load the files for each resolver.
