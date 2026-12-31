@@ -249,8 +249,9 @@ func (q clientQuery) setSubnet(res *dns.Msg) {
 	// Blocky asked as itself, and the client's upstreams have one answer for every address of that
 	// block, to "cover all of the relevant private space" (RFC 7871 §10): it is an answer for the
 	// block with the block's prefix as its scope, 8 for 10.1.2.0/24, whatever option the reply came
-	// with.
-	if q.identity != nil && len(res.Answer) > 0 {
+	// with. That there is no such name or data is an answer for the block too, with a scope of 0
+	// (see subnetScope). A failure reply answers nothing and names no network, as for any client.
+	if q.identity != nil && !util.IsFailureRcode(res.Rcode) {
 		answered = q.identity
 	}
 
