@@ -1337,6 +1337,47 @@ var _ = Describe("CachingResolver", func() {
 					Expect(msg.Answer[0].(*dns.A).A.String()).Should(Equal(address), group)
 				}
 			})
+
+			It("keeps the failure of a reload for the group that was asked, and reloads the answer of another", func() {
+				byDefault := NewMockUDPUpstreamServer().WithAnswerError(dns.RcodeServerFailure)
+				ofClient := NewMockUDPUpstreamServer().WithAnswerRR("example.com. 123 IN A 192.0.2.2")
+
+				upstreams := defaultUpstreamsConfig
+				upstreams.Groups = config.UpstreamGroups{
+					upstreamDefaultCfgName: {byDefault.Start()},
+					"192.0.2.77":           {ofClient.Start()},
+				}
+
+				tree, err := NewUpstreamTreeResolver(ctx, upstreams, systemResolverBootstrap)
+				Expect(err).Should(Succeed())
+
+				failures := newFailures()
+
+				sut, err = NewCachingResolver(ctx, sutConfig, sutDNSSEC, sutECS, upstreams, tree, failures, nil)
+				Expect(err).Should(Succeed())
+				sut.Next(Chain(NewFailureCacheResolver(failures, tree), tree))
+
+				question := newRequest("example.com.", A).Req.Question[0]
+
+				// the reload of the default group fails: nothing is kept of an answer, and the failure is
+				// that of the group, whose client gets it without a query
+				packed, _ := sut.reloadCacheEntry(ctx, keyIn(upstreams, upstreamDefaultCfgName, question, answerKind))
+				Expect(packed).Should(BeNil())
+
+				asked := byDefault.GetCallCount()
+				kept := SatisfyAll(HaveReturnCode(dns.RcodeServerFailure), HaveResponseType(ResponseTypeCACHED))
+
+				Expect(sut.Resolve(ctx, newRequestWithClient("example.com.", A, "192.0.2.1"))).Should(kept)
+				Expect(byDefault.GetCallCount()).Should(Equal(asked))
+
+				// the other group is asked for its reload, and for its client
+				packed, ttl := sut.reloadCacheEntry(ctx, keyIn(upstreams, "192.0.2.77", question, answerKind))
+				Expect(packed).ShouldNot(BeNil())
+				Expect(ttl).Should(BeNumerically(">", 0))
+
+				Expect(sut.Resolve(ctx, newRequestWithClient("example.com.", A, "192.0.2.77"))).
+					Should(BeDNSRecord("example.com.", A, "192.0.2.2"))
+			})
 		})
 
 		When("the upstream answers the reload with SERVFAIL", func() {

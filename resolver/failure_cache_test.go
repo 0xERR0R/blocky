@@ -728,6 +728,69 @@ var _ = Describe("A resolution failure", func() {
 		Expect(asked()).Should(Equal([]int{before[0] + 1, before[1] + 1}))
 	})
 
+	It("goes for every upstream group, with the answers of every group, when the cache of answers is flushed",
+		func(ctx context.Context) {
+			// each upstream answers one name with an address of its own, and refuses every other
+			answering := func(address string) *MockUDPUpstreamServer {
+				return NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+					if request.Question[0].Name == "ok.example.com." {
+						return rrAnswerFn("ok.example.com. 300 IN A " + address)(request)
+					}
+
+					return refusing(request)
+				})
+			}
+
+			first, second := answering("192.0.2.1"), answering("192.0.2.2")
+
+			groups := defaultUpstreamsConfig
+			groups.Groups = config.UpstreamGroups{
+				config.UpstreamDefaultCfgName: {first.Start()},
+				"192.0.2.77":                  {second.Start()},
+			}
+
+			tree, err := NewUpstreamTreeResolver(ctx, groups, systemResolverBootstrap)
+			Expect(err).Should(Succeed())
+
+			cachingCfg := config.Caching{}
+			Expect(defaults.Set(&cachingCfg)).Should(Succeed())
+
+			failures := NewFailureCache(cachingCfg, config.ECS{})
+			answers, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, groups, tree, failures, nil)
+			Expect(err).Should(Succeed())
+
+			sut := Chain(answers, NewFailureCacheResolver(failures, tree), tree)
+
+			// ask asks for a client of each group the name that fails and the name that is answered
+			ask := func(from ResponseType) {
+				GinkgoHelper()
+
+				for client, address := range map[string]string{"192.0.2.200": "192.0.2.1", "192.0.2.77": "192.0.2.2"} {
+					failed := query()
+					failed.ClientIP = net.ParseIP(client)
+
+					refused := SatisfyAll(HaveReturnCode(dns.RcodeRefused), HaveResponseType(from))
+					answered := SatisfyAll(BeDNSRecord("ok.example.com.", A, address), HaveResponseType(from))
+
+					Expect(sut.Resolve(ctx, failed)).Should(refused, client)
+					Expect(sut.Resolve(ctx, newRequestWithClient("ok.example.com.", A, client))).Should(answered, client)
+				}
+			}
+
+			// the upstreams were asked when the groups were made
+			asked := func() []int { return []int{first.GetCallCount(), second.GetCallCount()} }
+			before := asked()
+
+			ask(ResponseTypeRESOLVED)
+			ask(ResponseTypeCACHED)
+			Expect(asked()).Should(Equal([]int{before[0] + 2, before[1] + 2}))
+
+			answers.FlushCaches(ctx)
+
+			ask(ResponseTypeRESOLVED)
+			Expect(asked()).Should(Equal([]int{before[0] + 4, before[1] + 4}))
+		})
+
 	It("of a query in another form is not that of the query as clients send it", func(ctx context.Context) {
 		// an upstream that takes no other EDNS version than 0
 		resolver, asked := overUDP(func(request *dns.Msg) *dns.Msg {
