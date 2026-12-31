@@ -1785,7 +1785,8 @@ of the option is never wider than the network within which blocky gives the same
 An option that names a prefix and no address is told the address that its answer was made for, within its prefix,
 with the scope of that answer, or scope 0 for a reply without an answer
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): the subnet that a mask sent, with
-`ecs.forward` the address in the upstream's reply, or the block of an unroutable address.
+`ecs.forward` the address in the upstream's reply, or the block of an unroutable address. A failure reply tells it
+no address.
 
 !!! example
 
