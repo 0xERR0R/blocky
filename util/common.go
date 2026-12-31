@@ -168,6 +168,11 @@ func NewMsgWithAnswer(domain string, ttl uint, dnsType dns.Type, address string)
 	return msg, nil
 }
 
+// CopyMsg returns a deep copy of msg: the copy and its records can be changed without changing msg
+func CopyMsg(msg *dns.Msg) *dns.Msg {
+	return msg.Copy() //nolint:forbidigo // the one place that calls it
+}
+
 type kv struct {
 	key   string
 	value int

@@ -258,7 +258,7 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, key string) (*[]
 
 	// clamp the record TTLs before packing so the stored (and Redis-synced) bytes
 	// carry the same TTLs the normal put path produces.
-	msg := response.Res.Copy()
+	msg := util.CopyMsg(response.Res)
 	ttl := r.prepareCacheTTLs(msg)
 	if ttl <= 0 && hasCacheSignatures(msg) {
 		return nil, 0
@@ -342,7 +342,7 @@ func (r *CachingResolver) Resolve(ctx context.Context, request *model.Request) (
 	}
 	// The next resolver may return the same response to concurrent callers.
 	owned := *response
-	owned.Res = response.Res.Copy()
+	owned.Res = util.CopyMsg(response.Res)
 	response = &owned
 	cacheTTL := r.prepareCacheTTLs(response.Res)
 	withoutScope(subnet, response.Res)
@@ -472,7 +472,7 @@ func isResponseCacheable(request, msg *dns.Msg) bool {
 // cached) and returns the packed wire bytes. Both the normal put path and the
 // prefetch reload path use it so cached and prefetched entries are byte-identical.
 func packForCache(ctx context.Context, msg *dns.Msg, answered *dns.EDNS0_SUBNET) ([]byte, error) {
-	msgCopy := msg.Copy()
+	msgCopy := util.CopyMsg(msg)
 	util.RemoveEdns0Record(msgCopy)
 
 	// The answer to a query with a client subnet keeps the ECS option of its reply as its only

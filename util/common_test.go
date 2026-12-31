@@ -129,6 +129,32 @@ var _ = Describe("Common function tests", func() {
 		})
 	})
 
+	Describe("Copy DNS message", func() {
+		When("the copy is changed", func() {
+			It("should leave the message as it was", func() {
+				msg, err := NewMsgWithAnswer("google.com.", 25, dns.Type(dns.TypeA), "192.168.178.1")
+				Expect(err).Should(Succeed())
+				msg.SetQuestion("google.com.", dns.TypeA)
+				msg.SetEdns0(4096, true)
+
+				before := msg.String()
+
+				msgCopy := CopyMsg(msg)
+				Expect(msgCopy.String()).Should(Equal(before))
+
+				msgCopy.Rcode = dns.RcodeRefused
+				msgCopy.Question[0].Name = "example.com."
+				msgCopy.Answer[0].Header().Ttl = 1
+				copy(msgCopy.Answer[0].(*dns.A).A, net.ParseIP("192.168.178.2"))
+				msgCopy.Answer = append(msgCopy.Answer, msgCopy.Answer[0])
+				msgCopy.Extra[0].(*dns.OPT).SetUDPSize(512)
+
+				Expect(msgCopy.String()).ShouldNot(Equal(before))
+				Expect(msg.String()).Should(Equal(before))
+			})
+		})
+	})
+
 	Describe("Create answer from question", func() {
 		When("type A is provided", func() {
 			question := dns.Question{

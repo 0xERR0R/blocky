@@ -560,7 +560,7 @@ func udpRequestWithBufferFloor(msg *dns.Msg) *dns.Msg {
 		return msg
 	}
 
-	clone := msg.Copy()
+	clone := util.CopyMsg(msg)
 	if opt := clone.IsEdns0(); opt != nil {
 		// raise the existing OPT in place so its options and DO bit are kept
 		opt.SetUDPSize(upstreamUDPBufferFloor)
@@ -576,7 +576,7 @@ func udpRequestWithBufferFloor(msg *dns.Msg) *dns.Msg {
 // Over DoT it stays within its own payload size; sizeIgnored is for DoH and DoQ (see
 // util.Edns0PaddingLimit).
 func paddedQuery(msg *dns.Msg, sizeIgnored bool) *dns.Msg {
-	query := msg.Copy()
+	query := util.CopyMsg(msg)
 	if query.IsEdns0() == nil {
 		query.SetEdns0(upstreamUDPBufferFloor, false)
 	}
@@ -721,7 +721,7 @@ func (r *UpstreamResolver) Resolve(ctx context.Context, request *model.Request) 
 		logger.WithField(logFieldUpstream, r.cfg.String()).Debug("client subnet refused, asking again with no address")
 
 		// "no ADDRESS set, i.e., SOURCE PREFIX-LENGTH is set to 0" (§7.1.2): sentTo makes that option
-		again := request.Req.Copy()
+		again := util.CopyMsg(request.Req)
 		util.GetEdns0Option[*dns.EDNS0_SUBNET](again).SourceNetmask = 0
 
 		resp, err = r.ask(ctx, logger, ips, request, again)
