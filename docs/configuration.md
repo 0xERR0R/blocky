@@ -1276,18 +1276,20 @@ of its own.
 
 The same query is one of a client of the same upstream group, for the same name, type and class, with the same RD, CD
 and DO flags, with EDNS or without it as the query that failed, and with the same client subnet if one goes to the
-upstream with it (see [EDNS Client Subnet options](#edns-client-subnet-options)). The AD flag, the payload size and the
-letter case of the name make no other query. A query without EDNS is one of its own because an upstream answers it
+upstream with it (see [EDNS Client Subnet options](#edns-client-subnet-options)). The letter case of the name makes no
+other query, and neither do the AD flag and the payload size of a query in the form that the clients of a resolver
+send. A query without EDNS is one of its own because an upstream answers it
 without extended DNS errors; with [DNSSEC validation](#dnssec-validation) Blocky asks for every query with EDNS, and it
 is none. A query that goes to the upstream in another form than the clients of a resolver send (with a record besides
 its OPT record, or with an EDNS option that [`edns.forwardOptions`](#edns-options) names) is kept apart from the
 ordinary query for its name, and from every query in another form that is not the same message to the upstream.
 
 A failure of the upstreams stands in for the query that would go to them: a query that the cache has an answer for
-gets that answer. A reply that is given again from a kept failure is no reply of an upstream: it has the response
-type `CACHED` and the reason `CACHED FAILURE` in the query log, the metrics and the statistics, and with `ede.enable`
-a SERVFAIL gets the extended error "Cached Error" (13) next to its own. A query that got no reply ends in an error
-again. Kept failures are not part of the cache of answers: `caching.maxTime`, `caching.cacheTimeNegative`,
+gets that answer. A reply that is given again from a kept failure of the upstreams is no reply of an upstream: it has
+the response type `CACHED` and the reason `CACHED FAILURE` in the query log, the metrics and the statistics, and with
+`ede.enable` a SERVFAIL gets the extended error "Cached Error" (13) next to its own. A query that got no reply ends in
+an error again. A kept validation failure is given again as it was: with the response type `BOGUS`, its reason and its
+extended error. Kept failures are not part of the cache of answers: `caching.maxTime`, `caching.cacheTimeNegative`,
 `caching.maxItemsCount` and `caching.exclude` do not apply to them, and each instance keeps its own: they are not
 synchronized through [Redis](#redis). A flush of the cache ([`/api/cache/flush`](interfaces.md#common-endpoints))
 removes them with the answers, and with them what [DNSSEC validation](#dnssec-validation) has found about the zones,
@@ -2105,7 +2107,9 @@ or a reply that reports a failure, is a failed query of its own (see [Failed que
 `caching.cacheTimeFailure` it is not made again for the clients of its upstream group, and a query for any name that
 needs it gets SERVFAIL without it. Such a failure is kept apart from that of a client's own query for the DNSKEY or DS
 records, which may go to another upstream (see [Conditional DNS resolution](#conditional-dns-resolution)). A lookup
-whose reply came and did not answer is made again for the next query that needs it. Records that came and do not verify
+whose reply came and did not answer is not kept as a failed query: it is made again for the next name that needs it.
+The query that failed for it is kept as any query is whose replies failed validation, and gets its SERVFAIL without
+the lookup for that time. Records that came and do not verify
 are different: when the last validation for a query finds them so, their zone is Bogus for a minute. A query that then
 fails because the zone is Bogus is answered SERVFAIL until the minute is over, without further upstream queries and
 without validating again, and has no time of its own. The EDE code of the SERVFAIL tells the reason, for the response
