@@ -696,6 +696,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Conditional DNS resolution">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#per-client-conditional-mapping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-client conditional mapping
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2084,6 +2101,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Conditional DNS resolution">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#per-client-conditional-mapping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-client conditional mapping
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3077,6 +3111,11 @@ editor autocomplete and validation (see <a href="#editor-support-and-validation"
 <span class="w">    </span><span class="nt">lan.net</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.1,192.168.178.2</span>
 <span class="w">    </span><span class="c1"># forward an entire TLD (e.g. all *.xyz) to a specific resolver</span>
 <span class="w">    </span><span class="c1"># xyz: 1.1.1.1</span>
+<span class="w">  </span><span class="c1"># optional: mappings for particular clients, keyed by client name (wildcards allowed), IP or CIDR (several separated by commas).</span>
+<span class="w">  </span><span class="c1"># Only the client's most specific entry applies, in addition to mapping: the most specific domain wins, and on the same domain the client's entry</span>
+<span class="w">  </span><span class="nt">clientMapping</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">192.168.178.0/24</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">internal.example.net</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.1</span>
 
 <span class="c1"># optional: use allow/denylists to block queries (for example ads, trackers, adult pages etc.)</span>
 <span class="nt">blocking</span><span class="p">:</span>
@@ -4746,6 +4785,30 @@ The query "client.example.com" will be rewritten to "client.fritz.box" and also 
 <p>If not found and if <code>fallbackUpstream</code> was set to <code>true</code>, the original query "blog.example.com" will be sent upstream.</p>
 <p>All unqualified host names (e.g. "test") will be redirected to the <abbr title="Domain Name System">DNS</abbr> server at 168.168.0.1.</p>
 <p>One usecase for <code>fallbackUpstream</code> is when having split <abbr title="Domain Name System">DNS</abbr> for internal and external (internet facing) users, but not all subdomains are listed in the internal domain.</p>
+<h3 id="per-client-conditional-mapping">Per-client conditional mapping</h3>
+<p>With <code>clientMapping</code>, a domain is redirected only for particular clients, or to another resolver for them. Each entry is
+keyed by the clients it applies to and holds a mapping in the same format as <code>mapping</code>:</p>
+<div class="admonition example">
+<p class="admonition-title">Example</p>
+<div class="highlight"><pre><span></span><code><span class="nt">conditional</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">mapping</span><span class="p">:</span>
+<span class="w">    </span><span class="c1"># every client, guests included</span>
+<span class="w">    </span><span class="nt">printer.home.example</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10.0.0.5</span>
+<span class="w">  </span><span class="nt">clientMapping</span><span class="p">:</span>
+<span class="w">    </span><span class="c1"># every other client can resolve the whole internal domain</span>
+<span class="w">    </span><span class="l l-Scalar l-Scalar-Plain">0.0.0.0/0,::/0</span><span class="p p-Indicator">:</span>
+<span class="w">      </span><span class="nt">home.example</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10.0.0.5</span>
+<span class="w">    </span><span class="c1"># the guest network can't</span>
+<span class="w">    </span><span class="nt">192.168.0.0/24</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+</code></pre></div>
+<p>A client in <code>192.168.0.0/24</code> gets <code>printer.home.example</code> from 10.0.0.5. Its query for <code>nas.home.example</code> goes to the
+<a href="#upstream-groups">upstream resolvers</a> like any other. All other clients get both names from 10.0.0.5.</p>
+</div>
+<p>Clients are identified as in <a href="#per-client-mapping"><code>customDNS.clientMapping</code></a>, and exactly one entry applies to a
+client: the most specific one that matches it. <code>mapping</code> applies to every client in addition to its entry. The most
+specific domain found in either of them wins, and on the same domain the client's entry wins.</p>
+<p><code>rewrite</code> and <code>fallbackUpstream</code> apply to every client. What a client's entry redirects bypasses the <a href="#caching">cache</a>,
+so clients with different entries never get each other's answers.</p>
 <h2 id="client-name-lookup">Client name lookup</h2>
 <p>Blocky can try to resolve a user-friendly client name from the IP address or server URL (<abbr title="DNS-over-TLS">DoT</abbr> and <abbr title="DNS-over-HTTPS">DoH</abbr>). This is useful
 for defining of blocking groups, since IP address can change dynamically.</p>
