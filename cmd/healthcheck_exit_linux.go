@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/0xERR0R/blocky/log"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -108,6 +109,12 @@ func (u unhealthyExit) handle(healthy bool, threshold int) error {
 		return nil
 	}
 
+	unlock, err := u.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	processStart, err := u.processStart()
 	if err != nil {
 		return err
@@ -186,6 +193,24 @@ func (u unhealthyExit) processStart() (string, error) {
 	}
 
 	return fields[startTimeIdx], nil
+}
+
+// lock waits until no other healthcheck process uses the state. The kernel releases the
+// lock if its holder is killed.
+func (u unhealthyExit) lock() (unlock func(), err error) {
+	// a separate file, as save replaces the state file
+	file, err := os.OpenFile(u.stateFile+".lock", os.O_CREATE|os.O_RDWR, unhealthyStateFileMode)
+	if err != nil {
+		return nil, fmt.Errorf("can't open healthcheck lock: %w", err)
+	}
+
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
+		_ = file.Close()
+
+		return nil, fmt.Errorf("can't lock healthcheck state: %w", err)
+	}
+
+	return func() { _ = file.Close() }, nil
 }
 
 // load returns the stored state, which is empty if there is none or it is damaged

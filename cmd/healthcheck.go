@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strconv"
+	"time"
 
 	"github.com/0xERR0R/blocky/log"
 	"github.com/miekg/dns"
@@ -13,6 +15,11 @@ import (
 const (
 	defaultDNSPort   = 53
 	defaultIPAddress = "127.0.0.1"
+
+	// healthcheckTimeout limits the whole query. It must stay well below the timeout of
+	// the image's HEALTHCHECK (3s): Docker kills a healthcheck that exceeds it, and a
+	// killed one can't count its failure for BLOCKY_EXIT_ON_UNHEALTHY.
+	healthcheckTimeout = 2 * time.Second
 )
 
 func NewHealthcheckCommand() *cobra.Command {
@@ -61,7 +68,12 @@ func healthcheck(cmd *cobra.Command, args []string) error {
 	m.SetQuestion("healthcheck.blocky.", dns.TypeA)
 
 	addr := net.JoinHostPort(bindIP, strconv.FormatUint(uint64(port), 10))
-	_, _, err := c.Exchange(m, addr)
+
+	// dns.Client.Timeout would apply to the dial and to the reply separately.
+	ctx, cancel := context.WithTimeout(cmd.Context(), healthcheckTimeout)
+	defer cancel()
+
+	_, _, err := c.ExchangeContext(ctx, m, addr)
 
 	exitOnUnhealthy(err == nil)
 

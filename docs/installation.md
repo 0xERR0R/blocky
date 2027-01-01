@@ -189,6 +189,8 @@ forces it to exit, and the stacks of its goroutines are written to the container
     - With a value of `1`, a single timeout is enough to restart Blocky.
     - Every run of `blocky healthcheck` in the container counts, also one started by hand with `docker exec`.
     - A custom `healthcheck` in the compose file must run `/app/blocky healthcheck`, otherwise the variable has no effect.
+      Its `timeout` must be longer than 2 seconds, which is how long the healthcheck waits for an answer. Docker kills a
+      healthcheck that takes longer than its `timeout` (image default: 3 seconds), and its failure isn't counted then.
     - The container needs its own PID namespace (no `pid: host`) and a writable `/dev/shm`, which are both the default.
 
 ## Advanced docker-compose setup

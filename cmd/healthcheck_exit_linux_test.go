@@ -8,6 +8,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -128,6 +130,39 @@ var _ = Describe("Exit on unhealthy", func() {
 		Expect(sent).Should(Equal([]os.Signal{syscall.SIGTERM, syscall.SIGTERM}))
 	})
 
+	It("loses no failure and terminates once when healthchecks overlap", func() {
+		const checks = 20
+
+		var signals atomic.Int32
+
+		sut.signal = func(os.Signal) error {
+			signals.Add(1)
+
+			return nil
+		}
+
+		Expect(sut.handle(true, checks)).Should(Succeed())
+
+		overlap := func(count int) {
+			var wg sync.WaitGroup
+			for range count {
+				wg.Go(func() {
+					defer GinkgoRecover()
+					Expect(sut.handle(false, checks)).Should(Succeed())
+				})
+			}
+
+			wg.Wait()
+		}
+
+		overlap(checks - 1)
+		Expect(signals.Load()).Should(BeZero())
+		Expect(sut.load()).Should(HaveField("Failures", checks-1))
+
+		overlap(checks)
+		Expect(signals.Load()).Should(BeEquivalentTo(1))
+	})
+
 	It("ignores the state of a previous process", func() {
 		Expect(sut.handle(true, 2)).Should(Succeed())
 		Expect(sut.handle(false, 2)).Should(Succeed())
@@ -146,7 +181,7 @@ var _ = Describe("Exit on unhealthy", func() {
 	It("sends no signal when the state is unusable", func() {
 		sut.stateFile = filepath.Join(GinkgoT().TempDir(), "missing", "state.json")
 		Expect(sut.handle(true, 1)).Should(HaveOccurred())
-		Expect(sut.handle(false, 1)).Should(Succeed())
+		Expect(sut.handle(false, 1)).Should(HaveOccurred())
 
 		// a directory can't be read as a file
 		sut.stateFile = GinkgoT().TempDir()
