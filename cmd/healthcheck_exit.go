@@ -61,12 +61,12 @@ var onUnhealthy = unhealthyExit{
 	// /dev/shm is writable even in a container with a read-only root filesystem
 	stateFile: filepath.Join("/dev/shm", fmt.Sprintf("blocky-healthcheck-%d.json", os.Getuid())),
 	statFile:  fmt.Sprintf("/proc/%d/stat", containerMainPID),
-	signal:    signalMainProcess,
+	signal:    func(sig os.Signal) error { return signalProcess(containerMainPID, sig) },
 	now:       time.Now,
 }
 
-func signalMainProcess(sig os.Signal) error {
-	process, err := os.FindProcess(containerMainPID)
+func signalProcess(pid int, sig os.Signal) error {
+	process, err := os.FindProcess(pid)
 	if err != nil {
 		return err
 	}

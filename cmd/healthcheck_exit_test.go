@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -185,6 +186,15 @@ var _ = Describe("Exit on unhealthy", func() {
 		Expect(os.Remove(sut.statFile)).Should(Succeed())
 		Expect(sut.handle(false, 1)).Should(HaveOccurred())
 		Expect(sent).Should(BeEmpty())
+	})
+
+	It("signals the given process", func() {
+		received := make(chan os.Signal, 1)
+		signal.Notify(received, syscall.SIGCONT)
+		DeferCleanup(func() { signal.Stop(received) })
+
+		Expect(signalProcess(os.Getpid(), syscall.SIGCONT)).Should(Succeed())
+		Eventually(received).Should(Receive(Equal(syscall.SIGCONT)))
 	})
 
 	It("is used by the healthcheck command", func() {
