@@ -1604,29 +1604,30 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
 			})
 
-			// What the validator says of the lookup decides: a failure of it that is not kept is none
-			// that a query is refused for
-			It("keeps a query whose verdict rests on a lookup until the failure of the lookup is over, and not if that is not kept", func() {
-				_, logger := sut.log(ctx)
-				verdict := dnssec.Verdict{
-					Result: dnssec.ValidationResultBogus, EDE: dns.ExtendedErrorCodeNoReachableAuthority,
-					NoReply: true, RestsOnNoReply: true,
-				}
+			// What the validation met decides, whatever the client is told of the reply: a failure of
+			// the lookup that is not kept is none that a query is refused for
+			DescribeTable("keeps a query of whose validation a lookup got no reply until the failure of that is over, and not if it is not kept",
+				func(ede uint16) {
+					_, logger := sut.log(ctx)
+					verdict := dnssec.Verdict{Result: dnssec.ValidationResultBogus, EDE: ede, NoReply: true}
 
-				for _, until := range []time.Time{{}, time.Now().Add(time.Minute / 2)} {
-					verdict.Until = until
+					for _, until := range []time.Time{{}, time.Now().Add(time.Minute / 2)} {
+						verdict.Until = until
 
-					resp, err := sut.failed(ctx, logger, request, new(askedQuery), verdict)
-					Expect(err).Should(Succeed())
-					told(resp)
+						resp, err := sut.failed(ctx, logger, request, new(askedQuery), verdict)
+						Expect(err).Should(Succeed())
+						told(resp)
 
-					if until.IsZero() {
-						Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(BeZero())
-					} else {
-						Expect(endOf(validationKeyOf(request))).Should(BeTemporally("==", until.Add(failureMemory)))
+						if until.IsZero() {
+							Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(BeZero())
+						} else {
+							Expect(endOf(validationKeyOf(request))).Should(BeTemporally("==", until.Add(failureMemory)))
+						}
 					}
-				}
-			})
+				},
+				Entry("a reply that is Bogus for the lookup", dns.ExtendedErrorCodeNoReachableAuthority),
+				Entry("a reply with which something else is wrong too", dns.ExtendedErrorCodeDNSBogus),
+			)
 
 			// A zone whose keys come and do not verify is Bogus for a minute, and so is every reply
 			// for a name of it in that minute. A query that fails by the kept status is refused until
@@ -1760,7 +1761,8 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(endOf(validationKeyOf(request))).Should(BeTemporally("==", endOfLookup()))
 			})
 
-			// Whatever the verdict rests on: a second ask would meet the kept failure of the lookup.
+			// Whatever the verdict tells of: a second ask would meet the kept failure of the lookup, and
+			// so would every ask until that is over.
 			// www.sub.example.com. A has an RRSIG of each of two zones. That of example.com. is the RRSIG
 			// of other data. That of sub.example.com. cannot be tried, as the query for the DS RRset of
 			// that zone gets no reply.
@@ -1808,11 +1810,10 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(ede.ExtraText).Should(ContainSubstring("www.sub.example.com. A failed validation"))
 				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 1, dns.TypeDS: 1, dns.TypeDNSKEY: 1}))
 
-				// The query is refused for a time of its own, which begins when it is asked: its
-				// verdict rests on no lookup
-				failure, _ := kept()
-				Expect(failure.refused).Should(Equal(time.Second))
-				Expect(endOf(validationKeyOf(request))).Should(BeTemporally(">", endOfLookup()))
+				// The query has no time of its own, as it is asked once: it is refused until the
+				// failure of the lookup is over
+				Expect(keptLookup().refused).Should(Equal(time.Second))
+				Expect(endOf(validationKeyOf(request))).Should(BeTemporally("==", endOfLookup()))
 			})
 			// RFC 9520 §3.2: "Resolvers SHOULD employ an exponential or linear backoff algorithm to
 			// increase the cache duration for persistent resolution failures."

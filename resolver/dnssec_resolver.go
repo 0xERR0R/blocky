@@ -246,13 +246,13 @@ func (r *DNSSECResolver) answer(
 // whose two tries both got a reply that does not answer it is no such lookup: the reply is asked
 // for again.
 //
-// A verdict that rests on such a lookup, or on a zone that the validator keeps as Bogus, has no
-// time of its own. The query has failed validation (RFC 9520 §2.6), which is kept (§3.4): it is
-// refused, with nothing asked or validated for it, until what it rests on is over (see
-// dnssec.Verdict), and for no time if the failure of the lookup is not kept. A time of the
-// query's own would begin when it is asked, and outlast that. With any other verdict the query
-// goes to the cache as one that failed twice does: the threshold of two (RFC 4035 §4.7) is for
-// replies that are asked for again.
+// A reply whose validation met such a lookup, or a zone that the validator keeps as Bogus, has
+// no time of its own, whatever else is wrong with it. The query has failed validation (RFC 9520
+// §2.6), which is kept (§3.4): it is refused, with nothing asked or validated for it, until the
+// first of what the validation met is over (see dnssec.Verdict), and for no time if the failure
+// of the lookup is not kept. A time of the query's own would begin when it is asked, and outlast
+// that. With any other verdict the query goes to the cache as one that failed twice does: the
+// threshold of two (RFC 4035 §4.7) is for replies that are asked for again.
 //
 // Nothing is kept of a validation that began before the cache was emptied (see
 // FailureCache.Clear): a flush is for everything that is kept, and so for what its verdict may
@@ -275,7 +275,7 @@ func (r *DNSSECResolver) failed(
 		logger.Debugf("No second reply for %s: %v", name, err)
 	}
 
-	if !verdict.RanOut && (!verdict.RestsOnNoReply || !verdict.Until.IsZero()) {
+	if !verdict.RanOut && (!verdict.NoReply || !verdict.Until.IsZero()) {
 		r.validator.UnlessCleared(verdict, func() {
 			r.failures.keep(q.validationKey(request), q.last, newResolutionFailure(request, failure, nil), verdict.Until)
 		})

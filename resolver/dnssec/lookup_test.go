@@ -1,9 +1,7 @@
 package dnssec
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"net"
 	"time"
 
@@ -73,9 +71,18 @@ var _ = Describe("Validation that cannot be completed", func() {
 	}
 	// unanswered returns the verdict for a reply that is Bogus because a lookup got no reply
 	unanswered := func(text string) Verdict {
-		return Verdict{
-			Result: ValidationResultBogus, EDE: noReachableAuthority, Text: text, NoReply: true, RestsOnNoReply: true,
-		}
+		return Verdict{Result: ValidationResultBogus, EDE: noReachableAuthority, Text: text, NoReply: true}
+	}
+
+	// signedTwice returns the signed answer with a second RRSIG, which names the zone above and was
+	// made with no key of it: one that fails by itself, whatever becomes of the first
+	signedTwice := func() *dns.Msg {
+		other, otherPriv, _ := newSignedZoneKey(c.parent)
+
+		return &dns.Msg{Answer: []dns.RR{
+			signed.Answer[0], signed.Answer[1],
+			signRRset(signed.Answer[:1], dns.TypeA, other, otherPriv, c.parent),
+		}}
 	}
 
 	// keptBogus returns what matches verdict for a reply that is Bogus for a zone which the
@@ -190,8 +197,9 @@ var _ = Describe("Validation that cannot be completed", func() {
 	)
 
 	// The upstream resolver keeps the failure of a query for a time and gives it again without
-	// asking (RFC 9520 §3.2): a reply that is Bogus for a lookup is so until then
-	DescribeTable("says until when the failure of the lookup that a reply is Bogus for is kept",
+	// asking (RFC 9520 §3.2): a reply whose validation met such a lookup is Bogus until then,
+	// whatever else is wrong with it and whatever the client is told of it
+	DescribeTable("says until when the failure of a lookup that the validation met is kept",
 		func(query string, reply *dns.Msg, text string) {
 			c.replies[query] = reply
 
@@ -210,22 +218,43 @@ var _ = Describe("Validation that cannot be completed", func() {
 			for _, answer := range []*dns.Msg{signed, unsigned} {
 				Expect(v.Validate(ctx, answer, question)).Should(Equal(verdict))
 			}
+
+			// The client is told of the RRSIG that fails by itself, beside the one of the lookup
+			verdict = refused(dns.ExtendedErrorCodeDNSBogus, "www.signed.example. A failed validation")
+			verdict.NoReply, verdict.Until = true, until
+
+			Expect(v.Validate(ctx, signedTwice(), question)).Should(Equal(verdict))
 		},
 		Entry("no reply", "DNSKEY signed.example.", noReply, "no reply to the DNSKEY query for signed.example."),
 		Entry("a failure reply", "DS signed.example.", servfail, "SERVFAIL reply to the DS query for signed.example."),
 	)
 
-	It("says the time of the lookup that it tells of, and of nothing else that is kept beside it", func() {
+	It("rests on what it met until the first of that ends, and for no time on a lookup whose failure is not kept", func() {
 		until := time.Now().Add(time.Minute)
-		lookup := &extendedError{code: noReachableAuthority, text: "no reply", cause: errNoReply}
-		beside := &keptUntilError{error: errKeptBogus, until: until}
+		met := new(budget)
 
-		Expect(newVerdict(ValidationResultBogus, errors.Join(lookup, beside)).Until).Should(BeZero())
+		Expect(met.keptUntil()).Should(BeZero())
 
-		lookup.cause = &keptUntilError{error: errNoReply, until: until.Add(-time.Second)}
+		for _, kept := range []time.Time{until, until.Add(time.Second), until.Add(-time.Second)} {
+			met.restsOn(kept)
+		}
 
-		Expect(newVerdict(ValidationResultBogus, errors.Join(beside, lookup)).Until).
-			Should(BeTemporally("==", until.Add(-time.Second)))
+		Expect(met.keptUntil()).Should(BeTemporally("==", until.Add(-time.Second)))
+
+		// a lookup without reply whose failure is not kept: whatever else is met, before it or after
+		met.restsOn(time.Time{})
+		met.restsOn(until)
+
+		Expect(met.keptUntil()).Should(BeZero())
+
+		// the validation of a second reply meets what is kept then
+		met.forget()
+		met.restsOn(until)
+
+		Expect(met.keptUntil()).Should(BeTemporally("==", until))
+
+		// outside a validation there is no budget, and nothing is noted: a lookup fails as it does
+		Expect(v.kept(ctx, &model.Request{Req: new(dns.Msg)}, errNoReply)).Should(MatchError(errNoReply))
 	})
 
 	DescribeTable("validates when the lookup is answered at its second try",
@@ -337,8 +366,8 @@ var _ = Describe("Validation that cannot be completed", func() {
 	})
 
 	// What is Bogus for the kept status of a zone is so until the entry of that status ends,
-	// however late in its minute the reply comes
-	DescribeTable("says until when the zone that a reply is Bogus for is kept so",
+	// however late in its minute the reply comes and whatever the client is told of it
+	DescribeTable("says until when a zone that the validation met is kept as Bogus",
 		func(query string, reply func() *dns.Msg, noReason bool) {
 			bad := refused(dns.ExtendedErrorCodeDNSBogus, "the chain of trust to signed.example. is bogus")
 			noSig := refused(dns.ExtendedErrorCodeDNSBogus, "www.signed.example. A failed validation")
@@ -352,14 +381,13 @@ var _ = Describe("Validation that cannot be completed", func() {
 			status, _ := v.validationCache.Get(key)
 			v.validationCache.Put(key, status, 20*time.Second)
 
-			// What is kept gives a reason also when the status says no more than that the zone is Bogus
+			// The time is that of the entry, also when the status says no more than that the zone is Bogus
 			Expect(status.err == nil).Should(Equal(noReason))
-			Expect(v.cachedZoneStatus(ctx, c.child).err).Should(MatchError(cmp.Or(status.err, errKeptBogus)))
 
 			for _, reply := range []struct {
 				answer  *dns.Msg
 				verdict Verdict
-			}{{signed, bad}, {unsigned, noSig}} {
+			}{{signed, bad}, {unsigned, noSig}, {signedTwice(), noSig}} {
 				got := v.Validate(ctx, reply.answer, question)
 				Expect(got.Until).Should(BeTemporally("~", time.Now().Add(20*time.Second), time.Second))
 				Expect(got).Should(keptBogus(reply.verdict))

@@ -260,11 +260,11 @@ func NewValidator(
 // question asked again meets the kept failure of that lookup: a reply that is Bogus with it is
 // not asked for again.
 //
-// RestsOnNoReply says that such a lookup is why the reply is Bogus. The same question then fails
-// the same way until Until, the time until which the upstream resolver keeps the failure of that
-// lookup (see Resolver): the zero time if it keeps none, and the next validation makes the lookup.
-// For any other reply Until is the time until which a zone that it is Bogus for is kept so (see
-// cachedZoneStatus), and the zero time if it rests on none.
+// Until says until when a Bogus reply stays so for what its validation met that is kept: such a
+// lookup, whose failure the upstream resolver keeps (see Resolver), or a zone that the cache
+// holds as Bogus (see cachedZoneStatus). It is the first end of these, and the zero time if the
+// validation met none, or a lookup without reply whose failure is not kept. It is what the
+// validation met, whichever of the things that are wrong with the reply EDE and Text tell of.
 type Verdict struct {
 	Result    ValidationResult
 	EDE       uint16    // The INFO-CODE, one of dns.ExtendedErrorCode*
@@ -272,10 +272,8 @@ type Verdict struct {
 	Lifetimes Lifetimes // Of the RRsets of the answer and authority sections
 	RanOut    bool      // The validation ran out of a budget
 	NoReply   bool      // A DS or DNSKEY lookup of the validation got no reply
-
-	RestsOnNoReply bool      // The reply is Bogus because such a lookup got no reply
-	Until          time.Time // What the reply is Bogus for is kept until then
-	clears         uint64    // The calls of Validator.Clear when the validation began (see UnlessCleared)
+	Until     time.Time // What the validation of a Bogus reply met is kept until then
+	clears    uint64    // The calls of Validator.Clear when the validation began (see UnlessCleared)
 }
 
 // newVerdict returns the verdict for a reply with the status result. err is why it is Bogus, if
@@ -296,19 +294,7 @@ func newVerdict(result ValidationResult, err error, sections ...[]rrsetResult) V
 		why = bogus("the reply failed validation")
 	}
 
-	verdict := Verdict{Result: result, EDE: why.code, Text: why.text, RestsOnNoReply: errors.Is(why, errNoReply)}
-
-	// Of the lookup that is why, and of nothing else that failed beside it
-	from := err
-	if verdict.RestsOnNoReply {
-		from = why
-	}
-
-	if kept, ok := errors.AsType[*keptUntilError](from); ok {
-		verdict.Until = kept.until
-	}
-
-	return verdict
+	return Verdict{Result: result, EDE: why.code, Text: why.text}
 }
 
 // Validate validates response as the reply to question according to RFC 4035 and returns its
@@ -374,6 +360,10 @@ func (v *Validator) verdict(ctx context.Context, response *dns.Msg, question dns
 	verdict.RanOut = verdict.Result == ValidationResultBogus && b.overdrawn()
 	verdict.NoReply = b.unanswered()
 	verdict.clears = b.clears
+
+	if verdict.Result == ValidationResultBogus {
+		verdict.Until = b.keptUntil()
+	}
 
 	v.recordMetrics(start, verdict.Result)
 
