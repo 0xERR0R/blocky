@@ -3088,8 +3088,10 @@ editor autocomplete and validation (see <a href="#editor-support-and-validation"
 <span class="w">  </span><span class="c1"># optional: replace domain in the query with other domain before resolver lookup in the mapping</span>
 <span class="w">  </span><span class="nt">rewrite</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">example.com</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">printer.lan</span>
+<span class="w">  </span><span class="c1"># a name that starts with "*." (in quotes) is for the sub-domains only: "example.org" itself is resolved by the upstream resolver</span>
 <span class="w">  </span><span class="nt">mapping</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">printer.lan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.3,2001:0db8:85a3:08d3:1319:8a2e:0370:7344</span>
+<span class="w">    </span><span class="s">"*.example.org"</span><span class="p p-Indicator">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.4</span>
 <span class="w">  </span><span class="c1"># optional: mappings for particular clients, keyed by client name (wildcards allowed), IP or CIDR (several separated by commas).</span>
 <span class="w">  </span><span class="c1"># Only the client's most specific entry applies (name, then IP, then name with wildcards, then longest CIDR); for each name it is checked before mapping, and the most specific name wins</span>
 <span class="w">  </span><span class="nt">clientMapping</span><span class="p">:</span>
@@ -4590,6 +4592,23 @@ Please be aware that by enabling this your resolution will break unless every qu
 - <code>otherdevice.lan</code> to both IPv4 address <code>192.168.178.15</code> and IPv6 address <code>2001:0db8:85a3:08d3:1319:8a2e:0370:7344</code></p>
 <h3 id="subdomain-resolution">Subdomain Resolution</h3>
 <p>Custom <abbr title="Domain Name System">DNS</abbr> automatically resolves subdomains of defined domains. For example, with the above configuration, queries for <code>my.printer.lan</code> or <code>any.subdomain.of.printer.lan</code> will also resolve to <code>192.168.178.3</code>.</p>
+<p>To define only the subdomains of a domain, at any depth, start the name with <code>*.</code>. The name must be in quotes, as <code>*</code> has
+a special meaning in <abbr title="YAML Ain't Markup Language">YAML</abbr>:</p>
+<div class="admonition example">
+<p class="admonition-title">Example</p>
+<div class="highlight"><pre><span></span><code><span class="nt">customDNS</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">mapping</span><span class="p">:</span>
+<span class="w">    </span><span class="s">"*.example.com"</span><span class="p p-Indicator">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.3</span>
+<span class="w">    </span><span class="nt">nas.example.com</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.168.178.4</span>
+</code></pre></div>
+</div>
+<p>This configuration will resolve:
+- <code>www.example.com</code> and <code>a.b.example.com</code> to <code>192.168.178.3</code>
+- <code>nas.example.com</code> and its subdomains to <code>192.168.178.4</code>, as the most specific name wins
+- <code>example.com</code> through the upstream resolvers</p>
+<p>If both <code>example.com</code> and <code>*.example.com</code> are defined, the first one is used for <code>example.com</code> and the second one for its
+subdomains. <code>*</code> is a wildcard only as the whole first label, so <code>www*.example.com</code> or <code>www.*.example.com</code> do not match
+other names. Wildcards also work in <a href="#per-client-mapping"><code>clientMapping</code></a> and in the <a href="#zone-file"><code>zone</code></a>.</p>
 <h3 id="per-client-mapping">Per-client mapping</h3>
 <p>With <code>clientMapping</code>, a name can resolve differently depending on which client asks (split-horizon <abbr title="Domain Name System">DNS</abbr>). Each entry
 is keyed by the clients it applies to and holds a mapping in the same format as <code>mapping</code>:</p>
@@ -4628,7 +4647,8 @@ entry, even with an empty mapping as above.</p>
 <p>The usual <a href="#subdomain-resolution">subdomain resolution</a> tries the queried name first and then each parent. For a
 client with an entry, every one of those names is looked up in the client's entry first and then in <code>mapping</code> and
 <code>zone</code>; the most specific name found anywhere answers. So the most specific name wins, and on the same name the
-client's entry wins:</p>
+client's entry wins. For the subdomains of <code>home.lan</code>, <code>*.home.lan</code> is more specific than <code>home.lan</code>, so a <code>*.home.lan</code> in
+<code>mapping</code> wins over a <code>home.lan</code> in the client's entry:</p>
 <div class="admonition example">
 <p class="admonition-title">Example</p>
 <div class="highlight"><pre><span></span><code><span class="nt">customDNS</span><span class="p">:</span>
@@ -4742,7 +4762,7 @@ follows the <abbr title="Canonical Name">CNAME</abbr> itself (<a href="https://w
   <code>fallbackUpstream</code>, the original query is sent to the upstream resolver instead.</li>
 </ul>
 <h3 id="reverse-dns">Reverse <abbr title="Domain Name System">DNS</abbr></h3>
-<p>Blocky automatically creates reverse <abbr title="Domain Name System">DNS</abbr> (PTR) records for all defined A and AAAA records. This allows reverse lookups from IP addresses to domain names.</p>
+<p>Blocky automatically creates reverse <abbr title="Domain Name System">DNS</abbr> (PTR) records for all defined A and AAAA records. This allows reverse lookups from IP addresses to domain names. The records of a <a href="#subdomain-resolution">wildcard</a> have no reverse <abbr title="Domain Name System">DNS</abbr> records.</p>
 <h3 id="filtering-unmapped-types">Filtering Unmapped Types</h3>
 <p>With <code>filterUnmappedTypes = true</code> (default), blocky will filter all queries with unmapped types. For example, if you only define an A record for <code>printer.lan</code>, an AAAA query for the same domain will return an empty result.</p>
 <p>With <code>filterUnmappedTypes = false</code>, unmapped type queries will be forwarded to the upstream <abbr title="Domain Name System">DNS</abbr> server. For example, an AAAA query for <code>printer.lan</code> (when only an A record is defined) will be sent to the upstream resolver.</p>
