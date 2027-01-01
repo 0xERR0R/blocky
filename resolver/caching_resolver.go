@@ -244,6 +244,12 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, key string) (*[]
 		return nil, 0
 	}
 
+	// The address of the subnet may have a mapping of its own in conditional.clientMapping, unlike
+	// the client that the answer was kept for: a reload would go to the upstream of that mapping
+	if r.conditional.mapsForClient(req) {
+		return nil, 0
+	}
+
 	response, err := r.next.Resolve(ctx, req)
 	if err != nil {
 		util.LogOnError(ctx, fmt.Sprintf("can't prefetch '%s' ", domainName), err)

@@ -281,6 +281,81 @@ var _ = Describe("ConditionalUpstreamResolver clientMapping", Label("conditional
 		})
 	})
 
+	Describe("below a cache that reloads answers by client subnet", func() {
+		const (
+			// has an empty entry, and the address of its /24 is in 192.168.68.0/22, which has one
+			guest   = "192.168.70.9"
+			guestIP = "203.0.113.2"
+		)
+
+		var (
+			caching  *CachingResolver
+			internal *MockUDPUpstreamServer
+		)
+
+		BeforeEach(func() {
+			internal = NewMockUDPUpstreamServer().WithAnswerRR("nas.home.example. 300 IN A " + subnetIP)
+			cfg.ClientMapping["192.168.68.0/22"].Upstreams["Home.example"] = []config.Upstream{internal.Start()}
+		})
+
+		JustBeforeEach(func() {
+			upstreamsCfg := defaultUpstreamsConfig
+			upstreamsCfg.Groups = config.UpstreamGroups{
+				upstreamDefaultCfgName: answering(upstreamIP),
+				guest:                  answering(guestIP),
+			}
+
+			tree, err := NewUpstreamTreeResolver(ctx, upstreamsCfg, systemResolverBootstrap)
+			Expect(err).Should(Succeed())
+
+			cachingCfg, err := config.WithDefaults[config.Caching]()
+			Expect(err).Should(Succeed())
+
+			ecsCfg := config.ECS{IPv4Mask: 24}
+
+			caching, err = NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, ecsCfg, upstreamsCfg, tree, nil)
+			Expect(err).Should(Succeed())
+
+			chain := Chain(caching, sut, NewECSResolver(ecsCfg), tree)
+			sut.ShareClientMapping(chain)
+			first = chain
+		})
+
+		// reload does for the answer that guest got what prefetching does
+		reload := func(question string) *[]byte {
+			request := newRequestWithClient(question, A, guest)
+			key := cacheKey(caching.views[guest], request.Req.Question[0],
+				subnetName(upstreamOption(&caching.ecs, request)))
+
+			kept, _ := caching.resultCache.Get(key)
+			Expect(kept).ShouldNot(BeNil())
+
+			val, _ := caching.reloadCacheEntry(ctx, key)
+
+			return val
+		}
+
+		It("doesn't ask the upstream that the address of the subnet has mapped", func() {
+			// the upstream is also asked when it starts
+			asked := internal.GetCallCount()
+
+			Expect(resolve("nas.home.example.", guest)).Should(BeDNSRecord("nas.home.example.", A, guestIP))
+			Expect(reload("nas.home.example.")).Should(BeNil())
+			Expect(internal.GetCallCount()).Should(Equal(asked))
+		})
+
+		It("still asks the upstream group of the answer for other names", func() {
+			Expect(resolve("example.org.", guest)).Should(BeDNSRecord("example.org.", A, guestIP))
+
+			val := reload("example.org.")
+			Expect(val).ShouldNot(BeNil())
+
+			msg := new(dns.Msg)
+			Expect(msg.Unpack(*val)).Should(Succeed())
+			Expect(msg).Should(BeDNSRecord("example.org.", A, guestIP))
+		})
+	})
+
 	Describe("below DNSSEC validation", func() {
 		JustBeforeEach(func() {
 			// the root is signed with another key: every answer of the general upstream is bogus
