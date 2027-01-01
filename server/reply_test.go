@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -178,6 +179,23 @@ var _ = Describe("The reply to a client", func() {
 			Entry("for a record whose owner name is not fully qualified", notQualified),
 			Entry("for an HTTPS record whose alpn has an empty identifier", emptyALPN),
 		)
+
+		It("over JSON DoH for an HTTPS record whose alpn has an empty identifier", func(ctx context.Context) {
+			srv := &Server{cfg: testConfig(), queryResolver: unpackable(emptyALPN)}
+			get := httptest.NewRequestWithContext(ctx, http.MethodGet, "/dns-query?name=www.example.net&type=HTTPS", nil)
+			get.Header.Set("Accept", dnsJSONContentType)
+			recorder := httptest.NewRecorder()
+			srv.dohGetRequestHandler(recorder, get)
+
+			Expect(recorder).Should(HaveHTTPStatus(http.StatusOK))
+			Expect(recorder).Should(HaveHTTPHeaderWithValue(contentTypeHeader, dnsJSONContentType))
+			var reply dnsJSONResponse
+			Expect(json.Unmarshal(recorder.Body.Bytes(), &reply)).Should(Succeed())
+			Expect(reply.Status).Should(Equal(dns.RcodeServerFailure))
+			Expect(reply.Question).Should(Equal([]dnsJSONQuestion{{Name: "www.example.net.", Type: dns.TypeHTTPS}}))
+			Expect(reply.Answer).Should(Equal([]dnsJSONAnswer{}))
+			Expect(recorder).Should(HaveHTTPHeaderWithValue(cacheControlHeader, "max-age=0"))
+		})
 
 		DescribeTable("over DoH",
 			func(ctx context.Context, answer dns.RR) {
