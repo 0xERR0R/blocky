@@ -532,7 +532,8 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 	case resp.Truncated:
 		// Re-ask over TCP, which has no size limit, with the original request. A truncated reply is
 		// one to ignore and ask again for (RFC 2181 §9), not an answer: it must not be returned, and
-		// a TCP failure here fails the exchange.
+		// a TCP failure here fails the exchange. So does a TCP reply that is truncated too (see
+		// isCompleteReplyTo).
 		tcpResp, tcpRTT, tcpErr := r.tcpClient.ExchangeContext(ctx, msg, upstreamURL)
 		if tcpErr != nil {
 			return nil, 0, fmt.Errorf("UDP response is truncated and TCP fallback failed: %w", tcpErr)
@@ -544,7 +545,7 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 		// The upstream failed over UDP: re-ask over TCP, as a server may fail over one transport
 		// only. That is particular to SERVFAIL. If TCP gives no reply, the UDP SERVFAIL is returned.
 		tcpResp, tcpRTT, tcpErr := r.tcpClient.ExchangeContext(ctx, msg, upstreamURL)
-		if tcpErr == nil && isReplyTo(msg, tcpResp) {
+		if tcpErr == nil && isCompleteReplyTo(msg, tcpResp) {
 			resp, rtt = tcpResp, tcpRTT
 		}
 	}
@@ -600,7 +601,7 @@ func hasStrayOptRecord(msg *dns.Msg) bool {
 // isReplyTo reports whether reply is the reply of an upstream to query: a response with the ID
 // and the opcode of the query (RFC 1035 §4.1.1), with its question (RFC 5452 §9.1), with no other
 // client subnet than it (RFC 7871 §7.3) and with no OPT record but one in its additional section
-// (RFC 6891 §6.1.1). Resolve asks it of what every transport returns.
+// (RFC 6891 §6.1.1).
 func isReplyTo(query, reply *dns.Msg) bool {
 	if !reply.Response || reply.Id != query.Id || reply.Opcode != query.Opcode ||
 		util.HasMultipleOptRecords(reply) || hasStrayOptRecord(reply) || !answersSubnetOf(query, reply) {
@@ -614,6 +615,15 @@ func isReplyTo(query, reply *dns.Msg) bool {
 	}
 
 	return responseMatchesRequest(query, reply)
+}
+
+// isCompleteReplyTo reports whether reply ends the exchange of query with an upstream: it is the
+// reply to it (see isReplyTo), and all of it. A reply with TC set is one to "ignore", and to ask
+// again for over "a mechanism, such as a TCP connection, that will permit larger replies"
+// (RFC 2181 §9): TCP after UDP, and nothing after TCP, DoT, DoH or DoQ. Resolve asks it of what
+// every transport returns, so a truncated reply that comes there is no reply of the upstream.
+func isCompleteReplyTo(query, reply *dns.Msg) bool {
+	return isReplyTo(query, reply) && !reply.Truncated
 }
 
 // responseMatchesRequest reports whether the question section of resp is that of req: it is
@@ -780,9 +790,8 @@ func (r *UpstreamResolver) ask(
 			// Where a reply is compared with its query, whatever transport it came over. Over DoH
 			// and DoQ its ID is compared before that, when it is unpacked (unpackReplyWithID0).
 			// Asking again would not help, so neither is a timeout for the retry above.
-			if !isReplyTo(sent, response) {
-				return fmt.Errorf("upstream server %s (%s) sent a message that is not the reply to the query",
-					r.cfg, upstreamURL)
+			if !isCompleteReplyTo(sent, response) {
+				return fmt.Errorf("upstream server %s (%s) sent %s", r.cfg, upstreamURL, incompleteReply(sent, response))
 			}
 
 			resp = takenFor(sent, response)
@@ -793,6 +802,16 @@ func (r *UpstreamResolver) ask(
 	)
 
 	return resp, err
+}
+
+// incompleteReply says in an error why reply does not end the exchange of query (see
+// isCompleteReplyTo)
+func incompleteReply(query, reply *dns.Msg) string {
+	if !isReplyTo(query, reply) {
+		return "a message that is not the reply to the query"
+	}
+
+	return "a truncated reply, which it cannot be asked again for"
 }
 
 // exchange sends msg to the upstream at upstreamURL, padded if the transport is encrypted. What

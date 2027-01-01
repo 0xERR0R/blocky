@@ -280,25 +280,35 @@ var _ = Describe("A resolution failure", func() {
 		Expect(keptFailures(failures)).Should(BeZero(), "the row of failures has ended")
 	})
 
-	// A reply that is truncated over UDP is asked for again over TCP. If that fails, the query got
-	// no reply: the truncated one is one to ignore (RFC 2181 §9), whatever it holds of an answer.
-	It("that is a truncated reply over UDP which TCP does not complete is kept, follows the one before, and ends with an answer",
-		func(ctx context.Context) {
+	// A reply that is truncated over UDP is asked for again over TCP. If that fails, or the reply
+	// over TCP is truncated too, the query got no reply: a truncated one is one to ignore
+	// (RFC 2181 §9), whatever it holds of an answer.
+	DescribeTable("that is a truncated reply over UDP which TCP does not complete is kept, follows the one before, and ends with an answer",
+		func(ctx context.Context, overTCP bool, told string) {
 			var truncated atomic.Bool
 
 			truncated.Store(true)
 
-			server := newMockTCPUDPUpstreamServer(func(request *dns.Msg) *dns.Msg {
+			answer := func(request *dns.Msg) *dns.Msg {
 				reply := replyWithRR(request, "example.com. 300 IN A 192.0.2.1")
 				reply.Truncated = truncated.Load()
 
 				return reply
-			}, nil) // TCP connections are refused
-			sut, failures := keeping(ctx, false, resolverFor(server.StartUDPOnly()))
+			}
+			server := newMockTCPUDPUpstreamServer(answer, answer)
+
+			var resolver *UpstreamResolver
+			if overTCP {
+				resolver = connecting(server.Start())
+			} else {
+				resolver = resolverFor(server.StartUDPOnly()) // TCP connections are refused
+			}
+
+			sut, failures := keeping(ctx, false, resolver)
 
 			for n, kept := range []time.Duration{time.Second, 2 * time.Second} {
 				_, err := sut.Resolve(ctx, query())
-				Expect(err).Should(MatchError(ContainSubstring("UDP response is truncated and TCP fallback failed")))
+				Expect(err).Should(MatchError(ContainSubstring(told)))
 				Expect(server.UDPCallCount()).Should(Equal(n + 1))
 
 				// within the time of the failure the query is not asked again
@@ -319,7 +329,65 @@ var _ = Describe("A resolution failure", func() {
 			Expect(sut.Resolve(ctx, query())).Should(BeDNSRecord("example.com.", A, "192.0.2.1"))
 			Expect(server.UDPCallCount()).Should(Equal(3))
 			Expect(keptFailures(failures)).Should(BeZero(), "the row of failures has ended")
-		})
+		},
+		Entry("when TCP gives no reply", false, "UDP response is truncated and TCP fallback failed"),
+		Entry("when the reply over TCP is truncated too", true, "sent a truncated reply"),
+	)
+
+	// An upstream whose reply is truncated where it cannot be asked again for has given none: the
+	// group has the answer of another upstream, and the query has not failed.
+	DescribeTable("that is a truncated reply of one upstream is none when another upstream of the group answers",
+		func(ctx context.Context, strategy config.UpstreamStrategy) {
+			truncated := func(request *dns.Msg) *dns.Msg {
+				reply := replyWithRR(request, "example.com. 300 IN A 192.0.2.1")
+				reply.Truncated = true
+
+				return reply
+			}
+			truncating := newMockTCPUDPUpstreamServer(truncated, truncated)
+
+			// the other upstream answers when the truncated reply over TCP is on its way, or when it
+			// has waited for that in vain: the truncated reply is the first of the two wherever both
+			// upstreams are asked at once
+			answering := NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+				for range 100 {
+					if truncating.TCPCallCount() > 0 {
+						break
+					}
+
+					time.Sleep(time.Millisecond)
+				}
+
+				time.Sleep(timeout)
+
+				return replyWithRR(request, "example.com. 300 IN A 192.0.2.2")
+			})
+
+			cfg := upstreams
+			cfg.Strategy = strategy
+
+			group, resolvers := config.NewUpstreamGroup("test", cfg, nil),
+				[]Resolver{connecting(truncating.Start()), connecting(answering.Start())}
+
+			var next Resolver = newParallelBestResolver(group, resolvers)
+			if strategy == config.UpstreamStrategyStrict {
+				next = newStrictResolver(group, resolvers)
+			}
+
+			sut, failures := keeping(ctx, false, next)
+
+			// random asks one of the two first: the query is sent until the truncating one was asked
+			for tries := 0; truncating.TCPCallCount() == 0; tries++ {
+				Expect(tries).Should(BeNumerically("<", 100))
+				Expect(sut.Resolve(ctx, query())).Should(BeDNSRecord("example.com.", A, "192.0.2.2"))
+			}
+
+			Expect(keptFailures(failures)).Should(BeZero())
+		},
+		Entry("with parallel_best", config.UpstreamStrategyParallelBest),
+		Entry("with strict", config.UpstreamStrategyStrict),
+		Entry("with random", config.UpstreamStrategyRandom),
+	)
 
 	It("does not stand in front of an answer that the cache of answers has", func(ctx context.Context) {
 		var recovered atomic.Bool
