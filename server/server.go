@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/0xERR0R/blocky/cache"
@@ -63,17 +62,19 @@ type Server struct {
 	// Stop lets them finish it once the DNS listeners have stopped.
 	shutdowners []resolver.Shutdowner
 
+	// lifecycleMu serializes readiness with shutdown and protects dnsStartCancels.
+	lifecycleMu    sync.Mutex
+	startupPending int // DNS listeners plus completion of the first Start loop
+	stopped        bool
+
 	// dnsStartCancels holds the cancel funcs of every DNS startup context
 	// created by Start; Stop cancels all of them to abort bind retries and
 	// stop the serve loops. A slice (rather than a single func) is kept so a
 	// second Start does not orphan the first one's context.
 	dnsStartCancels []context.CancelFunc
-	dnsCancelMu     sync.Mutex     // guards dnsStartCancels
-	dnsServeWG      sync.WaitGroup // tracks the DNS serve goroutines started in Start
 
-	// The DNS startup state above is populated by Start and read by Stop, so
-	// Start must be called (and return) before Stop; the two are not concurrent.
-	stopped atomic.Bool // guards against a double Stop
+	// Start must return before Stop waits for the DNS serve goroutines.
+	dnsServeWG sync.WaitGroup
 }
 
 func logger() *logrus.Entry {
@@ -606,7 +607,8 @@ func createQueryResolver(
 	hostsFile, hfErr := resolver.NewHostsFileResolver(ctx, cfg.HostsFile, bootstrap)
 	// client name resolution consults local reverse sources (custom DNS, hosts file) before the rDNS upstream
 	clientNames, cnErr := resolver.NewClientNamesResolver(
-		ctx, cfg.ClientLookup, cfg.Upstreams, bootstrap, customDNS, hostsFile)
+		ctx, cfg.ClientLookup, cfg.Upstreams, bootstrap, customDNS, hostsFile,
+	)
 	decorator := cacheDecorator
 	if !cfg.Caching.IsEnabled() {
 		decorator = nil
@@ -698,9 +700,29 @@ func createQueryResolver(
 func (s *Server) registerDNSHandlers(ctx context.Context) {
 	// No mux in between: it refuses a query without a question itself.
 	for _, server := range s.dnsServers {
+		// The transport is a static property of the listener: a server on "tcp-tls" only ever
+		// sees DNS over TLS, one on "udp" only DNS over UDP. It is known here, at wiring time,
+		// and passed to every request the server receives.
+		protocol := requestProtocolFromNetwork(server.Net)
+
 		server.Handler = dns.HandlerFunc(func(w dns.ResponseWriter, m *dns.Msg) {
-			s.OnRequest(ctx, w, m)
+			s.OnRequest(ctx, w, m, protocol)
 		})
+	}
+}
+
+// requestProtocolFromNetwork maps the network of a dns.Server to the transport protocol of the
+// queries it receives. The network is set when the server is constructed and is one of the
+// networkUDP, networkTCP and networkTCPTLS constants; anything else falls back to UDP, the
+// protocol a bare address resolves to.
+func requestProtocolFromNetwork(network string) model.RequestProtocol {
+	switch network {
+	case networkTCP:
+		return model.RequestProtocolTCP
+	case networkTCPTLS:
+		return model.RequestProtocolTLS
+	default:
+		return model.RequestProtocolUDP
 	}
 }
 
@@ -755,16 +777,45 @@ func toMB(b uint64) uint64 {
 	return b / bytesInKB / bytesInKB
 }
 
+// trackStartup wraps each DNS callback before serving. A second Start must
+// neither replace callbacks on running listeners nor count them again.
+func (s *Server) trackStartup(ctx context.Context) {
+	s.startupPending = len(s.dnsServers) + 1
+	for _, srv := range s.dnsServers {
+		notify := srv.NotifyStartedFunc
+		srv.NotifyStartedFunc = sync.OnceFunc(func() {
+			if notify != nil {
+				notify()
+			}
+
+			s.startupStepDone(ctx)
+		})
+	}
+}
+
+func (s *Server) startupStepDone(ctx context.Context) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
+	s.startupPending--
+	if s.startupPending == 0 && !s.stopped && ctx.Err() == nil {
+		log.ServerStarted(ctx)
+	}
+}
+
 // Start starts the server
 func (s *Server) Start(ctx context.Context, errCh chan<- error) {
-	logger().Info("Starting server")
-
 	// dnsCtx is cancelled by Stop to abort in-progress bind retries and stop
 	// the DNS serve loops (see retryServe).
 	dnsCtx, cancel := context.WithCancel(ctx)
-	s.dnsCancelMu.Lock()
+	s.lifecycleMu.Lock()
+	firstStart := len(s.dnsStartCancels) == 0 && !s.stopped
+	if firstStart {
+		s.trackStartup(dnsCtx)
+	}
+
 	s.dnsStartCancels = append(s.dnsStartCancels, cancel)
-	s.dnsCancelMu.Unlock()
+	s.lifecycleMu.Unlock()
 
 	for _, srv := range s.dnsServers {
 		s.dnsServeWG.Go(func() {
@@ -810,13 +861,20 @@ func (s *Server) Start(ctx context.Context, errCh chan<- error) {
 	}
 
 	registerPrintConfigurationTrigger(ctx, s)
+
+	// NewServer already bound the HTTP(S) and HTTP/3 sockets. Finishing
+	// the launch loop is the only prerequisite for an HTTP-only server.
+	if firstStart {
+		s.startupStepDone(dnsCtx)
+	}
 }
 
 // Stop stops the server
 func (s *Server) Stop(ctx context.Context) error {
-	logger().Info("Stopping server")
+	s.lifecycleMu.Lock()
+	if s.stopped {
+		s.lifecycleMu.Unlock()
 
-	if s.stopped.Swap(true) {
 		// A repeated Stop is only an error when DNS servers were configured;
 		// without them there is nothing left to double-stop (and the previous
 		// implementation returned nil), so keep that behaviour for callers that
@@ -828,15 +886,17 @@ func (s *Server) Stop(ctx context.Context) error {
 		return nil
 	}
 
+	s.stopped = true
+	log.StoppingServer(ctx)
+
 	// Cancel every DNS startup context first: a listener whose bind is still
 	// being retried has no socket to close, and cancelling the context makes
 	// the retry loop and the serve loop (see retryServe) stop promptly.
-	s.dnsCancelMu.Lock()
 	for _, cancel := range s.dnsStartCancels {
 		cancel()
 	}
 	s.dnsStartCancels = nil
-	s.dnsCancelMu.Unlock()
+	s.lifecycleMu.Unlock()
 
 	// Shut down HTTP/3 in order: server first (drains in-flight
 	// requests and unblocks the Serve goroutines), then UDP packet
@@ -949,14 +1009,13 @@ func newRequest(
 	return ctx, &req
 }
 
-func newRequestFromDNS(ctx context.Context, rw dns.ResponseWriter, msg *dns.Msg) (context.Context, *model.Request) {
-	var (
-		clientIP net.IP
-		protocol model.RequestProtocol
-	)
+func newRequestFromDNS(ctx context.Context, rw dns.ResponseWriter, msg *dns.Msg,
+	protocol model.RequestProtocol,
+) (context.Context, *model.Request) {
+	var clientIP net.IP
 
 	if rw != nil {
-		clientIP, protocol = resolveClientIPAndProtocol(rw.RemoteAddr())
+		clientIP = clientIPFromAddr(rw.RemoteAddr())
 	}
 
 	var clientID string
@@ -971,28 +1030,49 @@ func newRequestFromHTTP(
 	ctx context.Context, req *http.Request, msg *dns.Msg, trusted ...*net.IPNet,
 ) (context.Context, *model.Request) {
 	clientIP := util.HTTPClientIP(req, trusted...)
+	protocol := httpProtocol(req)
 
 	clientID := strings.ToValidUTF8(chi.URLParam(req, "clientID"), "")
 	if clientID == "" {
 		clientID = extractClientIDFromHost(req.Host)
 	}
 
-	return newHTTPRequest(ctx, clientIP, clientID, msg)
+	return newHTTPRequest(ctx, clientIP, clientID, protocol, msg)
 }
 
 // newHTTPRequest returns the request of a query that came over HTTP: by DoH or the API.
 func newHTTPRequest(
-	ctx context.Context, clientIP net.IP, clientID string, msg *dns.Msg,
+	ctx context.Context, clientIP net.IP, clientID string, protocol model.RequestProtocol, msg *dns.Msg,
 ) (context.Context, *model.Request) {
-	ctx, request := newRequest(ctx, clientIP, clientID, model.RequestProtocolTCP, msg)
+	ctx, request := newRequest(ctx, clientIP, clientID, protocol, msg)
 	request.FromHTTP = true
 
 	return ctx, request
 }
 
-// OnRequest will be executed if a new DNS request is received
-func (s *Server) OnRequest(ctx context.Context, w dns.ResponseWriter, msg *dns.Msg) {
-	ctx, request := newRequestFromDNS(ctx, w, msg)
+// http3ProtoMajor is the ProtoMajor of requests served over HTTP/3 (RFC 9114).
+const http3ProtoMajor = 3
+
+// httpProtocol determines the transport a DoH request arrived on from the request itself.
+// HTTP/3 connections are always TLS, so it is checked before req.TLS. A request that reaches
+// blocky through a TLS-terminating reverse proxy reports HTTP: plaintext is what arrived.
+func httpProtocol(req *http.Request) model.RequestProtocol {
+	switch {
+	case req.ProtoMajor == http3ProtoMajor:
+		return model.RequestProtocolHTTP3
+	case req.TLS != nil:
+		return model.RequestProtocolHTTPS
+	default:
+		return model.RequestProtocolHTTP
+	}
+}
+
+// OnRequest will be executed if a new DNS request is received. protocol is the transport the
+// request arrived on, a static property of the listener that received it.
+func (s *Server) OnRequest(ctx context.Context, w dns.ResponseWriter, msg *dns.Msg,
+	protocol model.RequestProtocol,
+) {
+	ctx, request := newRequestFromDNS(ctx, w, msg, protocol)
 
 	s.handleReq(ctx, request, w)
 }
@@ -1125,13 +1205,14 @@ func (s *Server) leavesEdns0Option(code uint16) bool {
 	return code == dns.EDNS0SUBNET || s.cfg.EDNS.Forwards(code)
 }
 
-func resolveClientIPAndProtocol(addr net.Addr) (ip net.IP, protocol model.RequestProtocol) {
+// clientIPFromAddr extracts the client IP from the address a DNS request arrived on.
+func clientIPFromAddr(addr net.Addr) net.IP {
 	switch a := addr.(type) {
 	case *net.UDPAddr:
-		return a.IP, model.RequestProtocolUDP
+		return a.IP
 	case *net.TCPAddr:
-		return a.IP, model.RequestProtocolTCP
+		return a.IP
 	}
 
-	return nil, model.RequestProtocolUDP
+	return nil
 }

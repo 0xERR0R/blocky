@@ -6,11 +6,14 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/csv"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -884,7 +887,7 @@ var _ = Describe("Running DNS server", func() {
 
 			mockResolver := resolver.NewMockChainedResolver(GinkgoT())
 			mockResolver.EXPECT().Resolve(mock.Anything, mock.MatchedBy(func(req *model.Request) bool {
-				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolTCP
+				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolTLS
 			})).Return(&model.Response{Res: response}, nil).Once()
 			srv.queryResolver = mockResolver
 
@@ -920,7 +923,7 @@ var _ = Describe("Running DNS server", func() {
 
 			mockResolver := resolver.NewMockChainedResolver(GinkgoT())
 			mockResolver.EXPECT().Resolve(mock.Anything, mock.MatchedBy(func(req *model.Request) bool {
-				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolTCP
+				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolHTTPS
 			})).Return(&model.Response{Res: response}, nil).Once()
 			srv.queryResolver = mockResolver
 
@@ -1002,7 +1005,7 @@ var _ = Describe("Running DNS server", func() {
 
 			mockResolver := resolver.NewMockChainedResolver(GinkgoT())
 			mockResolver.EXPECT().Resolve(mock.Anything, mock.MatchedBy(func(req *model.Request) bool {
-				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolTCP
+				return expectedIP.Equal(req.ClientIP) && req.Protocol == model.RequestProtocolHTTP
 			})).Return(&model.Response{Res: response}, nil).Once()
 			srv.queryResolver = mockResolver
 
@@ -1281,24 +1284,51 @@ var _ = Describe("Running DNS server", func() {
 	Describe("resolve client IP", func() {
 		Context("UDP address", func() {
 			It("should correct resolve client IP", func() {
-				ip, protocol := resolveClientIPAndProtocol(&net.UDPAddr{IP: net.ParseIP("192.168.178.88")})
+				ip := clientIPFromAddr(&net.UDPAddr{IP: net.ParseIP("192.168.178.88")})
 				Expect(ip).Should(Equal(net.ParseIP("192.168.178.88")))
-				Expect(protocol).Should(Equal(model.RequestProtocolUDP))
 			})
 		})
 		Context("TCP address", func() {
 			It("should correct resolve client IP", func() {
-				ip, protocol := resolveClientIPAndProtocol(&net.TCPAddr{IP: net.ParseIP("192.168.178.88")})
+				ip := clientIPFromAddr(&net.TCPAddr{IP: net.ParseIP("192.168.178.88")})
 				Expect(ip).Should(Equal(net.ParseIP("192.168.178.88")))
-				Expect(protocol).Should(Equal(model.RequestProtocolTCP))
 			})
 		})
 		Context("unknown address type", func() {
-			It("should return nil IP and UDP protocol", func() {
-				ip, protocol := resolveClientIPAndProtocol(&net.UnixAddr{Name: "/tmp/test.sock", Net: "unix"})
+			It("should return nil IP", func() {
+				ip := clientIPFromAddr(&net.UnixAddr{Name: "/tmp/test.sock", Net: "unix"})
 				Expect(ip).Should(BeNil())
-				Expect(protocol).Should(Equal(model.RequestProtocolUDP))
 			})
+		})
+	})
+
+	Describe("requestProtocolFromNetwork", func() {
+		It("should map udp to UDP", func() {
+			Expect(requestProtocolFromNetwork("udp")).Should(Equal(model.RequestProtocolUDP))
+		})
+		It("should map tcp to TCP", func() {
+			Expect(requestProtocolFromNetwork("tcp")).Should(Equal(model.RequestProtocolTCP))
+		})
+		It("should map tcp-tls to TLS", func() {
+			Expect(requestProtocolFromNetwork("tcp-tls")).Should(Equal(model.RequestProtocolTLS))
+		})
+		It("should fall back to UDP for unknown networks", func() {
+			Expect(requestProtocolFromNetwork("unknown")).Should(Equal(model.RequestProtocolUDP))
+		})
+	})
+
+	Describe("httpProtocol", func() {
+		It("should detect HTTP/3 before TLS", func() {
+			req := &http.Request{ProtoMajor: 3, TLS: &tls.ConnectionState{}}
+			Expect(httpProtocol(req)).Should(Equal(model.RequestProtocolHTTP3))
+		})
+		It("should detect HTTPS when the request carries TLS", func() {
+			req := &http.Request{ProtoMajor: 2, TLS: &tls.ConnectionState{}}
+			Expect(httpProtocol(req)).Should(Equal(model.RequestProtocolHTTPS))
+		})
+		It("should report HTTP for plaintext requests", func() {
+			req := &http.Request{ProtoMajor: 1, ProtoMinor: 1}
+			Expect(httpProtocol(req)).Should(Equal(model.RequestProtocolHTTP))
 		})
 	})
 
@@ -1330,6 +1360,28 @@ var _ = Describe("Running DNS server", func() {
 				size := getMaxResponseSize(req)
 				Expect(size).Should(Equal(dns.MaxMsgSize)) // Should still return 65535, not 1232
 			})
+		})
+
+		Context("TLS and DoH protocols", func() {
+			DescribeTable("should return maximum DNS message size and ignore the EDNS UDP size",
+				func(protocol model.RequestProtocol) {
+					msg := new(dns.Msg)
+					msg.SetQuestion("example.com.", dns.TypeA)
+					msg.SetEdns0(1232, false) // Set EDNS UDP size
+
+					req := &model.Request{
+						Protocol: protocol,
+						Req:      msg,
+					}
+
+					Expect(getMaxResponseSize(req)).Should(Equal(dns.MaxMsgSize))
+				},
+				Entry("TLS", model.RequestProtocolTLS),
+				Entry("HTTP", model.RequestProtocolHTTP),
+				Entry("HTTPS", model.RequestProtocolHTTPS),
+				Entry("HTTP3", model.RequestProtocolHTTP3),
+				Entry("API", model.RequestProtocolAPI),
+			)
 		})
 
 		Context("UDP protocol with EDNS", func() {
@@ -1451,6 +1503,83 @@ var _ = Describe("Running DNS server", func() {
 			resp, err := sut.Query(ctx, "id-myclient.example.com", net.ParseIP("192.168.178.1"), "google.de.", dns.Type(dns.TypeA))
 			Expect(err).Should(Succeed())
 			Expect(resp).ShouldNot(BeNil())
+		})
+	})
+
+	Describe("API query transport", func() {
+		expectAPIProtocol := func(srv *Server) {
+			response := util.NewMsgWithQuestion("example.com.", A)
+			response.SetReply(response)
+
+			mockResolver := resolver.NewMockChainedResolver(GinkgoT())
+			mockResolver.EXPECT().Resolve(mock.Anything, mock.MatchedBy(func(req *model.Request) bool {
+				return req.Protocol == model.RequestProtocolAPI
+			})).Return(&model.Response{Res: response}, nil).Once()
+			srv.queryResolver = mockResolver
+		}
+
+		When("served directly through Server.Query", func() {
+			It("reaches the resolver chain with the api protocol", func() {
+				srv := newProxyProtocolTestServer(ctx, func(ports *config.Ports) {})
+				expectAPIProtocol(srv)
+
+				resp, err := srv.Query(ctx, "host.example.com", net.ParseIP("192.168.178.1"), "example.com.", dns.Type(dns.TypeA))
+				Expect(err).Should(Succeed())
+				Expect(resp).ShouldNot(BeNil())
+			})
+		})
+
+		When("logging to CSV", func() {
+			It("writes the api transport to the query log", func() {
+				tmpDir := NewTmpFolder("api-csv")
+
+				upstream := resolver.NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+					response := new(dns.Msg)
+					response.SetReply(request)
+
+					return response
+				}).Start()
+
+				cfg := config.Config{}
+				Expect(defaults.Set(&cfg)).Should(Succeed())
+				cfg.Upstreams.Groups = map[string][]config.Upstream{"default": {upstream}}
+				cfg.Ports.DNS = config.ListenConfig{}
+				cfg.Ports.HTTP = config.ListenConfig{"127.0.0.1:0"}
+				cfg.Ports.HTTPS = config.ListenConfig{}
+				cfg.Ports.TLS = config.ListenConfig{}
+				cfg.Ports.DOHPath = "/dns-query"
+				cfg.QueryLog.Type = config.QueryLogTypeCsv
+				cfg.QueryLog.Target = config.Secret(tmpDir.Path)
+
+				srv, err := NewServer(ctx, &cfg)
+				Expect(err).Should(Succeed())
+				DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
+
+				errChan := make(chan error, 10)
+				go srv.Start(ctx, errChan)
+				Consistently(errChan, "200ms").ShouldNot(Receive())
+
+				_, err = srv.Query(ctx, "host.example.com", net.ParseIP("192.168.178.1"), "example.com.", dns.Type(dns.TypeA))
+				Expect(err).Should(Succeed())
+
+				Eventually(func(g Gomega) {
+					files, err := os.ReadDir(tmpDir.Path)
+					g.Expect(err).Should(Succeed())
+					g.Expect(files).Should(HaveLen(1))
+
+					data, err := os.ReadFile(filepath.Join(tmpDir.Path, files[0].Name()))
+					g.Expect(err).Should(Succeed())
+
+					reader := csv.NewReader(bytes.NewReader(data))
+					reader.Comma = '\t'
+					rows, err := reader.ReadAll()
+					g.Expect(err).Should(Succeed())
+					g.Expect(rows).Should(HaveLen(1))
+					g.Expect(rows[0]).Should(HaveLen(12))
+					g.Expect(rows[0][5]).Should(Equal("example.com."))
+					g.Expect(rows[0][11]).Should(Equal("api"))
+				}, "5s", "100ms").Should(Succeed())
+			})
 		})
 	})
 
