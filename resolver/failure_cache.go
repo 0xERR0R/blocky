@@ -450,6 +450,8 @@ type failureID struct {
 	name   string
 	qtype  uint16
 	qclass uint16
+	// size is the EDNS payload size that the query goes to an upstream over UDP with
+	size   uint16
 	subnet subnetID
 	// other says that the query has another form than a client's query, and form is the digest
 	// of that query (see formOf): the records of a query have no bound, and an entry has one
@@ -473,11 +475,13 @@ type subnetID struct {
 }
 
 // failureKey names what a failure of kind belongs to: the upstream group, the name in lower
-// case, the type and the class (RFC 9520 §3.2), the RD, CD and DO flags, whether the query has
-// an OPT record, and subnet, the client subnet that goes to the upstream. The AD flag and the
-// payload size are no part of it. A plain query has nothing else (see plainQuery). A query in
-// another form has the digest of all of it as it goes out in its key too (see formOf), and no
-// key, the zero value, if it cannot be packed: it goes to no upstream.
+// case, the type and the class (RFC 9520 §3.2), and what else of the query a reply of an
+// upstream can depend on: the RD, CD and DO flags, whether the query has an OPT record, the
+// payload size that it goes out with over UDP (see udpPayloadSize), and subnet, the client
+// subnet that goes to the upstream. The AD flag is no part of it. A plain query has nothing else
+// (see plainQuery). A query in another form has the digest of all of it as it goes out in its
+// key too (see formOf), and no key, the zero value, if it cannot be packed: it goes to no
+// upstream.
 func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS0_SUBNET) failureID {
 	const (
 		flagRD = 1
@@ -489,7 +493,7 @@ func failureKey(kind failureKind, group string, query *dns.Msg, subnet *dns.EDNS
 	)
 
 	opt := query.IsEdns0()
-	key := failureID{kind: kind, group: group}
+	key := failureID{kind: kind, group: group, size: udpPayloadSize(opt)}
 
 	if query.RecursionDesired {
 		key.flags |= flagRD

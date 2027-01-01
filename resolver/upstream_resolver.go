@@ -559,19 +559,33 @@ func (r *dnsUpstreamClient) exchangeUDPWithTCPFallback(
 // so the caller's shared request — which also drives per-client response truncation in the Server —
 // is never mutated.
 func udpRequestWithBufferFloor(msg *dns.Msg) *dns.Msg {
-	if opt := msg.IsEdns0(); opt != nil && opt.UDPSize() >= upstreamUDPBufferFloor {
+	opt := msg.IsEdns0()
+
+	size := udpPayloadSize(opt)
+	if opt != nil && opt.UDPSize() == size {
 		return msg
 	}
 
 	clone := util.CopyMsg(msg)
 	if opt := clone.IsEdns0(); opt != nil {
 		// raise the existing OPT in place so its options and DO bit are kept
-		opt.SetUDPSize(upstreamUDPBufferFloor)
+		opt.SetUDPSize(size)
 	} else {
-		clone.SetEdns0(upstreamUDPBufferFloor, false)
+		clone.SetEdns0(size, false)
 	}
 
 	return clone
+}
+
+// udpPayloadSize returns the EDNS payload size that a query advertises to an upstream over UDP:
+// that of opt, its OPT record, and upstreamUDPBufferFloor for a smaller one or without the
+// record. A reply over UDP can depend on it, so it names a query too (see failureKey).
+func udpPayloadSize(opt *dns.OPT) uint16 {
+	if opt == nil {
+		return upstreamUDPBufferFloor
+	}
+
+	return max(opt.UDPSize(), upstreamUDPBufferFloor)
 }
 
 // paddedQuery returns the message to send to an upstream over an encrypted transport: a copy of

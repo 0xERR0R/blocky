@@ -1331,8 +1331,9 @@ of its own.
 The same query is one of a client of the same upstream group, for the same name, type and class, with the same RD, CD
 and DO flags, with EDNS or without it as the query that failed, and with the same client subnet if one goes to the
 upstream with it (see [EDNS Client Subnet options](#edns-client-subnet-options)). The letter case of the name makes no
-other query, and neither do the AD flag and the payload size of a query in the form that the clients of a resolver
-send. A query without EDNS is one of its own because an upstream answers it
+other query, and neither does the AD flag of a query in the form that the clients of a resolver send. The EDNS payload
+size makes another query from 1232 octets on (a smaller size, and a query without EDNS, go to an upstream with 1232
+over UDP): what fits into a reply depends on it. A query without EDNS is one of its own because an upstream answers it
 without extended DNS errors; with [DNSSEC validation](#dnssec-validation) Blocky asks for every query with EDNS, and it
 is none. A query that goes to the upstream in another form than the clients of a resolver send (with a record besides
 its OPT record, or with an EDNS option that [`edns.forwardOptions`](#edns-options) names) is kept apart from the

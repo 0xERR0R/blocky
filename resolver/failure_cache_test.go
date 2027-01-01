@@ -130,10 +130,15 @@ var _ = Describe("A resolution failure", func() {
 		return request
 	}
 
-	// keyOf names the query in the cache as it goes out: with validation it asks for the signatures
+	// keyOf names the query in the cache as it goes out: with validation it asks for the
+	// signatures, with the payload size of the DNSSEC resolver
 	keyOf := func(validate bool) failureID {
 		asked := query()
-		asked.Req.IsEdns0().SetDo(validate)
+
+		if validate {
+			asked.Req.IsEdns0().SetDo(true)
+			asked.Req.IsEdns0().SetUDPSize(ednsUDPSize)
+		}
 
 		return failureKey(failureOfUpstreams, "", asked.Req, nil)
 	}
@@ -769,7 +774,9 @@ var _ = Describe("A resolution failure", func() {
 		},
 		Entry("the name in another letter case", func(query *dns.Msg) { query.Question[0].Name = "EXAMPLE.com." }, true),
 		Entry("the AD flag", func(query *dns.Msg) { query.AuthenticatedData = true }, true),
-		Entry("another payload size", func(query *dns.Msg) { query.IsEdns0().SetUDPSize(4096) }, true),
+		// the query goes to an upstream with 1232 octets at least: what it has below that is the same
+		Entry("a smaller payload size", func(query *dns.Msg) { query.IsEdns0().SetUDPSize(512) }, true),
+		Entry("a larger payload size", func(query *dns.Msg) { query.IsEdns0().SetUDPSize(4096) }, false),
 		Entry("another type", func(query *dns.Msg) { query.Question[0].Qtype = dns.TypeAAAA }, false),
 		Entry("another class", func(query *dns.Msg) { query.Question[0].Qclass = dns.ClassCHAOS }, false),
 		Entry("the CD flag", func(query *dns.Msg) { query.CheckingDisabled = true }, false),
@@ -1095,7 +1102,7 @@ var _ = Describe("A resolution failure", func() {
 
 		// Whatever a query has is in its key, but for what is said to make no other query: a field
 		// that comes to the header of a query, or that the key leaves out, fails here
-		It("has every field of the header of a query in it but the ID and the AD flag, and of its OPT record all but the payload size",
+		It("has every field of the header of a query in it but the ID and the AD flag, and every field of its OPT record",
 			func() {
 				plain := named(failureOfUpstreams, "", nil, unchanged)
 				header := reflect.TypeFor[dns.MsgHdr]()
@@ -1129,8 +1136,25 @@ var _ = Describe("A resolution failure", func() {
 						ShouldNot(Equal(plain), "bit %d", bit)
 				}
 
-				Expect(named(failureOfUpstreams, "", nil, func(query *dns.Msg) { query.IsEdns0().SetUDPSize(4096) })).
-					Should(Equal(plain))
+				// its class is the payload size, which goes to an upstream as upstreamUDPBufferFloor at
+				// least: a query has that one in its key, so every size below it is the same
+				sized := func(size uint16) failureID {
+					return named(failureOfUpstreams, "", nil, func(query *dns.Msg) { query.IsEdns0().SetUDPSize(size) })
+				}
+
+				Expect(plain.size).Should(BeNumerically("==", upstreamUDPBufferFloor))
+
+				for _, size := range []uint16{0, 512, upstreamUDPBufferFloor - 1} {
+					Expect(sized(size)).Should(Equal(plain), "size %d", size)
+				}
+
+				for _, size := range []uint16{upstreamUDPBufferFloor + 1, 4096, 65535} {
+					Expect(sized(size)).ShouldNot(Equal(plain), "size %d", size)
+					Expect(sized(size).size).Should(Equal(size))
+				}
+
+				without := named(failureOfUpstreams, "", nil, func(query *dns.Msg) { query.Extra = nil })
+				Expect(without.size).Should(BeNumerically("==", upstreamUDPBufferFloor))
 			})
 
 		// A query in another form is the same as another one only as the same message to the upstream
