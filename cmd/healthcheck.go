@@ -63,10 +63,7 @@ func healthcheck(cmd *cobra.Command, args []string) error {
 	addr := net.JoinHostPort(bindIP, strconv.FormatUint(uint64(port), 10))
 	_, _, err := c.Exchange(m, addr)
 
-	// This must not change the result of the healthcheck.
-	if exitErr := onUnhealthy.handle(err == nil, exitOnUnhealthyThreshold()); exitErr != nil {
-		log.Log().Warnf("%s: %v", exitOnUnhealthyEnvVar, exitErr)
-	}
+	exitOnUnhealthy(err == nil)
 
 	if err == nil {
 		fmt.Println("OK")

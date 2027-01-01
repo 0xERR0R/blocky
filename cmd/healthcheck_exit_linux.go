@@ -1,3 +1,5 @@
+//go:build linux
+
 package cmd
 
 import (
@@ -63,6 +65,14 @@ var onUnhealthy = unhealthyExit{
 	statFile:  fmt.Sprintf("/proc/%d/stat", containerMainPID),
 	signal:    func(sig os.Signal) error { return signalProcess(containerMainPID, sig) },
 	now:       time.Now,
+}
+
+// exitOnUnhealthy ends blocky if this healthcheck result reaches the configured threshold.
+// An error is only logged, as it must not change the result of the healthcheck.
+func exitOnUnhealthy(healthy bool) {
+	if err := onUnhealthy.handle(healthy, exitOnUnhealthyThreshold()); err != nil {
+		log.Log().Warnf("%s: %v", exitOnUnhealthyEnvVar, err)
+	}
 }
 
 func signalProcess(pid int, sig os.Signal) error {
