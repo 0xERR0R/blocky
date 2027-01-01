@@ -1317,6 +1317,12 @@ var _ = Describe("CustomDNSResolver", func() {
 			expectNextResolver("lan.", A)
 		})
 
+		It("should not take an escaped dot for the end of a label", func() {
+			expectNextResolver(`www\.wild.lan.`, A)
+			expectCustom(`a.www\.x.wild.lan.`, "10.0.0.1")
+			expectNextResolver(`sub\.both.lan.`, A)
+		})
+
 		It("should prefer a more specific name", func() {
 			expectCustom("host.wild.lan.", "10.0.0.2")
 			expectCustom("sub.host.wild.lan.", "10.0.0.2")

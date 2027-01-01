@@ -278,21 +278,7 @@ func (r *CustomDNSResolver) processRequest(
 			return true, nil, fmt.Errorf("context cancelled during custom DNS resolution: %w", err)
 		}
 
-		var (
-			entries config.CustomDNSEntries
-			found   bool
-		)
-
-		// a wildcard holds the names below domain, but not domain itself
-		if domain != name {
-			entries, found = r.entriesFor(view, customDNSWildcard+domain)
-		}
-
-		if !found {
-			entries, found = r.entriesFor(view, domain)
-		}
-
-		if found {
+		if entries, found := r.entriesAt(view, name, domain); found {
 			// The name exists: should the query go on to the next resolver, for an
 			// unmapped type or as a fallback, that resolver must not deny it.
 			request.HasLocalRecords = true
@@ -327,14 +313,28 @@ func (r *CustomDNSResolver) processRequest(
 			return true, nodata, nil
 		}
 
-		if i := strings.IndexRune(domain, '.'); i >= 0 {
-			domain = domain[i+1:]
-		} else {
+		// not at a dot that is escaped, which is part of a label
+		next, end := dns.NextLabel(domain, 0)
+		if end {
 			break
 		}
+
+		domain = domain[next:]
 	}
 
 	return false, nil, nil
+}
+
+// entriesAt returns the records that domain, which is name or a parent of it, has for name. A
+// wildcard holds the names below domain, but not domain itself.
+func (r *CustomDNSResolver) entriesAt(view *customDNSView, name, domain string) (config.CustomDNSEntries, bool) {
+	if domain != name {
+		if entries, found := r.entriesFor(view, customDNSWildcard+domain); found {
+			return entries, true
+		}
+	}
+
+	return r.entriesFor(view, domain)
 }
 
 // entriesFor returns the records held for exactly domain: the client's entry
