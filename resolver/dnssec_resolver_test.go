@@ -1719,6 +1719,42 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 2}))
 			})
 
+			// What a flush ends is what was asked before it. A lookup that is made after it was asked
+			// after it, also by the validation of a reply from before: its failure says how things
+			// are now, and is kept as that of any lookup. That of the query is not: its reply is old.
+			It("keeps the failure of a lookup that is made after the cache of failures was emptied, for a reply from before that", func() {
+				other := newRR("www.example.com. 300 IN A 192.0.2.2")
+				replies = []*dns.Msg{{Answer: signed(a)}, {Answer: signed(other)}}
+				keys = []*dns.Msg{nil, {Answer: signed(key)}}
+
+				// the cache is emptied while the upstream is asked for the address, before any lookup
+				answer := mockUpstream.ResolveFn
+				mockUpstream.ResolveFn = func(ctx context.Context, req *model.Request) (*model.Response, error) {
+					if req.Req.Question[0].Qtype == dns.TypeA && asked[dns.TypeA] == 0 {
+						sut.failures.Clear()
+					}
+
+					return answer(ctx, req)
+				}
+
+				Expect(told(resolve()).InfoCode).Should(Equal(dns.ExtendedErrorCodeNoReachableAuthority))
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 1, dns.TypeDNSKEY: 1}))
+				Expect(keptLookup().refused).Should(Equal(time.Second))
+				Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(BeZero())
+
+				// another name of the zone gets the failure of the lookup without it, while that is kept
+				request = &model.Request{Req: util.NewMsgWithQuestion("www.example.com.", A)}
+
+				Expect(told(resolve()).InfoCode).Should(Equal(dns.ExtendedErrorCodeNoReachableAuthority))
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 1}))
+
+				// and the keys are asked for again when it is over
+				lookupsLeave(failureMemory)
+
+				Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 3, dns.TypeDNSKEY: 2}))
+			})
+
 			It("keeps the failure of a lookup for the upstream group of its client", func() {
 				var keysAsked [2]atomic.Int32
 
@@ -1811,30 +1847,50 @@ var _ = Describe("DNSSECResolver", func() {
 				}
 				Expect(err).Should(Succeed())
 
-				host := newRR("www.sub.example.com. 300 IN A 192.0.2.1")
-				bySub := &dns.RRSIG{
-					Hdr:       dns.RR_Header{Ttl: 300},
-					Algorithm: sub.Algorithm, KeyTag: sub.KeyTag(), SignerName: sub.Hdr.Name,
-					Inception:  uint32(time.Now().Add(-time.Hour).Unix()),
-					Expiration: uint32(time.Now().Add(time.Hour).Unix()),
-				}
-				Expect(bySub.Sign(subPriv.(crypto.Signer), []dns.RR{host})).Should(Succeed())
+				bySub := func(rr dns.RR) dns.RR {
+					sig := &dns.RRSIG{
+						Hdr:       dns.RR_Header{Ttl: 300},
+						Algorithm: sub.Algorithm, KeyTag: sub.KeyTag(), SignerName: sub.Hdr.Name,
+						Inception:  uint32(time.Now().Add(-time.Hour).Unix()),
+						Expiration: uint32(time.Now().Add(time.Hour).Unix()),
+					}
+					Expect(sig.Sign(subPriv.(crypto.Signer), []dns.RR{rr})).Should(Succeed())
 
+					return sig
+				}
+
+				host := newRR("www.sub.example.com. 300 IN A 192.0.2.1")
 				ofOtherData := signed(newRR("www.sub.example.com. 300 IN A 203.0.113.66"))[1]
+				twice := &dns.Msg{Answer: []dns.RR{host, ofOtherData, bySub(host)}}
 
 				// A second reply would be authentic for a validator that does not look for sub.example.com.
-				replies = []*dns.Msg{{Answer: []dns.RR{host, ofOtherData, bySub}}, {Answer: signed(host)}}
+				replies = []*dns.Msg{twice, {Answer: signed(host)}}
 				request.Req = util.NewMsgWithQuestion("www.sub.example.com.", A)
 
+				// the DS RRset of sub.example.com. gets no reply, until the upstream has recovered
+				recovered := false
 				upstream := mockUpstream.ResolveFn
 				mockUpstream.ResolveFn = func(ctx context.Context, req *model.Request) (*model.Response, error) {
-					if req.Req.Question[0].Qtype == dns.TypeDS {
+					var records []dns.RR
+
+					question := req.Req.Question[0]
+
+					switch {
+					case question.Qtype == dns.TypeDS && !recovered:
 						asked[dns.TypeDS]++
 
 						return nil, errors.New("i/o timeout")
+					case question.Qtype == dns.TypeDS:
+						records = signed(sub.ToDS(dns.SHA256))
+					case question.Qtype == dns.TypeDNSKEY && question.Name == sub.Hdr.Name:
+						records = []dns.RR{sub, bySub(sub)}
+					default:
+						return upstream(ctx, req)
 					}
 
-					return upstream(ctx, req)
+					asked[question.Qtype]++
+
+					return &model.Response{Res: &dns.Msg{Answer: records}, RType: model.ResponseTypeRESOLVED}, nil
 				}
 
 				// The verdict tells of the RRSIG that failed, and the question is not asked again
@@ -1847,6 +1903,18 @@ var _ = Describe("DNSSECResolver", func() {
 				// failure of the lookup is over
 				Expect(keptLookup().refused).Should(Equal(time.Second))
 				Expect(endOf(validationKeyOf(request))).Should(BeTemporally("==", endOfLookup()))
+
+				told(resolve())
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 1, dns.TypeDS: 1, dns.TypeDNSKEY: 1}))
+
+				// When that is over, the query is asked and the lookup made again. The same reply is
+				// authentic now: the DS RRset comes, and the RRSIG of sub.example.com. verifies.
+				recovered, replies = true, []*dns.Msg{twice}
+
+				lookupsLeave(failureMemory)
+
+				Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDS: 2, dns.TypeDNSKEY: 2}))
 			})
 			// RFC 9520 §3.2: "Resolvers SHOULD employ an exponential or linear backoff algorithm to
 			// increase the cache duration for persistent resolution failures."
