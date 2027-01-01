@@ -1602,6 +1602,23 @@ var _ = Describe("CachingResolver", func() {
 				"1.2.0.0", cached("1.2.0.0")),
 		)
 
+		// The kind in the key is the name of the subnet that the query goes upstream with, also when
+		// it goes with none: a mask makes no subnet of an unroutable address
+		It("keeps the answer of a client whose address gets no subnet as one to a query without one", func() {
+			asItself = true
+
+			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
+
+			request := from("192.0.2.1")
+			Expect(sut.Resolve(ctx, request)).Should(answered("203.0.113.1"))
+
+			key := ownKey(request.Req.Question[0], subnetName(upstreamOption(&sut.ecs, request)))
+			Expect(key).Should(Equal(ownKey(request.Req.Question[0], answerKind)))
+
+			kept, _ := sut.resultCache.Get(key)
+			Expect(kept).ShouldNot(BeNil())
+		})
+
 		// RFC 7871 §7.3: to a query "that specified only SOURCE PREFIX-LENGTH" the upstream answers
 		// for a network of its choice, which the zeros of the query do not name
 		It("keeps the answer to a query that names a prefix and no address for such queries only", func() {

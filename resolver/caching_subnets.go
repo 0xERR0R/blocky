@@ -73,8 +73,13 @@ func (c *subnetCache) SetReloadPublisher(publish func(key string, val *[]byte, t
 }
 
 // subnetName names the client subnet of option: its address family, its source prefix and the
-// address bits within that. Two options name one subnet if they have one name.
+// address bits within that. Two options name one subnet if they have one name. No option has the
+// name of a query that goes without a subnet, answerKind.
 func subnetName(option *dns.EDNS0_SUBNET) string {
+	if option == nil {
+		return answerKind
+	}
+
 	name := strconv.Itoa(int(option.Family)) + "/" + strconv.Itoa(int(option.SourceNetmask)) + "/"
 	if option.SourceNetmask > 0 {
 		name += ClientSubnet(option).Addr().String()

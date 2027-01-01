@@ -111,6 +111,13 @@ var _ = Describe("The key of a cache entry", func() {
 		Entry("a letter outside ASCII in another case", "\u00c4.example.", "\u00e4.example.", false),
 	)
 
+	// upstreamOption gives no option for a query that goes to the upstream without a client subnet
+	It("has the kind of an answer without a subnet for a query that goes without one", func() {
+		Expect(subnetName(nil)).Should(Equal(answerKind))
+		Expect(subnetOf(subnetName(nil))).Should(BeNil())
+		Expect(ClientSubnet(nil).IsValid()).Should(BeFalse())
+	})
+
 	DescribeTable("is not read back from a key of another form",
 		func(key string) {
 			_, _, _, ok := splitKey(key)

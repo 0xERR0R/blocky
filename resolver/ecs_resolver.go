@@ -368,9 +368,13 @@ func maskedOption[maskType ECSMask](ip net.IP, family uint16, mask maskType, own
 }
 
 // ClientSubnet returns the client subnet that option names: the bits of its address that its
-// source prefix holds, in the address family of its FAMILY field. An option that names none
-// gives the Prefix that is not valid.
+// source prefix holds, in the address family of its FAMILY field. An option that names none, and
+// no option, give the Prefix that is not valid.
 func ClientSubnet(option *dns.EDNS0_SUBNET) netip.Prefix {
+	if option == nil {
+		return netip.Prefix{}
+	}
+
 	address, _ := netip.AddrFromSlice(option.Address)
 	if option.Family == ecsFamilyIPv4 {
 		address = address.Unmap()
@@ -468,9 +472,7 @@ func asClientOf(cfg *config.ECS, request *model.Request, subnet *dns.EDNS0_SUBNE
 	request.ClientIP = subnet.Address
 	util.SetEdns0Option(request.Req, &option)
 
-	sent := upstreamOption(cfg, request)
-
-	return sent != nil && subnetName(sent) == subnetName(subnet)
+	return subnetName(upstreamOption(cfg, request)) == subnetName(subnet)
 }
 
 // ClientAddress returns the address of the client of a query, in its address family: that of own,

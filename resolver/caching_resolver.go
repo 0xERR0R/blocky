@@ -523,12 +523,7 @@ func (r *CachingResolver) putInCache(ctx context.Context, view string, subnet *d
 	}
 
 	// The answer to a query with a client subnet has a key of its own
-	kind := answerKind
-	if subnet != nil {
-		kind = subnetName(subnet)
-	}
-
-	key := cacheKey(view, request.Req.Question[0], kind)
+	key := cacheKey(view, request.Req.Question[0], subnetName(subnet))
 
 	// An answer that the index does not take (see note) is not put into the cache above the index
 	// either: the Redis cache sends on what it is given
