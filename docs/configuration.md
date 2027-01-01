@@ -1791,9 +1791,10 @@ subnet of, and for a client's option that `ecs.forward` would send on. Such a qu
 option, as one of blocky's own: an upstream that adds a subnet itself adds blocky's, and all such clients of an
 [upstream group](#upstream-groups) share one answer in the [cache](#caching). With `ecs.sendUnroutable: true` such an
 address goes to the upstream as every other does. A blocky in front of another one needs that, to tell the other one
-the addresses of its clients, which `ecs.useAsClient` takes there (see the example below). The setting is one for the
-instance: without it an internal upstream gets no subnet of such a client either, a
-[conditional](#conditional-dns-resolution) one included; with it a public upstream gets them all.
+the addresses of its clients, which `ecs.useAsClient` takes there. The setting is one for the instance: without it an
+internal upstream gets no subnet of such a client either, a [conditional](#conditional-dns-resolution) one included;
+with it a public upstream gets them all. [Clients with private addresses](#clients-with-private-addresses) has an
+example of each.
 
 A query with an ECS option that is not used is refused
 ([RFC 7871 §7.5](https://www.rfc-editor.org/rfc/rfc7871#section-7.5)), in two cases:
@@ -1886,15 +1887,94 @@ with the scope of that answer, or the scope that a reply without an answer has
 `ecs.forward` the address in the upstream's reply, or the block of an unroutable address. A failure reply tells it
 no address.
 
+### Clients with private addresses
+
+What blocky itself does by client is the same with and without `ecs.sendUnroutable`: it goes by the address of the
+client, whether or not a subnet of that address goes to the upstream. The setting decides what the upstream can tell.
+Without it the queries of all clients with unroutable addresses arrive there without a subnet, as queries of blocky
+itself, and an upstream that tells clients apart by the subnet has one client where it had many. A second blocky with
+`ecs.useAsClient` is such an upstream.
+
 !!! example
 
+    Two instances in a row. The one in front tells the one behind the full address of each client, and the one behind
+    blocks by client:
+
     ```yaml
-    # a blocky in front of another one tells it the full addresses of its clients
+    # the one in front
+    upstreams:
+      groups:
+        default:
+          - 192.0.2.53 # the one behind, and no other upstream
     ecs:
       ipv4Mask: 32
       ipv6Mask: 128
       sendUnroutable: true
     ```
+
+    ```yaml
+    # the one behind
+    ecs:
+      useAsClient: true
+    blocking:
+      clientGroupsBlock:
+        default:
+          - ads
+        192.168.178.21:
+          - ads
+          - adult
+    ```
+
+    With `ecs.sendUnroutable: true` the one behind gets `192.168.178.21/32` with the queries of that client and
+    answers them with its groups. Without it the one in front sends no subnet of that client, and the one behind
+    takes the address of the one in front for the client of every such query: `192.168.178.21` gets the groups of
+    that address, `default` here, and is no longer blocked by **adult**. The same holds for everything else that the
+    one behind does by client, such as its [upstream groups](#upstream-groups). Clients with routable addresses are
+    told apart with and without the setting.
+
+    To upgrade such a pair from a version without `ecs.sendUnroutable`, upgrade the one behind first, which needs no
+    new setting, and then the one in front, with `ecs.sendUnroutable: true` added to its configuration in the same
+    step. A version without the setting does not start with it in its configuration.
+
+The setting is one for the instance: an instance sends the subnets of such clients to every upstream that it has, a
+[conditional](#conditional-dns-resolution) one included, or to none. It reaches no further than the upstreams of that
+instance, so which upstreams get these subnets is a matter of which instance has the setting. In the example above
+only the one behind gets them: its own upstreams get no subnet of a client with an unroutable address, as it has no
+such setting.
+
+!!! example
+
+    An internal upstream that is to get the subnets of such clients, and a public one that is not. The instance that
+    the clients ask has the setting and the internal upstream, and asks a second instance for every other name:
+
+    ```yaml
+    # the instance that the clients ask
+    upstreams:
+      groups:
+        default:
+          - 192.0.2.54 # the second instance, and no other upstream
+    conditional:
+      mapping:
+        internal.example: 192.0.2.10
+    ecs:
+      ipv4Mask: 24
+      sendUnroutable: true
+    ```
+
+    ```yaml
+    # the second instance
+    upstreams:
+      groups:
+        default:
+          - tcp-tls:dns.example
+    ecs:
+      forward: true
+    ```
+
+    The upstream of `internal.example` gets `192.168.178.0/24` with a query of the client `192.168.178.21`. The
+    second instance gets that subnet with the other queries of that client, answers them as its own and sends no
+    subnet on; the subnet of a client with a routable address goes on to its upstream. Without `ecs.forward` the
+    second instance sends no client's subnet on.
 
 ## EDNS options
 
