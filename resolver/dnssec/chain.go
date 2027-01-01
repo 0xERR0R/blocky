@@ -85,7 +85,7 @@ func (v *Validator) cachedZoneStatus(ctx context.Context, domain string) *zoneSt
 
 // Clear empties the cache of what the walks found: the next validation walks to each zone again,
 // and asks for its DS and DNSKEY RRsets once more. A validation that began before it keeps
-// nothing of what it finds (see setCachedZoneStatus).
+// nothing of what it finds (see setCachedZoneStatus, UnlessCleared).
 func (v *Validator) Clear() {
 	v.clearing.Lock()
 	defer v.clearing.Unlock()
@@ -143,6 +143,19 @@ func (v *Validator) setCachedZoneStatus(ctx context.Context, domain string, stat
 
 	if work.clears == v.clears {
 		v.validationCache.Put(validationCacheKey(ctx, domain), &status, ttl)
+	}
+}
+
+// UnlessCleared calls keep, with which the caller keeps that a reply failed validation with
+// verdict, unless the cache was emptied since that validation began: its verdict may rest on
+// what was known or asked before, as the status of a zone may (see setCachedZoneStatus). Clear
+// waits for keep to return, so a flush that begins meanwhile finds what keep stored.
+func (v *Validator) UnlessCleared(verdict Verdict, keep func()) {
+	v.clearing.RLock()
+	defer v.clearing.RUnlock()
+
+	if verdict.clears == v.clears {
+		keep()
 	}
 }
 

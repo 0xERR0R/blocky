@@ -253,6 +253,10 @@ func (r *DNSSECResolver) answer(
 // query's own would begin when it is asked, and outlast that. With any other verdict the query
 // goes to the cache as one that failed twice does: the threshold of two (RFC 4035 §4.7) is for
 // replies that are asked for again.
+//
+// Nothing is kept of a validation that began before the cache was emptied (see
+// FailureCache.Clear): a flush is for everything that is kept, and so for what its verdict may
+// rest on. No later query is refused for what it found.
 func (r *DNSSECResolver) failed(
 	ctx context.Context, logger *logrus.Entry, request *model.Request, q *askedQuery, verdict dnssec.Verdict,
 ) (*model.Response, error) {
@@ -272,7 +276,9 @@ func (r *DNSSECResolver) failed(
 	}
 
 	if !verdict.RanOut && (!verdict.RestsOnNoReply || !verdict.Until.IsZero()) {
-		r.failures.keep(q.validationKey(request), q.last, newResolutionFailure(request, failure, nil), verdict.Until)
+		r.validator.UnlessCleared(verdict, func() {
+			r.failures.keep(q.validationKey(request), q.last, newResolutionFailure(request, failure, nil), verdict.Until)
+		})
 	}
 
 	// Invalid DNSSEC, or validation that could not be completed - return SERVFAIL

@@ -294,16 +294,20 @@ func (c *FailureCache) resolved(key failureID) {
 
 // Clear empties the cache, of every kind of failure: a flush of the cache of answers is one of
 // everything that is kept, so that the next query for a name is asked (see NewCachingResolver).
-// What the validator knows of the zones goes first: the status of a zone whose keys failed
-// would fail the next query for each of its names again.
+// What a failure may rest on goes before it: the failures of the lookups, then what the
+// validator knows of the zones, then the failures of the queries. Left for later, the failure
+// of a lookup or the status of a zone whose keys failed would fail the next query for each name
+// of the zone again, and that failure would be kept. A validation that began before the
+// validator was emptied keeps nothing (see dnssec.Validator.UnlessCleared).
 func (c *FailureCache) Clear() {
+	c.entries[failureOfLookups].Clear()
+
 	if validator := c.validator.Load(); validator != nil {
 		validator.Clear()
 	}
 
-	for _, entries := range c.entries {
-		entries.Clear()
-	}
+	c.entries[failureOfValidation].Clear()
+	c.entries[failureOfUpstreams].Clear()
 }
 
 // resolutionFailure is a failure as the cache keeps it: reply is what the client of its query

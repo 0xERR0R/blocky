@@ -1162,6 +1162,75 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(failure.refused).Should(Equal(time.Second), "the third failure follows none")
 			})
 
+			// The verdict of a validation that began before a flush may rest on what the flush ended,
+			// such as the status of a zone that was Bogus for a minute: nothing is kept of it
+			DescribeTable("is not kept if the cache of failures was emptied since its validation began",
+				func(inBogusZone bool) {
+					replies = []*dns.Msg{{Answer: []dns.RR{a}}, nil, {Answer: signed(a)}}
+
+					if inBogusZone {
+						// The DNSKEY RRset comes without its RRSIG for both replies to a first name, and is
+						// as it should be after that
+						other := newRR("www.example.com. 300 IN A 192.0.2.2")
+						keys = []*dns.Msg{{Answer: []dns.RR{key}}, {Answer: []dns.RR{key}}, {Answer: signed(key)}}
+						replies = []*dns.Msg{
+							{Answer: signed(a)}, {Answer: signed(a)}, {Answer: signed(other)}, nil, {Answer: signed(other)},
+						}
+
+						told(resolve())
+
+						request = &model.Request{Req: util.NewMsgWithQuestion("www.example.com.", A)}
+					}
+
+					// The first reply fails validation. The cache is emptied while the second query is on
+					// its way, and that one gets no reply.
+					answer := mockUpstream.ResolveFn
+					questions := 0
+					mockUpstream.ResolveFn = func(ctx context.Context, req *model.Request) (*model.Response, error) {
+						if req.Req.Question[0].Qtype == dns.TypeA {
+							if questions++; questions == 2 {
+								sut.failures.Clear()
+							}
+						}
+
+						return answer(ctx, req)
+					}
+
+					told(resolve())
+					Expect(sut.failures.entries[failureOfValidation].held.Len()).Should(BeZero())
+
+					// the next query for the name is asked, and validated with what its zone has now
+					Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
+				},
+				Entry("a reply that fails by itself", false),
+				Entry("a reply that fails by the status of its zone, which is kept as Bogus", true),
+			)
+
+			// A flush empties what a failure may rest on first. The validator is not emptied while the
+			// failure of a query is kept (see dnssec.Validator.UnlessCleared): a flush that has begun
+			// has emptied the failures of the lookups by then, and those of the queries follow.
+			It("is emptied after what it may rest on, the failures of the lookups and what the validator knows", func() {
+				for _, kind := range []failureKind{failureOfLookups, failureOfValidation} {
+					sut.failures.keep(failureKey(kind, "", request.Req, nil), nil,
+						&resolutionFailure{err: errors.New("failed")}, time.Time{})
+				}
+
+				flushed := make(chan struct{})
+
+				sut.validator.UnlessCleared(dnssec.Verdict{}, func() {
+					go func() {
+						sut.failures.Clear()
+						close(flushed)
+					}()
+
+					Eventually(func() bool { return sut.failures.holdsNone(failureOfLookups) }).Should(BeTrue())
+					Consistently(func() bool { return sut.failures.holdsNone(failureOfValidation) }).Should(BeFalse())
+				})
+
+				Eventually(flushed).Should(BeClosed())
+				Expect(sut.failures.holdsNone(failureOfValidation)).Should(BeTrue())
+			})
+
 			// What is the same query to the upstream is the same query here (RFC 9520 section 3.2: no
 			// "corresponding outgoing queries" for a query that matches a kept failure)
 			It("is that of a query in another form too whose client subnet is not sent on", func() {

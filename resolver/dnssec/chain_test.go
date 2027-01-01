@@ -1543,25 +1543,38 @@ var _ = Describe("Chain of trust validation", func() {
 				return c.resolve(ctx, req)
 			}
 
-			found := make(chan ValidationResult)
+			found := make(chan Verdict)
 
 			go func() {
 				defer GinkgoRecover()
 
-				found <- v.ValidateResponse(ctx, answer, question)
+				found <- v.Validate(ctx, answer, question)
 			}()
 
 			Eventually(asking).Should(BeClosed())
 			v.Clear()
 			close(answered)
-			Eventually(found).Should(Receive(Equal(ValidationResultSecure)))
+
+			var verdict Verdict
+
+			Eventually(found).Should(Receive(&verdict))
+			Expect(verdict.Result).Should(Equal(ValidationResultSecure))
 
 			Expect(v.cachedZoneStatus(ctx, c.child)).Should(BeNil())
 			Expect(v.cachedZoneStatus(ctx, c.parent)).Should(BeNil())
 
-			Expect(v.ValidateResponse(ctx, answer, question)).Should(Equal(ValidationResultSecure))
+			// nor does its caller keep anything for its verdict
+			kept := 0
+			v.UnlessCleared(verdict, func() { kept++ })
+			Expect(kept).Should(BeZero())
+
+			verdict = v.Validate(ctx, answer, question)
+			Expect(verdict.Result).Should(Equal(ValidationResultSecure))
 			Expect(v.cachedZoneStatus(ctx, c.child)).ShouldNot(BeNil())
 			Expect(v.cachedZoneStatus(ctx, c.parent)).ShouldNot(BeNil())
+
+			v.UnlessCleared(verdict, func() { kept++ })
+			Expect(kept).Should(Equal(1))
 		})
 
 		It("a DS RRset that the zone at its owner name signs is not authentic", func() {

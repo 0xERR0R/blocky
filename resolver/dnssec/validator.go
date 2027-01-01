@@ -136,7 +136,7 @@ type Validator struct {
 	logger                *logrus.Entry
 	upstream              Resolver // Used to query for DNSKEY and DS records
 	validationCache       cache.ExpiringCache[zoneStatus]
-	clearing              sync.RWMutex // Held by Clear, and shared by what puts into validationCache
+	clearing              sync.RWMutex // Held by Clear, and shared by what keeps something of a validation
 	clears                uint64       // The calls of Clear so far
 	cacheExpiration       time.Duration
 	maxChainDepth         uint // Maximum number of zones in a chain of trust below its trust anchor
@@ -275,6 +275,7 @@ type Verdict struct {
 
 	RestsOnNoReply bool      // The reply is Bogus because such a lookup got no reply
 	Until          time.Time // What the reply is Bogus for is kept until then
+	clears         uint64    // The calls of Validator.Clear when the validation began (see UnlessCleared)
 }
 
 // newVerdict returns the verdict for a reply with the status result. err is why it is Bogus, if
@@ -372,6 +373,7 @@ func (v *Validator) verdict(ctx context.Context, response *dns.Msg, question dns
 
 	verdict.RanOut = verdict.Result == ValidationResultBogus && b.overdrawn()
 	verdict.NoReply = b.unanswered()
+	verdict.clears = b.clears
 
 	v.recordMetrics(start, verdict.Result)
 
