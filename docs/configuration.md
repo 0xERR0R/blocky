@@ -656,6 +656,27 @@ This configuration will resolve:
 
 Custom DNS automatically resolves subdomains of defined domains. For example, with the above configuration, queries for `my.printer.lan` or `any.subdomain.of.printer.lan` will also resolve to `192.168.178.3`.
 
+To define only the subdomains of a domain, at any depth, start the name with `*.`. The name must be in quotes, as `*` has
+a special meaning in YAML:
+
+!!! example
+
+    ```yaml
+    customDNS:
+      mapping:
+        "*.example.com": 192.168.178.3
+        nas.example.com: 192.168.178.4
+    ```
+
+This configuration will resolve:
+- `www.example.com` and `a.b.example.com` to `192.168.178.3`
+- `nas.example.com` and its subdomains to `192.168.178.4`, as the most specific name wins
+- `example.com` through the upstream resolvers
+
+If both `example.com` and `*.example.com` are defined, the first one is used for `example.com` and the second one for its
+subdomains. `*` is a wildcard only as the whole first label, so `www*.example.com` or `www.*.example.com` do not match
+other names. Wildcards also work in [`clientMapping`](#per-client-mapping) and in the [`zone`](#zone-file).
+
 ### Per-client mapping
 
 With `clientMapping`, a name can resolve differently depending on which client asks (split-horizon DNS). Each entry
@@ -700,7 +721,8 @@ entry, even with an empty mapping as above.
 The usual [subdomain resolution](#subdomain-resolution) tries the queried name first and then each parent. For a
 client with an entry, every one of those names is looked up in the client's entry first and then in `mapping` and
 `zone`; the most specific name found anywhere answers. So the most specific name wins, and on the same name the
-client's entry wins:
+client's entry wins. For the subdomains of `home.lan`, `*.home.lan` is more specific than `home.lan`, so a `*.home.lan` in
+`mapping` wins over a `home.lan` in the client's entry:
 
 !!! example
 
@@ -839,7 +861,7 @@ follows the CNAME itself ([RFC 6604 §3](https://www.rfc-editor.org/rfc/rfc6604#
 
 ### Reverse DNS
 
-Blocky automatically creates reverse DNS (PTR) records for all defined A and AAAA records. This allows reverse lookups from IP addresses to domain names.
+Blocky automatically creates reverse DNS (PTR) records for all defined A and AAAA records. This allows reverse lookups from IP addresses to domain names. The records of a [wildcard](#subdomain-resolution) have no reverse DNS records.
 
 ### Filtering Unmapped Types
 
