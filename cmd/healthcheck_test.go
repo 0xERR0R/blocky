@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"fmt"
+	"net"
+	"time"
 
 	"github.com/0xERR0R/blocky/helpertest"
 	"github.com/miekg/dns"
@@ -28,6 +30,24 @@ var _ = Describe("Healthcheck command", func() {
 			err := c.Execute()
 
 			Expect(err).Should(HaveOccurred())
+		})
+
+		It("should fail before the timeout of the image's HEALTHCHECK without a reply", func() {
+			// connections are accepted by the kernel, but never answered
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			Expect(err).Should(Succeed())
+			DeferCleanup(listener.Close)
+
+			_, port, err := net.SplitHostPort(listener.Addr().String())
+			Expect(err).Should(Succeed())
+
+			c := NewHealthcheckCommand()
+			c.SetArgs([]string{"-p", port, "-b", "127.0.0.1"})
+
+			start := time.Now()
+
+			Expect(c.Execute()).Should(HaveOccurred())
+			Expect(time.Since(start)).Should(BeNumerically("<", 3*time.Second))
 		})
 
 		It("should succeed", func() {

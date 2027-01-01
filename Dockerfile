@@ -93,6 +93,10 @@ COPY --from=package --chown=100:100 /seed-dir /logs
 
 ENV BLOCKY_CONFIG_FILE=/app/config.yml
 
+# Number of consecutive failed healthchecks after which blocky exits, so that the
+# restart policy starts it again. Disabled if less than 1.
+ENV BLOCKY_EXIT_ON_UNHEALTHY=0
+
 ENTRYPOINT ["/app/blocky"]
 
 HEALTHCHECK --start-period=1m --timeout=3s CMD ["/app/blocky", "healthcheck"]

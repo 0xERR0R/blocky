@@ -2480,6 +2480,9 @@ a loopback one, belongs in `rateLimit.allowlist`.
       retries: 3
     ```
 
+    Docker Compose doesn't restart an unhealthy container by itself, see
+    [Restart an unhealthy container](installation.md#restart-an-unhealthy-container).
+
 ## SSL certificate configuration (DoH / TLS listener)
 
 See [Wiki - Configuration of HTTPS](https://github.com/0xERR0R/blocky/wiki/Configuration-of-HTTPS-for-DoH-and-Rest-API)
