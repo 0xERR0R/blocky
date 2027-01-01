@@ -701,6 +701,8 @@ func createQueryResolver(
 		upstreamTree,
 	)
 
+	condUpstream.ShareClientMapping(r)
+
 	return r, nil
 }
 

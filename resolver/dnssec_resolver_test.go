@@ -2102,6 +2102,47 @@ var _ = Describe("DNSSECResolver", func() {
 					func() []dns.RR { return []dns.RR{newRR("example.org. 300 IN A 192.0.2.1")} }),
 			)
 
+			// What clientMapping redirects for a client is no query of the clients of an upstream group
+			// (see mapsForClient): a reply to it, which the upstreams gave when the client's own had
+			// none, ends nothing that is kept for them.
+			It("leaves the failure that the cache holds for a reply to a request of a client's own mapping", func() {
+				const client = "192.0.2.9"
+
+				conditional, err := NewConditionalUpstreamResolver(ctx, config.ConditionalUpstream{
+					ClientMapping: map[string]config.ConditionalUpstreamMapping{
+						client: {Upstreams: map[string][]config.Upstream{
+							"example.com": {NewMockUDPUpstreamServer().WithAnswerRR("example.com 300 IN A 192.0.2.2").Start()},
+						}},
+					},
+				}, defaultUpstreamsConfig, systemResolverBootstrap)
+				Expect(err).Should(Succeed())
+				sut.conditional = conditional
+
+				_, logger := sut.log(ctx)
+				validates := func(ip string) {
+					request.ClientIP = net.ParseIP(ip)
+
+					resp, err := sut.answer(ctx, logger, request, new(askedQuery), sut.failures.asking())
+					Expect(err).Should(Succeed())
+					Expect(resp.Res.AuthenticatedData).Should(BeTrue())
+				}
+				failure := &resolutionFailure{refused: time.Second}
+
+				sut.failures.entries[failureOfValidation].Put(validationKeyOf(request), failure, failureMemory)
+				replies = []*dns.Msg{{Answer: signed(a)}}
+
+				validates(client)
+
+				held, _ := kept()
+				Expect(held).Should(Equal(failure))
+
+				// The same reply to a client without an entry ends it
+				validates("192.0.2.10")
+
+				held, _ = kept()
+				Expect(held).Should(BeNil())
+			})
+
 			// The upstream gets the message of the client, so a query in another form gets another
 			// reply: a failure is kept for the queries in the form of the one that failed
 			// (RFC 4035 §4.7: the cache is no means to deny service).

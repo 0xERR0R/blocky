@@ -29,6 +29,9 @@ type DNSSECResolver struct {
 	// failures is the cache of resolution failures, which has the validation failures of this
 	// resolver: what the client was told, and for how long its query is refused (see refused)
 	failures *FailureCache
+	// conditional says which requests go to an upstream of their client alone: they are not
+	// refused for a failure of the upstream that other clients ask, nor are others for theirs
+	conditional *ConditionalUpstreamResolver
 }
 
 // NewDNSSECResolver creates a new DNSSEC resolver instance. failures is the cache of resolution
@@ -161,7 +164,7 @@ func (r *DNSSECResolver) answer(
 ) (*model.Response, error) {
 	validates := r.validator != nil && len(request.Req.Question) > 0
 
-	if validates {
+	if validates && !r.conditional.mapsForClient(request) {
 		if failure := r.refused(request, q); failure != nil {
 			logger.Debugf("DNSSEC validation failure cached for %s - returning SERVFAIL without asking: %s",
 				request.Req.Question[0].Name, failure.reply.Reason)
@@ -278,7 +281,7 @@ func (r *DNSSECResolver) failed(
 		logger.Debugf("No second reply for %s: %v", name, err)
 	}
 
-	if !verdict.RanOut && (!verdict.NoReply || !verdict.Until.IsZero()) {
+	if !verdict.RanOut && (!verdict.NoReply || !verdict.Until.IsZero()) && !r.conditional.mapsForClient(request) {
 		r.failures.keep(q.validationKey(request), when, q.last, newResolutionFailure(request, failure, nil), verdict.Until)
 	}
 
@@ -310,7 +313,7 @@ func (r *DNSSECResolver) refused(request *model.Request, q *askedQuery) *resolut
 // cache is touched only if it holds a validation failure at all. when is what the query took of
 // the cache before that reply was asked for.
 func (r *DNSSECResolver) validated(request *model.Request, q *askedQuery, when asked) {
-	if !r.failures.holdsNone(failureOfValidation) {
+	if !r.failures.holdsNone(failureOfValidation) && !r.conditional.mapsForClient(request) {
 		r.failures.resolved(q.validationKey(request), when)
 	}
 }

@@ -632,6 +632,9 @@ type FailureCacheResolver struct {
 	kind failureKind
 	// upstreams picks the upstream group of a client when there are several
 	upstreams *UpstreamTreeResolver
+	// conditional says which requests go to an upstream of their client alone: they pass the
+	// cache of failures as they pass the cache of answers
+	conditional *ConditionalUpstreamResolver
 }
 
 // NewFailureCacheResolver creates the resolver that keeps the failures of the upstreams in
@@ -670,6 +673,10 @@ func (r *FailureCacheResolver) LogConfig(logger *logrus.Entry) {
 // kept: a query that was given up before it was resolved, and one that was asked before the
 // cache was emptied (see FailureCache.asking).
 func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
+	if r.conditional.mapsForClient(request) {
+		return r.next.Resolve(ctx, request)
+	}
+
 	var (
 		key   failureID
 		keyed bool

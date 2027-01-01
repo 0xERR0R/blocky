@@ -719,8 +719,8 @@ var _ = Describe("ConditionalUpstreamResolver", Label("conditionalResolver"), fu
 				newUpstreamConfig(newTestDOHUpstream(servfail), defaultUpstreamsConfig), systemResolverBootstrap)
 			upstream.upstreamClient.(*httpUpstreamClient).client.Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify = true
 
-			sut.mapping["failing.box"] = newParallelBestResolver(
-				config.NewUpstreamGroup("failing.box", defaultUpstreamsConfig, nil), []Resolver{upstream})
+			sut.global.mapping["failing.box"] = conditionalTarget{resolver: newParallelBestResolver(
+				config.NewUpstreamGroup("failing.box", defaultUpstreamsConfig, nil), []Resolver{upstream})}
 		}
 
 		BeforeEach(func() {
