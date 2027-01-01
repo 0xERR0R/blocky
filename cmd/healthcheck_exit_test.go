@@ -190,11 +190,11 @@ var _ = Describe("Exit on unhealthy", func() {
 
 	It("signals the given process", func() {
 		received := make(chan os.Signal, 1)
-		signal.Notify(received, syscall.SIGCONT)
+		signal.Notify(received, syscall.SIGHUP)
 		DeferCleanup(func() { signal.Stop(received) })
 
-		Expect(signalProcess(os.Getpid(), syscall.SIGCONT)).Should(Succeed())
-		Eventually(received).Should(Receive(Equal(syscall.SIGCONT)))
+		Expect(signalProcess(os.Getpid(), syscall.SIGHUP)).Should(Succeed())
+		Eventually(received).Should(Receive(Equal(syscall.SIGHUP)))
 	})
 
 	It("is used by the healthcheck command", func() {
