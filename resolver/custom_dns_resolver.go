@@ -16,6 +16,9 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+// customDNSWildcard starts a mapped name that holds the records of all names below the rest of it
+const customDNSWildcard = "*."
+
 type createAnswerFunc func(question dns.Question, ip net.IP, ttl uint32) (dns.RR, error)
 
 // extractIPFromRecord extracts the IP address from A or AAAA records, returns nil for other types
@@ -145,10 +148,16 @@ func arpaAncestorIndex(
 	return ancestors
 }
 
+// reverseIndex returns the mapped names of each address, by the reverse name of the address. A
+// wildcard is left out: it is no name of a host.
 func reverseIndex(records config.CustomDNSMapping) map[string][]string {
 	reverse := make(map[string][]string, len(records))
 
 	for url, entries := range records {
+		if strings.HasPrefix(url, customDNSWildcard) {
+			continue
+		}
+
 		for _, entry := range entries {
 			if ip := extractIPFromRecord(entry); ip != nil {
 				r, _ := dns.ReverseAddr(ip.String())
@@ -261,16 +270,15 @@ func (r *CustomDNSResolver) processRequest(
 	resolvedCnames []string,
 ) (handled bool, response *model.Response, err error) {
 	question := request.Req.Question[0]
-	domain := util.ExtractDomain(question)
+	name := util.ExtractDomain(question)
+	domain := name
 
 	for len(domain) > 0 {
 		if err := ctx.Err(); err != nil {
 			return true, nil, fmt.Errorf("context cancelled during custom DNS resolution: %w", err)
 		}
 
-		entries, found := r.entriesFor(view, domain)
-
-		if found {
+		if entries, found := r.entriesAt(view, name, domain); found {
 			// The name exists: should the query go on to the next resolver, for an
 			// unmapped type or as a fallback, that resolver must not deny it.
 			request.HasLocalRecords = true
@@ -305,14 +313,28 @@ func (r *CustomDNSResolver) processRequest(
 			return true, nodata, nil
 		}
 
-		if i := strings.IndexRune(domain, '.'); i >= 0 {
-			domain = domain[i+1:]
-		} else {
+		// not at a dot that is escaped, which is part of a label
+		next, end := dns.NextLabel(domain, 0)
+		if end {
 			break
 		}
+
+		domain = domain[next:]
 	}
 
 	return false, nil, nil
+}
+
+// entriesAt returns the records that domain, which is name or a parent of it, has for name. A
+// wildcard holds the names below domain, but not domain itself.
+func (r *CustomDNSResolver) entriesAt(view *customDNSView, name, domain string) (config.CustomDNSEntries, bool) {
+	if domain != name {
+		if entries, found := r.entriesFor(view, customDNSWildcard+domain); found {
+			return entries, true
+		}
+	}
+
+	return r.entriesFor(view, domain)
 }
 
 // entriesFor returns the records held for exactly domain: the client's entry

@@ -184,13 +184,13 @@ func (r *lostConnRelay) switchTo(t *testing.T, backend *net.UDPAddr) {
 				return
 			}
 
+			// Serialize forwarding with switchTo: even a completed Read from
+			// the old backend must not send a packet after the switch.
 			r.mu.Lock()
-			client := r.client
-			r.mu.Unlock()
-
-			if client != nil {
-				_, _ = r.front.WriteToUDP(buf[:n], client)
+			if r.back == back && r.client != nil {
+				_, _ = r.front.WriteToUDP(buf[:n], r.client)
 			}
+			r.mu.Unlock()
 		}
 	}()
 }
@@ -214,6 +214,25 @@ func lostConnQuery(c *quicUpstreamClient, addr string, timeout time.Duration) er
 	return err
 }
 
+// Packets forwarded before the switch may still be queued at the client.
+// Even one late ACK during the query would correctly prevent eviction.
+func waitForLostConnSilence(t *testing.T, conn *quic.Conn) {
+	t.Helper()
+
+	limit := time.After(2 * time.Second)
+	for {
+		received := conn.ConnectionStats().PacketsReceived
+		select {
+		case <-time.After(quicSilentMinWait):
+			if conn.ConnectionStats().PacketsReceived == received {
+				return
+			}
+		case <-limit:
+			t.Fatal("the old connection kept receiving packets after the backend switch")
+		}
+	}
+}
+
 // A server that loses a connection without telling the client, and sends no
 // stateless resets, never answers on it again. One attempt times out on it.
 // The next one must use a new connection rather than wait for the same until
@@ -230,19 +249,39 @@ func TestQUICReplacesSilentConnection(t *testing.T) {
 		t.Fatalf("first query: %v", err)
 	}
 
-	relay.switchTo(t, startLostConnServer(t, nil))
-
-	if err := lostConnQuery(c, addr, timeout); err == nil {
-		t.Fatal("the query on the lost connection can't be answered, but it was")
+	c.mu.Lock()
+	first := c.conn
+	c.mu.Unlock()
+	if first == nil || first.Context().Err() != nil {
+		t.Fatal("first query did not leave a live connection")
 	}
 
-	start := time.Now()
+	relay.switchTo(t, startLostConnServer(t, nil))
+	waitForLostConnSilence(t, first)
+
+	before := first.ConnectionStats()
+	if err := lostConnQuery(c, addr, timeout); !isTimeout(err) {
+		t.Fatalf("expected a timeout on the silent connection, got %v", err)
+	}
+
+	c.mu.Lock()
+	evicted := c.conn == nil
+	c.mu.Unlock()
+	if !evicted || first.Context().Err() == nil {
+		after := first.ConnectionStats()
+		t.Fatalf("silent connection not evicted and closed: received %d -> %d packets, RTT %s",
+			before.PacketsReceived, after.PacketsReceived, after.SmoothedRTT)
+	}
+
 	if err := lostConnQuery(c, addr, timeout); err != nil {
 		t.Fatalf("the next query must go to a new connection: %v", err)
 	}
 
-	if d := time.Since(start); d >= timeout {
-		t.Fatalf("the next query took %s", d)
+	c.mu.Lock()
+	next := c.conn
+	c.mu.Unlock()
+	if next == nil || next == first {
+		t.Fatal("the next query did not establish a new connection")
 	}
 }
 

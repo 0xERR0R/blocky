@@ -147,7 +147,7 @@ func (s InitStrategy) Do(ctx context.Context, init func(context.Context) error, 
 }
 
 // QueryLogField data field to be logged
-// ENUM(clientIP,clientName,responseReason,responseAnswer,question,duration)
+// ENUM(clientIP,clientName,responseReason,responseAnswer,question,duration,transport)
 type QueryLogField string
 
 // ProxyProtocolType is a TCP listener family that requires a PROXY protocol header.
@@ -1042,6 +1042,10 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 	}
 
 	if err := cfg.CustomDNS.validate(); err != nil {
+		return err
+	}
+
+	if err := cfg.Conditional.validate(); err != nil {
 		return err
 	}
 

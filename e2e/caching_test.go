@@ -87,7 +87,7 @@ var _ = Describe("Caching configuration tests", func() {
 				})
 
 				By("No warnings/errors in log", func() {
-					Expect(getContainerLogs(ctx, blocky)).Should(BeEmpty())
+					expectOnlyStartupLog(ctx, blocky)
 				})
 			})
 
@@ -104,7 +104,7 @@ var _ = Describe("Caching configuration tests", func() {
 				})
 
 				By("No warnings/errors in log", func() {
-					Expect(getContainerLogs(ctx, blocky)).Should(BeEmpty())
+					expectOnlyStartupLog(ctx, blocky)
 				})
 			})
 		})
@@ -161,7 +161,7 @@ var _ = Describe("Caching configuration tests", func() {
 				})
 
 				By("No warnings/errors in log", func() {
-					Expect(getContainerLogs(ctx, blocky)).Should(BeEmpty())
+					expectOnlyStartupLog(ctx, blocky)
 				})
 			})
 		})
@@ -267,7 +267,7 @@ var _ = Describe("Caching configuration tests", func() {
 				})
 
 				By("No warnings/errors in log", func() {
-					Expect(getContainerLogs(ctx, blocky)).Should(BeEmpty())
+					expectOnlyStartupLog(ctx, blocky)
 				})
 			})
 		})

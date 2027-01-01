@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"net"
@@ -8,9 +9,15 @@ import (
 	"net/http/httptest"
 
 	"github.com/0xERR0R/blocky/config"
+	"github.com/0xERR0R/blocky/model"
+	"github.com/0xERR0R/blocky/resolver"
 	"github.com/0xERR0R/blocky/util"
+	"github.com/creasty/defaults"
+	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/stretchr/testify/mock"
 )
 
 var _ = Describe("HTTP/3 helpers", func() {
@@ -151,5 +158,62 @@ var _ = Describe("HTTP/3 helpers", func() {
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("udp"))
 		})
+	})
+})
+
+var _ = Describe("HTTP/3 request handling", func() {
+	It("marks DoH queries arriving over HTTP/3 with the HTTP3 protocol", func(ctx context.Context) {
+		cfg := config.Config{}
+		Expect(defaults.Set(&cfg)).Should(Succeed())
+		// Clear the default DNS port so Stop has no never-started
+		// dns.Server to shut down.
+		cfg.Ports.DNS = config.ListenConfig{}
+		cfg.Ports.HTTPS = config.ListenConfig{"127.0.0.1:0"}
+		cfg.HTTP3.Enable = true
+		cfg.Upstreams.Groups = map[string][]config.Upstream{
+			"default": {config.Upstream{Net: config.NetProtocolTcpUdp, Host: "1.1.1.1", Port: 53}},
+		}
+
+		srv, srvErr := NewServer(ctx, &cfg)
+		Expect(srvErr).Should(Succeed())
+
+		response := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA))
+		response.SetReply(response)
+
+		mockResolver := resolver.NewMockChainedResolver(GinkgoT())
+		mockResolver.EXPECT().Resolve(mock.Anything, mock.MatchedBy(func(req *model.Request) bool {
+			return req.Protocol == model.RequestProtocolHTTP3
+		})).Return(&model.Response{Res: response}, nil)
+		srv.queryResolver = mockResolver
+
+		errCh := make(chan error, 10)
+		go srv.Start(ctx, errCh)
+		DeferCleanup(func() { _ = srv.Stop(ctx) })
+
+		Expect(srv.http3Server).ShouldNot(BeNil())
+		Expect(srv.http3PacketConns).To(HaveLen(1))
+		h3Addr := srv.http3PacketConns[0].LocalAddr().String()
+
+		h3Transport := &http3.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}},
+		}
+		DeferCleanup(h3Transport.Close)
+		client := &http.Client{Transport: h3Transport}
+
+		query := util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA))
+		rawQuery, packErr := query.Pack()
+		Expect(packErr).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			req, reqErr := http.NewRequest(http.MethodPost, "https://"+h3Addr+"/dns-query", bytes.NewReader(rawQuery))
+			g.Expect(reqErr).Should(Succeed())
+			req.Header.Set(contentTypeHeader, dnsContentType)
+
+			resp, doErr := client.Do(req)
+			g.Expect(doErr).Should(Succeed())
+			defer resp.Body.Close()
+			g.Expect(resp).Should(HaveHTTPStatus(http.StatusOK))
+			g.Expect(resp.Header.Get(contentTypeHeader)).To(Equal(dnsContentType))
+		}, "10s", "100ms").Should(Succeed())
 	})
 })

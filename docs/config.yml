@@ -59,8 +59,10 @@ customDNS:
   # optional: replace domain in the query with other domain before resolver lookup in the mapping
   rewrite:
     example.com: printer.lan
+  # a name that starts with "*." (in quotes) is for the sub-domains only: "example.org" itself is resolved by the upstream resolver
   mapping:
     printer.lan: 192.168.178.3,2001:0db8:85a3:08d3:1319:8a2e:0370:7344
+    "*.example.org": 192.168.178.4
   # optional: mappings for particular clients, keyed by client name (wildcards allowed), IP or CIDR (several separated by commas).
   # Only the client's most specific entry applies (name, then IP, then name with wildcards, then longest CIDR); for each name it is checked before mapping, and the most specific name wins
   clientMapping:
@@ -82,6 +84,11 @@ conditional:
     lan.net: 192.168.178.1,192.168.178.2
     # forward an entire TLD (e.g. all *.xyz) to a specific resolver
     # xyz: 1.1.1.1
+  # optional: mappings for particular clients, keyed by client name (wildcards allowed), IP or CIDR (several separated by commas).
+  # Only the client's most specific entry applies, in addition to mapping: the most specific domain wins, and on the same domain the client's entry
+  clientMapping:
+    192.168.178.0/24:
+      internal.example.net: 192.168.178.1
 
 # optional: use allow/denylists to block queries (for example ads, trackers, adult pages etc.)
 blocking:
@@ -90,8 +97,6 @@ blocking:
     ads:
       - https://s3.amazonaws.com/lists.disconnect.me/simple_ad.txt
       - https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
-      - http://sysctl.org/cameleon/hosts
-      - https://s3.amazonaws.com/lists.disconnect.me/simple_tracking.txt
       - |
         # inline definition with YAML literal block scalar style
         someadsdomain.com
@@ -277,7 +282,7 @@ queryLog:
   creationAttempts: 1
   # optional: Time between the creation attempts, default: 2s
   creationCooldown: 2s
-  # optional: Which fields should be logged. You can choose one or more from: clientIP, clientName, responseReason, responseAnswer, question, duration. If not defined, it logs all fields
+  # optional: Which fields should be logged. You can choose one or more from: clientIP, clientName, responseReason, responseAnswer, question, duration, transport. If not defined, it logs all fields
   fields:
     - clientIP
     - duration

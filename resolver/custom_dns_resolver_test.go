@@ -1272,6 +1272,152 @@ var _ = Describe("CustomDNSResolver", func() {
 		})
 	})
 
+	Describe("Wildcards", func() {
+		var clientIP net.IP
+
+		resolve := func(name string, qType dns.Type) *Response {
+			resp, err := sut.Resolve(ctx, newRequestWithClient(name, qType, clientIP.String()))
+			Expect(err).Should(Succeed())
+
+			return resp
+		}
+
+		expectCustom := func(name, address string) {
+			GinkgoHelper()
+			Expect(resolve(name, A)).Should(SatisfyAll(
+				BeDNSRecord(name, A, address),
+				HaveResponseType(ResponseTypeCUSTOMDNS),
+			))
+		}
+
+		expectNextResolver := func(name string, qType dns.Type) {
+			GinkgoHelper()
+
+			calls := len(m.Calls)
+			Expect(resolve(name, qType)).Should(HaveNoAnswer())
+			Expect(m.Calls).Should(HaveLen(calls + 1))
+		}
+
+		BeforeEach(func() {
+			clientIP = net.ParseIP("192.168.178.20")
+			cfg.Zone = config.ZoneFileDNS{}
+			cfg.Mapping = config.CustomDNSMapping{
+				"*.Wild.lan":    {&dns.A{A: net.ParseIP("10.0.0.1")}},
+				"host.wild.lan": {&dns.A{A: net.ParseIP("10.0.0.2")}},
+				"both.lan":      {&dns.A{A: net.ParseIP("10.0.0.3")}},
+				"*.both.lan":    {&dns.A{A: net.ParseIP("10.0.0.4")}},
+			}
+		})
+
+		It("should resolve subdomains of any depth, but not the domain itself", func() {
+			expectCustom("www.wild.lan.", "10.0.0.1")
+			expectCustom("a.b.WILD.lan.", "10.0.0.1")
+			expectNextResolver("wild.lan.", A)
+			expectNextResolver("notwild.lan.", A)
+			expectNextResolver("lan.", A)
+		})
+
+		It("should not take an escaped dot for the end of a label", func() {
+			expectNextResolver(`www\.wild.lan.`, A)
+			expectCustom(`a.www\.x.wild.lan.`, "10.0.0.1")
+			expectNextResolver(`sub\.both.lan.`, A)
+		})
+
+		It("should prefer a more specific name", func() {
+			expectCustom("host.wild.lan.", "10.0.0.2")
+			expectCustom("sub.host.wild.lan.", "10.0.0.2")
+		})
+
+		It("should use the wildcard for subdomains only if the domain is mapped too", func() {
+			expectCustom("both.lan.", "10.0.0.3")
+			expectCustom("www.both.lan.", "10.0.0.4")
+		})
+
+		It("should filter unmapped types of subdomains only", func() {
+			Expect(resolve("www.wild.lan.", AAAA)).Should(SatisfyAll(
+				HaveNoAnswer(),
+				HaveResponseType(ResponseTypeCUSTOMDNS),
+			))
+			m.AssertNotCalled(GinkgoT(), "Resolve", mock.Anything)
+			expectNextResolver("wild.lan.", AAAA)
+		})
+
+		It("should have no reverse DNS records", func() {
+			expectNextResolver("1.0.0.10.in-addr.arpa.", PTR)
+			Expect(sut.LookupReverse(net.ParseIP("10.0.0.1"))).Should(BeEmpty())
+			Expect(sut.LookupReverse(net.ParseIP("10.0.0.2"))).Should(ConsistOf("host.wild.lan"))
+		})
+
+		When("a domain above the wildcard is mapped", func() {
+			BeforeEach(func() {
+				cfg.Mapping["lan"] = config.CustomDNSEntries{&dns.A{A: net.ParseIP("10.0.0.5")}}
+			})
+
+			It("should resolve the domain of the wildcard as a subdomain of it", func() {
+				expectCustom("wild.lan.", "10.0.0.5")
+				expectCustom("www.wild.lan.", "10.0.0.1")
+			})
+		})
+
+		When("a rewrite leads to the wildcard", func() {
+			BeforeEach(func() {
+				cfg.Rewrite = map[string]string{"wild.home": "wild.lan"}
+			})
+
+			It("should resolve subdomains with the original name", func() {
+				expectCustom("www.wild.home.", "10.0.0.1")
+				expectNextResolver("wild.home.", A)
+			})
+		})
+
+		When("the zone has a wildcard", func() {
+			BeforeEach(func() {
+				var zone config.ZoneFileDNS
+				Expect(zone.UnmarshalYAML(func(v any) error {
+					*(v.(*string)) = "$ORIGIN zone.lan.\nsrv 300 A 10.0.0.6\n* 300 CNAME srv\n"
+
+					return nil
+				})).Should(Succeed())
+
+				cfg.Zone = zone
+			})
+
+			It("should resolve subdomains", func() {
+				resp := resolve("www.zone.lan.", A)
+				Expect(resp.Res.Answer).Should(HaveLen(2))
+				Expect(resp.Res.Answer[0]).Should(BeDNSRecord("www.zone.lan.", CNAME, "srv.zone.lan."))
+				Expect(resp.Res.Answer[1]).Should(BeDNSRecord("srv.zone.lan.", A, "10.0.0.6"))
+				expectNextResolver("zone.lan.", A)
+			})
+		})
+
+		When("the client has its own mapping", func() {
+			BeforeEach(func() {
+				cfg.ClientMapping = config.CustomDNSClientMapping{
+					"192.168.178.20": {
+						"*.wild.lan": {&dns.A{A: net.ParseIP("10.0.1.1")}},
+						"both.lan":   {&dns.A{A: net.ParseIP("10.0.1.3")}},
+					},
+				}
+			})
+
+			It("should replace the same wildcard and leave more specific names", func() {
+				expectCustom("www.wild.lan.", "10.0.1.1")
+				expectCustom("host.wild.lan.", "10.0.0.2")
+				expectCustom("both.lan.", "10.0.1.3")
+				expectCustom("www.both.lan.", "10.0.0.4")
+				expectNextResolver("wild.lan.", A)
+				expectNextResolver("1.1.0.10.in-addr.arpa.", PTR)
+			})
+
+			It("should not apply to other clients", func() {
+				clientIP = net.ParseIP("192.168.178.21")
+
+				expectCustom("www.wild.lan.", "10.0.0.1")
+			})
+		})
+	})
+
 	Describe("LookupReverse", func() {
 		It("returns the mapped domain names for a known IPv4 address", func() {
 			Expect(sut.LookupReverse(net.ParseIP("192.168.143.123"))).

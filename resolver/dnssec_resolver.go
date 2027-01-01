@@ -56,6 +56,9 @@ type DNSSECResolver struct {
 	// validation too, or did not come, and those with a lookup that ended without a reply, each
 	// with what its client was told and for how long it is refused (see refused)
 	failureCache *expirationcache.ExpirationLRUCache[validationFailure]
+	// conditional says which requests go to an upstream of their client alone: they are not
+	// refused for a failure of the upstream that other clients ask, nor are others for theirs
+	conditional *ConditionalUpstreamResolver
 }
 
 // NewDNSSECResolver creates a new DNSSEC resolver instance
@@ -185,7 +188,7 @@ func (r *DNSSECResolver) answer(
 ) (*model.Response, error) {
 	validates := r.validator != nil && len(request.Req.Question) > 0
 
-	if validates {
+	if validates && !r.conditional.mapsForClient(request) {
 		if failure := r.refused(request, q); failure != nil {
 			logger.Debugf("DNSSEC validation failure cached for %s - returning SERVFAIL without asking: %s",
 				request.Req.Question[0].Name, failure.reason)
@@ -334,7 +337,7 @@ func (r *DNSSECResolver) failed(
 		logger.Debugf("No second reply for %s: %v", name, err)
 	}
 
-	if !verdict.RanOut {
+	if !verdict.RanOut && !r.conditional.mapsForClient(request) {
 		if key := q.failureKey(request); key != "" {
 			failure.refused = refusalAfter(q.last)
 			r.failureCache.Put(key, failure, failure.refused+failureMemory)

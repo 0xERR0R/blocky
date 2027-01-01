@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"net"
 	"path/filepath"
@@ -19,7 +20,8 @@ type CustomDNS struct {
 
 	// TTL for DNS records defined in the mapping section (does not apply to zone file records).
 	CustomTTL Duration `default:"1h" yaml:"customTTL"`
-	// Simple domain-to-IP mappings; multiple IPs per domain separated by commas.
+	// Simple domain-to-IP mappings; multiple IPs per domain separated by commas. A domain includes its
+	// subdomains; "*.domain" is for the subdomains only.
 	Mapping CustomDNSMapping `yaml:"mapping"`
 	// Per-client domain-to-IP mappings, keyed by client name (wildcards allowed), IP or CIDR
 	// (several separated by commas). Only the client's most specific entry applies; for each
@@ -134,21 +136,25 @@ func (c *CustomDNS) LogConfig(logger *logrus.Entry) {
 	}
 }
 
-// validate rejects clientMapping keys that cannot match a client, and a client
-// identifier listed under more than one key: the client would have two entries of
-// equal precedence.
 func (c *CustomDNS) validate() error {
+	return validateClientMapping("customDNS.clientMapping", maps.Keys(c.ClientMapping))
+}
+
+// validateClientMapping rejects keys of the clientMapping setting that cannot match a
+// client, and a client identifier listed under more than one key: the client would have
+// two entries of equal precedence.
+func validateClientMapping(setting string, keys iter.Seq[string]) error {
 	owner := make(map[string]string)
 
-	for _, key := range slices.Sorted(maps.Keys(c.ClientMapping)) {
+	for _, key := range slices.Sorted(keys) {
 		ids, err := ParseClientIdentifiers(key)
 		if err != nil {
-			return fmt.Errorf("customDNS.clientMapping '%s': %w", key, err)
+			return fmt.Errorf("%s '%s': %w", setting, key, err)
 		}
 
 		for _, id := range ids {
 			if other, found := owner[id]; found {
-				return fmt.Errorf("customDNS.clientMapping: client '%s' is listed under both '%s' and '%s'", id, other, key)
+				return fmt.Errorf("%s: client '%s' is listed under both '%s' and '%s'", setting, id, other, key)
 			}
 
 			owner[id] = key
@@ -194,7 +200,7 @@ func parseClientIdentifier(id string) (string, error) {
 	case id == "":
 		return "", errors.New("empty client identifier")
 	case id == defaultClient:
-		return "", errors.New("'default' is not a client: use customDNS.mapping for every client")
+		return "", errors.New("'default' is not a client: use mapping for every client")
 	case strings.Contains(id, "/"):
 		_, ipNet, err := net.ParseCIDR(id)
 		if err != nil {
