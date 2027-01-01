@@ -20,84 +20,204 @@ type ConditionalUpstreamResolver struct {
 	NextResolver
 	typed
 
-	mapping map[string]Resolver
+	// global is what clients without a clientMapping entry see
+	global  *conditionalView
+	clients clientIndex[*conditionalView]
+}
+
+// conditionalView is what a client sees of the mapped domains: those of mapping and, for a client
+// with a clientMapping entry, those of its entry, which replace the same domains of mapping.
+type conditionalView struct {
+	mapping map[string]conditionalTarget
 	// arpaAncestors holds the ancestors in `arpa` of the mapped domains and of the names that
 	// a rewrite answers from them, and the rewrite keys in `arpa` with their ancestors: names
 	// that exist because a mapped or rewritten zone lies below them
 	arpaAncestors map[string]struct{}
 }
 
+// conditionalTarget is the resolver for a mapped domain
+type conditionalTarget struct {
+	resolver Resolver
+	// ofClient says that the domain is from a clientMapping entry
+	ofClient bool
+}
+
 // NewConditionalUpstreamResolver returns new resolver instance
 func NewConditionalUpstreamResolver(
 	ctx context.Context, cfg config.ConditionalUpstream, upstreamsCfg config.Upstreams, bootstrap *Bootstrap,
 ) (*ConditionalUpstreamResolver, error) {
-	m := make(map[string]Resolver, len(cfg.Mapping.Upstreams))
+	// a domain with the same upstreams in several entries has one resolver: each new one asks its
+	// upstreams once, and Blocky doesn't serve before that
+	resolvers := make(map[string]Resolver)
 
-	for domain, upstreams := range cfg.Mapping.Upstreams {
-		name := fmt.Sprintf("<conditional in %s>", domain)
-		groupCfg := config.NewUpstreamGroup(name, upstreamsCfg, upstreams)
-
-		// Override init strategy for conditional upstreams to always use blocking initialization.
-		// This ensures conditional upstreams are always ready to resolve their domains,
-		// even if the default upstream is unreachable during async initialization.
-		// See: https://github.com/0xERR0R/blocky/issues/1639
-		groupCfg.Init.Strategy = config.InitStrategyBlocking
-
-		r, err := NewParallelBestResolver(ctx, groupCfg, bootstrap)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create conditional upstream resolver for domain %s: %w", domain, err)
+	resolverFor := func(domain string, upstreams []config.Upstream) (Resolver, error) {
+		key := fmt.Sprintf("%s %#v", domain, upstreams)
+		if r, found := resolvers[key]; found {
+			return r, nil
 		}
 
-		m[strings.ToLower(domain)] = r
+		r, err := newConditionalResolver(ctx, domain, upstreams, upstreamsCfg, bootstrap)
+		if err != nil {
+			return nil, err
+		}
+
+		resolvers[key] = r
+
+		return r, nil
 	}
 
-	// from the same keys that the mapping is searched with
-	arpaAncestors := make(map[string]struct{})
-	for domain := range m {
-		addArpaAncestors(arpaAncestors, domain)
+	global := make(map[string]conditionalTarget, len(cfg.Mapping.Upstreams))
+
+	for domain, upstreams := range cfg.Mapping.Upstreams {
+		r, err := resolverFor(domain, upstreams)
+		if err != nil {
+			return nil, err
+		}
+
+		global[strings.ToLower(domain)] = conditionalTarget{resolver: r}
 	}
 
-	addRewriteArpaNames(arpaAncestors, cfg.Rewrite)
-	addRewrittenArpaAncestors(arpaAncestors, cfg.Rewrite, maps.Keys(m))
+	clients := make(map[string]*conditionalView, len(cfg.ClientMapping))
 
-	r := ConditionalUpstreamResolver{
+	for key, mapping := range cfg.ClientMapping {
+		visible := maps.Clone(global)
+
+		for domain, upstreams := range mapping.Upstreams {
+			r, err := resolverFor(domain, upstreams)
+			if err != nil {
+				return nil, err
+			}
+
+			visible[strings.ToLower(domain)] = conditionalTarget{resolver: r, ofClient: true}
+		}
+
+		view := newConditionalView(visible, cfg.Rewrite)
+
+		// invalid identifiers are rejected when the config is loaded
+		ids, _ := config.ParseClientIdentifiers(key)
+		for _, id := range ids {
+			clients[id] = view
+		}
+	}
+
+	return &ConditionalUpstreamResolver{
 		configurable: withConfig(&cfg),
 		typed:        withType("conditional_upstream"),
 
-		mapping:       m,
-		arpaAncestors: arpaAncestors,
+		global:  newConditionalView(global, cfg.Rewrite),
+		clients: newClientIndex(clients),
+	}, nil
+}
+
+// newConditionalResolver creates the resolver for a mapped domain
+func newConditionalResolver(
+	ctx context.Context, domain string, upstreams []config.Upstream,
+	upstreamsCfg config.Upstreams, bootstrap *Bootstrap,
+) (Resolver, error) {
+	name := fmt.Sprintf("<conditional in %s>", domain)
+	groupCfg := config.NewUpstreamGroup(name, upstreamsCfg, upstreams)
+
+	// Override init strategy for conditional upstreams to always use blocking initialization.
+	// This ensures conditional upstreams are always ready to resolve their domains,
+	// even if the default upstream is unreachable during async initialization.
+	// See: https://github.com/0xERR0R/blocky/issues/1639
+	groupCfg.Init.Strategy = config.InitStrategyBlocking
+
+	r, err := NewParallelBestResolver(ctx, groupCfg, bootstrap)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create conditional upstream resolver for domain %s: %w", domain, err)
 	}
 
-	return &r, nil
+	return r, nil
+}
+
+func newConditionalView(mapping map[string]conditionalTarget, rewrite map[string]string) *conditionalView {
+	// from the same keys that the mapping is searched with
+	arpaAncestors := make(map[string]struct{})
+	for domain := range mapping {
+		addArpaAncestors(arpaAncestors, domain)
+	}
+
+	addRewriteArpaNames(arpaAncestors, rewrite)
+	addRewrittenArpaAncestors(arpaAncestors, rewrite, maps.Keys(mapping))
+
+	return &conditionalView{mapping: mapping, arpaAncestors: arpaAncestors}
+}
+
+// targetFor returns the target that name, in lower case without the trailing dot, is mapped to,
+// and the domain that the mapping was found for.
+func (v *conditionalView) targetFor(name string) (domain string, target conditionalTarget, found bool) {
+	if strings.Contains(name, ".") {
+		// try with domain with and without sub-domains
+		return searchDomainOrParent(v.mapping, name)
+	}
+
+	target, found = v.mapping["."]
+
+	return name, target, found
+}
+
+// viewOf returns what the client of request sees
+func (r *ConditionalUpstreamResolver) viewOf(request *model.Request) *conditionalView {
+	if len(r.cfg.ClientMapping) == 0 {
+		return r.global
+	}
+
+	if view, found := r.clients.mostSpecific(request.ClientNames, request.ClientIP); found {
+		return view
+	}
+
+	return r.global
+}
+
+// mapsForClient reports whether request goes to an upstream of its client's clientMapping entry.
+// Other clients get another answer for the same name, so what is kept for them is not for this
+// request, nor its answer for them. A nil resolver maps nothing.
+func (r *ConditionalUpstreamResolver) mapsForClient(request *model.Request) bool {
+	if r == nil || len(r.cfg.ClientMapping) == 0 {
+		return false
+	}
+
+	name, _ := rewriteDomain(util.ExtractDomain(request.Req.Question[0]), r.cfg.Rewrite)
+	// a rewrite to the root leaves a trailing dot; Fqdn keeps one that is escaped
+	_, target, found := r.viewOf(request).targetFor(util.ExtractDomainOnly(dns.Fqdn(name)))
+
+	return found && target.ofClient
+}
+
+// ShareClientMapping lets the resolvers of chain that keep what they learn of a name for several
+// clients leave out the requests that clientMapping decides (see mapsForClient).
+func (r *ConditionalUpstreamResolver) ShareClientMapping(chain ChainedResolver) {
+	ForEach(chain, func(res Resolver) {
+		switch res := res.(type) {
+		case *CachingResolver:
+			res.conditional = r
+		case *DNSSECResolver:
+			res.conditional = r
+		}
+	})
 }
 
 func (r *ConditionalUpstreamResolver) processRequest(
-	ctx context.Context, request *model.Request,
+	ctx context.Context, request *model.Request, view *conditionalView,
 ) (bool, *model.Response, error) {
-	domainFromQuestion := util.ExtractDomain(request.Req.Question[0])
-
-	if strings.Contains(domainFromQuestion, ".") {
-		// try with domain with and without sub-domains
-		if domain, resolver, found := searchDomainOrParent(r.mapping, domainFromQuestion); found {
-			resp, err := r.internalResolve(ctx, resolver, domain, request)
-
-			return true, resp, err
-		}
-	} else if resolver, found := r.mapping["."]; found {
-		resp, err := r.internalResolve(ctx, resolver, domainFromQuestion, request)
-
-		return true, resp, err
+	domain, target, found := view.targetFor(util.ExtractDomain(request.Req.Question[0]))
+	if !found {
+		return false, nil, nil
 	}
 
-	return false, nil, nil
+	resp, err := r.internalResolve(ctx, target.resolver, domain, request)
+
+	return true, resp, err
 }
 
 // Resolve uses the conditional resolver to resolve the query
 func (r *ConditionalUpstreamResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	ctx, logger := r.log(ctx)
+	view := r.viewOf(request)
 
 	// An ancestor of a mapped domain exists, so the next resolver must not deny it.
-	if _, ok := r.arpaAncestors[util.ExtractDomain(request.Req.Question[0])]; ok {
+	if _, ok := view.arpaAncestors[util.ExtractDomain(request.Req.Question[0])]; ok {
 		request.HasLocalRecords = true
 	}
 
@@ -112,8 +232,8 @@ func (r *ConditionalUpstreamResolver) Resolve(ctx context.Context, request *mode
 	var err error
 
 	resolved := false
-	if len(r.mapping) > 0 {
-		resolved, response, err = r.processRequest(ctx, request)
+	if len(view.mapping) > 0 {
+		resolved, response, err = r.processRequest(ctx, request, view)
 	}
 
 	// Revert the request before it leaves this resolver: the rewritten name is

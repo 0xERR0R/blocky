@@ -308,7 +308,7 @@ www A 1.2.3.4
 			Entry("bad IPv6", "2001:db8::g", "invalid IP address '2001:db8::g'"),
 			Entry("bad pattern", "laptop[", "invalid client name pattern 'laptop['"),
 			Entry("empty part", "laptop,", "empty client identifier"),
-			Entry("default", "default", "use customDNS.mapping for every client"),
+			Entry("default", "default", "use mapping for every client"),
 		)
 
 		It("rejects a client listed under two keys", func() {
