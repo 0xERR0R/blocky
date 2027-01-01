@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1023,6 +1024,62 @@ var _ = Describe("A resolution failure", func() {
 				query.IsEdns0().Option = append(query.IsEdns0().Option, subnet("192.0.2.0"), subnet("198.51.100.0"))
 			}),
 		)
+
+		// Whatever a query has is in its key, but for what is said to make no other query: a field
+		// that comes to the header of a query, or that the key leaves out, fails here
+		It("has every field of the header of a query in it but the ID and the AD flag, and of its OPT record all but the payload size",
+			func() {
+				plain := named(failureOfUpstreams, "", nil, unchanged)
+				header := reflect.TypeFor[dns.MsgHdr]()
+
+				for i := range header.NumField() {
+					name := header.Field(i).Name
+					other := named(failureOfUpstreams, "", nil, func(query *dns.Msg) {
+						switch field := reflect.ValueOf(&query.MsgHdr).Elem().Field(i); {
+						case field.Kind() == reflect.Bool:
+							field.SetBool(!field.Bool())
+						case field.CanInt():
+							field.SetInt(field.Int() + 1)
+						case field.CanUint():
+							field.SetUint(field.Uint() + 1)
+						default:
+							Fail("the header has a field of another type: " + name)
+						}
+					})
+
+					same := Not(Equal(plain))
+					if name == "Id" || name == "AuthenticatedData" {
+						same = Equal(plain)
+					}
+
+					Expect(other).Should(same, name)
+				}
+
+				// the TTL of an OPT record has its flags, the EDNS version and the upper bits of the RCODE
+				for bit := range 32 {
+					Expect(named(failureOfUpstreams, "", nil, func(query *dns.Msg) { query.IsEdns0().Hdr.Ttl ^= 1 << bit })).
+						ShouldNot(Equal(plain), "bit %d", bit)
+				}
+
+				Expect(named(failureOfUpstreams, "", nil, func(query *dns.Msg) { query.IsEdns0().SetUDPSize(4096) })).
+					Should(Equal(plain))
+			})
+
+		// A query in another form is the same as another one only as the same message to the upstream
+		It("of a query in another form has the AD flag and the payload size in it, and not the ID", func() {
+			other := func(change func(query *dns.Msg)) failureID {
+				return named(failureOfUpstreams, "", nil, func(query *dns.Msg) {
+					query.IsEdns0().Option = append(query.IsEdns0().Option, &dns.EDNS0_LOCAL{Code: 65001, Data: []byte{1}})
+					change(query)
+				})
+			}
+
+			sent := other(unchanged)
+			Expect(sent.other).Should(BeTrue())
+			Expect(other(func(query *dns.Msg) { query.AuthenticatedData = true })).ShouldNot(Equal(sent))
+			Expect(other(func(query *dns.Msg) { query.IsEdns0().SetUDPSize(4096) })).ShouldNot(Equal(sent))
+			Expect(other(func(query *dns.Msg) { query.Id = 4711 })).Should(Equal(sent))
+		})
 
 		It("is that of one message in another form, whatever its ID and the case of its name, and of no other", func() {
 			text := func() dns.RR {
