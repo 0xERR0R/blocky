@@ -152,6 +152,45 @@ Default value is `/app/config.yml`.
     fallback when `BLOCKY_CONFIG_FILE` is unset. New deployments
     should use `BLOCKY_CONFIG_FILE`.
 
+## Restart an unhealthy container
+
+Unlike Docker Swarm, Docker Compose doesn't restart a container that becomes unhealthy. With the environment variable
+`BLOCKY_EXIT_ON_UNHEALTHY`, the healthcheck of the image ends Blocky instead, and the restart policy starts it again.
+
+| Value              | Behavior                                                                            |
+| ------------------ | ----------------------------------------------------------------------------------- |
+| less than 1        | disabled (default: `0`)                                                             |
+| 1 or more          | Blocky is ended after this number of consecutive failed healthchecks                |
+| not a whole number | disabled, the healthcheck logs a warning                                            |
+
+!!! example
+
+    ```yaml
+    services:
+      blocky:
+        image: spx01/blocky
+        restart: unless-stopped
+        environment:
+          - BLOCKY_EXIT_ON_UNHEALTHY=3
+    ```
+
+Failures count only after the first successful healthcheck, so a slow start doesn't cause a restart loop. A Blocky that
+never becomes healthy is therefore not ended.
+
+Blocky is asked to shut down gracefully first. If it is still running 15 seconds later, the next failed healthcheck
+forces it to exit, and the stacks of its goroutines are written to the container log.
+
+!!! note
+
+    - Use the restart policy `unless-stopped` or `always`. Blocky exits with code 0 after a graceful shutdown, which
+      `on-failure` doesn't restart.
+    - Docker's own `retries` setting (default: 3) is independent of this value. Use the same number for both if Blocky
+      should be ended when Docker reports it as unhealthy.
+    - With a value of `1`, a single timeout is enough to restart Blocky.
+    - Every run of `blocky healthcheck` in the container counts, also one started by hand with `docker exec`.
+    - A custom `healthcheck` in the compose file must run `/app/blocky healthcheck`, otherwise the variable has no effect.
+    - The container needs its own PID namespace (no `pid: host`) and a writable `/dev/shm`, which are both the default.
+
 ## Advanced docker-compose setup
 
 Following example shows, how to run blocky in a docker container and store query logs on a SAMBA share. Local black and
