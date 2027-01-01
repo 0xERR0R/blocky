@@ -151,6 +151,31 @@ var _ = Describe("Exit on unhealthy", func() {
 		Expect(sent).Should(BeEmpty())
 	})
 
+	It("sends no signal when the failure can't be stored", func() {
+		Expect(sut.handle(true, 1)).Should(Succeed())
+
+		// a directory in place of the temporary file can't be written
+		Expect(os.Mkdir(sut.stateFile+".tmp", 0o700)).Should(Succeed())
+		Expect(sut.handle(false, 1)).Should(HaveOccurred())
+		Expect(sent).Should(BeEmpty())
+	})
+
+	It("reports a state that can't be replaced", func() {
+		// a file can't replace a directory
+		Expect(os.Mkdir(sut.stateFile, 0o700)).Should(Succeed())
+		Expect(sut.handle(true, 1)).Should(HaveOccurred())
+	})
+
+	It("reports a forced exit that can't be signaled", func() {
+		Expect(sut.handle(true, 1)).Should(Succeed())
+		Expect(sut.handle(false, 1)).Should(Succeed())
+
+		now = now.Add(forceExitDelay)
+		signalErr = errors.New("not permitted")
+		Expect(sut.handle(false, 1)).Should(MatchError(signalErr))
+		Expect(sent).Should(Equal([]os.Signal{syscall.SIGTERM, syscall.SIGQUIT}))
+	})
+
 	It("sends no signal when the main process can't be identified", func() {
 		Expect(sut.handle(true, 1)).Should(Succeed())
 
@@ -191,5 +216,9 @@ var _ = Describe("Exit on unhealthy", func() {
 		// nothing listens on this port
 		Expect(check(helpertest.GetStringPort(65121))).Should(MatchError(ContainSubstring("healthcheck failed")))
 		Expect(sent).Should(Equal([]os.Signal{syscall.SIGTERM}))
+
+		// an error while handling the result must not change it
+		Expect(os.Remove(sut.statFile)).Should(Succeed())
+		Expect(check(port)).Should(Succeed())
 	})
 })
