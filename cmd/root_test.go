@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 
@@ -168,6 +169,20 @@ var _ = Describe("root command", func() {
 			Expect(url).Should(Equal("http://127.0.0.1:8080/api"))
 		})
 
+		It("should escape the IPv6 zone in an explicit --apiHost", func() {
+			keepGlobals()
+
+			cfg := NewTmpFolder("apiURL").CreateStringFile("config.yml",
+				"ports:", "  http: '[fe80::1%eth0]:4000'")
+
+			cmd, _, err := NewRootCommand().Find([]string{"blocking", "status"})
+			Expect(err).Should(Succeed())
+			Expect(cmd.ParseFlags([]string{"-c", cfg.Path, "--apiHost", "fe80::1%eth0"})).Should(Succeed())
+
+			Expect(initConfigPreRun(cmd, nil)).Should(Succeed())
+			Expect(apiURL()).Should(Equal("http://[fe80::1%25eth0]:4000/api"))
+		})
+
 		DescribeTable("should return the URL of the HTTP listen address in the config",
 			func(listenAddress, expectedURL string) {
 				keepGlobals()
@@ -188,6 +203,43 @@ var _ = Describe("root command", func() {
 			Entry("IPv6 with a zone", "[fe80::1%eth0]:8080", "http://[fe80::1%25eth0]:8080/api"),
 		)
 	})
+
+	DescribeTable("API flags override ports.http from config",
+		func(cfgAddr func(port, wrong string) string, args func(cfg, host, port string) []string) {
+			keepGlobals()
+
+			ts := testHTTPAPIServer(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"enabled": true}`)
+			})
+			DeferCleanup(ts.Close)
+
+			wrong := testHTTPAPIServer(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+			DeferCleanup(wrong.Close)
+
+			host, port, err := net.SplitHostPort(ts.Listener.Addr().String())
+			Expect(err).Should(Succeed())
+
+			cfgFile := NewTmpFolder("apiFlags").CreateStringFile("config.yml",
+				"ports:", "  http: "+cfgAddr(port, wrong.Listener.Addr().String()))
+
+			c := NewRootCommand()
+			c.SetArgs(args(cfgFile.Path, host, port))
+			Expect(c.Execute()).Should(Succeed())
+		},
+		Entry("both flags after subcommand", func(_, w string) string { return w },
+			func(cfg, h, p string) []string {
+				return []string{"blocking", "status", "-c", cfg, "--apiHost", h, "--apiPort", p}
+			}),
+		Entry("both flags before subcommand", func(_, w string) string { return w },
+			func(cfg, h, p string) []string {
+				return []string{"--apiHost", h, "--apiPort", p, "blocking", "status", "-c", cfg}
+			}),
+		Entry("--apiHost only, port from config", func(p, _ string) string { return `"[::1]:` + p + `"` },
+			func(cfg, h, _ string) []string { return []string{"blocking", "status", "-c", cfg, "--apiHost", h} }),
+		Entry("--apiPort only, host from config", func(_, w string) string { return w },
+			func(cfg, _, p string) []string { return []string{"blocking", "status", "-c", cfg, "--apiPort", p} }),
+	)
 
 	Describe("log.level in the config", func() {
 		execute := func(level string, args ...string) *test.Hook {

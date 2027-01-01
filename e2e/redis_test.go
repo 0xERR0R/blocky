@@ -100,8 +100,8 @@ var _ = Describe("Redis configuration tests", func() {
 				})
 
 				By("No warnings/errors in log", func() {
-					Expect(getContainerLogs(ctx, blocky1)).Should(BeEmpty())
-					Expect(getContainerLogs(ctx, blocky2)).Should(BeEmpty())
+					expectOnlyStartupLog(ctx, blocky1)
+					expectOnlyStartupLog(ctx, blocky2)
 				})
 			})
 		})
@@ -165,8 +165,8 @@ var _ = Describe("Redis configuration tests", func() {
 				})
 
 				By("No warnings/errors in log", func() {
-					Expect(getContainerLogs(ctx, blocky1)).Should(BeEmpty())
-					Expect(getContainerLogs(ctx, blocky2)).Should(BeEmpty())
+					expectOnlyStartupLog(ctx, blocky1)
+					expectOnlyStartupLog(ctx, blocky2)
 				})
 			})
 		})
@@ -375,7 +375,7 @@ var _ = Describe("Redis configuration tests", func() {
 				})
 
 				By("No warnings/errors in log", func() {
-					Expect(getContainerLogs(ctx, blocky1)).Should(BeEmpty())
+					expectOnlyStartupLog(ctx, blocky1)
 				})
 			})
 		})
@@ -446,8 +446,8 @@ var _ = Describe("Redis configuration tests", func() {
 				})
 
 				By("No warnings/errors in log", func() {
-					Expect(getContainerLogs(ctx, blocky1)).Should(BeEmpty())
-					Expect(getContainerLogs(ctx, blocky2)).Should(BeEmpty())
+					expectOnlyStartupLog(ctx, blocky1)
+					expectOnlyStartupLog(ctx, blocky2)
 				})
 			})
 		})
@@ -531,7 +531,7 @@ var _ = Describe("Redis unix socket configuration", func() {
 			})
 
 			By("No warnings/errors in log", func() {
-				Expect(getContainerLogs(ctx, blocky)).Should(BeEmpty())
+				expectOnlyStartupLog(ctx, blocky)
 			})
 		})
 	})
