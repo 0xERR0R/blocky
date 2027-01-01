@@ -1316,6 +1316,11 @@ var _ = Describe("The cache of resolution failures", func() {
 		Expect(refused).Should(BeIdenticalTo(failure))
 		Expect(failures.refusedUntil(query)).Should(BeTemporally("==", until))
 
+		// the next failure of the query follows it in the query's own row
+		next := &resolutionFailure{err: errors.New("no keys")}
+		failures.keep(query, failure, next, until)
+		Expect(next.refused).Should(Equal(2 * time.Second))
+
 		// when the refusal of the lookup is over, the cache remembers the failure and refuses nothing
 		failures.entries[failureOfLookups].Put(lookup, &resolutionFailure{err: errors.New("no reply")}, failureMemory)
 		Expect(failures.refusedUntil(lookup)).Should(BeZero())
