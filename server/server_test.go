@@ -129,6 +129,9 @@ var _ = BeforeSuite(func() {
 					"fritz.box": {upstreamFritzbox},
 				},
 			},
+			ClientMapping: map[string]config.ConditionalUpstreamMapping{
+				"clSplit": {Upstreams: map[string][]config.Upstream{"cond-split.blocky-test.org": {upstreamFritzbox}}},
+			},
 		},
 		Blocking: config.Blocking{
 			Denylists: map[string][]config.BytesSource{
@@ -237,8 +240,8 @@ var _ = Describe("Running DNS server", func() {
 						))
 			})
 		})
-		Context("Custom DNS entry of one client", func() {
-			It("is answered for that client only, and never through the shared cache", func() {
+		DescribeTable("Mapping of one client",
+			func(name, answer string) {
 				clientNamesResolver, err := resolver.GetFromChainWithType[*resolver.ClientNamesResolver](sut.queryResolver)
 				Expect(err).Should(Succeed())
 
@@ -248,11 +251,11 @@ var _ = Describe("Running DNS server", func() {
 				}
 
 				query := func() *dns.Msg {
-					return requestServer(ctx, util.NewMsgWithQuestion("split.blocky-test.org.", A))
+					return requestServer(ctx, util.NewMsgWithQuestion(name, A))
 				}
 
-				own := BeDNSRecord("split.blocky-test.org.", A, "192.168.178.60")
-				upstream := BeDNSRecord("split.blocky-test.org.", A, "123.124.122.122")
+				own := BeDNSRecord(name, A, answer)
+				upstream := BeDNSRecord(name, A, "123.124.122.122")
 
 				asClient("clSplit")
 				Expect(query()).Should(own)
@@ -264,8 +267,12 @@ var _ = Describe("Running DNS server", func() {
 
 				asClient("clSplit")
 				Expect(query()).Should(own)
-			})
-		})
+			},
+			Entry("custom DNS is answered for that client only, and never through the shared cache",
+				"split.blocky-test.org.", "192.168.178.60"),
+			Entry("conditional is asked for that client only, and never through the shared cache",
+				"cond-split.blocky-test.org.", "192.168.178.2"),
+		)
 		Context("Conditional upstream", func() {
 			It("should resolve query via conditional upstream resolver", func() {
 				Expect(requestServer(ctx, util.NewMsgWithQuestion("host.fritz.box.", A))).

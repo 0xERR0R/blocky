@@ -919,6 +919,36 @@ All unqualified host names (e.g. "test") will be redirected to the DNS server at
 
 One usecase for `fallbackUpstream` is when having split DNS for internal and external (internet facing) users, but not all subdomains are listed in the internal domain.
 
+### Per-client conditional mapping
+
+With `clientMapping`, a domain is redirected only for particular clients, or to another resolver for them. Each entry is
+keyed by the clients it applies to and holds a mapping in the same format as `mapping`:
+
+!!! example
+
+    ```yaml
+    conditional:
+      mapping:
+        # every client, guests included
+        printer.home.example: 10.0.0.5
+      clientMapping:
+        # every other client can resolve the whole internal domain
+        0.0.0.0/0,::/0:
+          home.example: 10.0.0.5
+        # the guest network can't
+        192.168.0.0/24: {}
+    ```
+
+    A client in `192.168.0.0/24` gets `printer.home.example` from 10.0.0.5. Its query for `nas.home.example` goes to the
+    [upstream resolvers](#upstream-groups) like any other. All other clients get both names from 10.0.0.5.
+
+Clients are identified as in [`customDNS.clientMapping`](#per-client-mapping), and exactly one entry applies to a
+client: the most specific one that matches it. `mapping` applies to every client in addition to its entry. The most
+specific domain found in either of them wins, and on the same domain the client's entry wins.
+
+`rewrite` and `fallbackUpstream` apply to every client. What a client's entry redirects bypasses the [cache](#caching),
+so clients with different entries never get each other's answers.
+
 ## Client name lookup
 
 Blocky can try to resolve a user-friendly client name from the IP address or server URL (DoT and DoH). This is useful

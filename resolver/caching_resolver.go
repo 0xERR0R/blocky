@@ -77,6 +77,9 @@ type CachingResolver struct {
 	upstreams *UpstreamTreeResolver
 	views     map[string]string
 
+	// conditional says which requests go to an upstream of their client alone: they pass the cache
+	conditional *ConditionalUpstreamResolver
+
 	compiledExclusions []*regexp.Regexp
 }
 
@@ -241,6 +244,12 @@ func (r *CachingResolver) reloadCacheEntry(ctx context.Context, key string) (*[]
 		return nil, 0
 	}
 
+	// The address of the subnet may have a mapping of its own in conditional.clientMapping, unlike
+	// the client that the answer was kept for: a reload would go to the upstream of that mapping
+	if r.conditional.mapsForClient(req) {
+		return nil, 0
+	}
+
 	response, err := r.next.Resolve(ctx, req)
 	if err != nil {
 		util.LogOnError(ctx, fmt.Sprintf("can't prefetch '%s' ", domainName), err)
@@ -291,7 +300,7 @@ func (r *CachingResolver) Resolve(ctx context.Context, request *model.Request) (
 		return &model.Response{Res: msg, RType: model.ResponseTypeCUSTOMDNS, Reason: "invalid question count"}, nil
 	}
 
-	if !r.IsEnabled() || !r.isRequestCacheable(request) {
+	if !r.IsEnabled() || !r.isRequestCacheable(request) || r.conditional.mapsForClient(request) {
 		logger.Debug("skip cache")
 
 		return r.next.Resolve(ctx, request)

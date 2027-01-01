@@ -222,6 +222,16 @@
           },
           "type": "object",
           "description": "Domain-to-upstream mappings; queries for each domain are forwarded to its configured resolver(s)."
+        },
+        "clientMapping": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "type": "object",
+          "description": "Per-client domain-to-upstream mappings, keyed by client name (wildcards allowed), IP or CIDR\n(several separated by commas). Only the client's most specific entry applies, in addition to\nmapping: the most specific domain wins, and on the same domain the client's entry."
         }
       },
       "additionalProperties": false,
