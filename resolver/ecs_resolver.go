@@ -429,24 +429,46 @@ func refusedSubnet(query, reply *dns.Msg) *dns.EDNS0_SUBNET {
 	return sent
 }
 
-// forSubnetAlone gives reply, the answer to the query asked again with no address, a scope above
-// the prefix (a full prefix: its own): "valid only to answer client queries that specify exactly
-// the same SOURCE PREFIX-LENGTH" (RFC 7871 §7.3.1). With 0 a cache below gives it to every subnet.
+// forSubnetAlone gives reply, the answer to the query asked again with no address, the scope that
+// keeps it for the queries with subnet alone (see SubnetAloneScope). With 0 a cache above gives
+// it to every subnet. A reply without an answer keeps that scope too (see ReplyScope).
 func forSubnetAlone(reply *dns.Msg, subnet *dns.EDNS0_SUBNET) {
 	if util.IsFailureRcode(reply.Rcode) {
 		return
 	}
 
-	scope := ecsMaskIPv6
+	util.SetEdns0Option(reply, withScope(subnet, SubnetAloneScope(subnet)))
+}
+
+// SubnetAloneScope returns the scope that says of a reply to a query with the option subnet that
+// it is for such queries alone, and for no network: one above the prefix, "valid only to answer
+// client queries that specify exactly the same SOURCE PREFIX-LENGTH" (RFC 7871 §7.3.1). A full
+// prefix has none above it, and its own is one address. A prefix of 0 needs none: its answer
+// "should only be used for other /0 queries" (§7.3.1).
+func SubnetAloneScope(subnet *dns.EDNS0_SUBNET) uint8 {
+	full := ecsMaskIPv6
 	if subnet.Family == ecsFamilyIPv4 {
-		scope = ecsMaskIPv4
+		full = ecsMaskIPv4
 	}
 
-	if subnet.SourceNetmask < scope {
-		scope = subnet.SourceNetmask + 1
+	if subnet.SourceNetmask == 0 || subnet.SourceNetmask >= full {
+		return subnet.SourceNetmask
 	}
 
-	util.SetEdns0Option(reply, withScope(subnet, scope))
+	return subnet.SourceNetmask + 1
+}
+
+// ReplyScope returns the scope that answered, the ECS option of a reply, has for whoever keeps
+// the reply or is told it. With an answer it is the option's. Without one, the scope of a network
+// is 0: what the other sections hold "MUST NOT be tied to a network" (RFC 7871 §7.3.1, §7.4).
+// One that keeps the reply for the queries with that subnet alone stays (see SubnetAloneScope):
+// forSubnetAlone gives it, and so does an upstream that answers one client.
+func ReplyScope(answered *dns.EDNS0_SUBNET, hasAnswer bool) uint8 {
+	if hasAnswer || (answered.SourceNetmask > 0 && answered.SourceScope >= SubnetAloneScope(answered)) {
+		return answered.SourceScope
+	}
+
+	return 0
 }
 
 // takenFor returns reply, which isReplyTo took for the reply to query, as it is passed on: without

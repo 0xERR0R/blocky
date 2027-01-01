@@ -280,9 +280,15 @@ func (q clientQuery) subnetScope(answered *dns.EDNS0_SUBNET, hasAnswer bool) uin
 	case named.IsSingleIP() && named.Addr() == q.client:
 		// blocky answered for that very address of a client
 		return q.subnet.SourceNetmask
-	case answered == nil || answered.SourceScope == 0 || !hasAnswer:
-		// no subnet went upstream, its answer is for every address, or there is none (§7.3, §7.4)
+	case answered == nil || answered.SourceScope == 0:
+		// no subnet went upstream, or its answer is for every address (§7.3)
 		return 0
+	case !hasAnswer && (answered == q.identity || resolver.ReplyScope(answered, hasAnswer) == 0):
+		// there is no answer for the block, or for a network (§7.4)
+		return 0
+	case !hasAnswer:
+		// there is none for the queries of one subnet alone: so for those with this option alone
+		return resolver.SubnetAloneScope(q.subnet)
 	case answered.Family != q.subnet.Family:
 		// an answer for a subnet of the other address family names no network of this one
 		return q.subnet.SourceNetmask

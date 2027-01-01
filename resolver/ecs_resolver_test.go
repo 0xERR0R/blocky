@@ -744,6 +744,47 @@ func respondWith(res *dns.Msg) *Response {
 	return &Response{Res: res, RType: ResponseTypeRESOLVED, Reason: "Test"}
 }
 
+// RFC 7871 §7.3.1 and §7.4: what a reply without an answer holds is tied to no network
+var _ = DescribeTable("ReplyScope gives the scope of a reply's option, and 0 for that of a network without an answer",
+	func(family uint16, address string, prefix, scope uint8, hasAnswer bool, expected uint8) {
+		answered := &dns.EDNS0_SUBNET{
+			Code: dns.EDNS0SUBNET, Family: family, Address: net.ParseIP(address), SourceNetmask: prefix, SourceScope: scope,
+		}
+
+		Expect(ReplyScope(answered, hasAnswer)).Should(Equal(expected))
+	},
+	Entry("an answer for its subnet", uint16(1), "192.0.2.0", uint8(24), uint8(24), true, uint8(24)),
+	Entry("an answer for a wider network", uint16(1), "192.0.2.0", uint8(24), uint8(16), true, uint8(16)),
+	Entry("an answer for every address", uint16(1), "192.0.2.0", uint8(24), uint8(0), true, uint8(0)),
+	Entry("an answer to a prefix of 0", uint16(1), "0.0.0.0", uint8(0), uint8(24), true, uint8(24)),
+	Entry("no answer, the scope of the prefix", uint16(1), "192.0.2.0", uint8(24), uint8(24), false, uint8(0)),
+	Entry("no answer, a shorter scope", uint16(1), "192.0.2.0", uint8(24), uint8(16), false, uint8(0)),
+	Entry("no answer, a shorter scope than one address", uint16(1), "192.0.2.1", uint8(32), uint8(24), false, uint8(0)),
+	Entry("no answer, a shorter scope than one IPv6 address", uint16(2), "2001:db8::1", uint8(128), uint8(64), false, uint8(0)),
+	Entry("no answer to a prefix of 0, whose scope is of the upstream's network", uint16(1), "0.0.0.0", uint8(0), uint8(24), false, uint8(0)),
+	Entry("no answer, a scope above the prefix", uint16(1), "192.0.2.0", uint8(24), uint8(25), false, uint8(25)),
+	Entry("no answer, a scope above an IPv6 prefix", uint16(2), "2001:db8::", uint8(56), uint8(57), false, uint8(57)),
+	Entry("no answer, the whole of one address", uint16(1), "192.0.2.1", uint8(32), uint8(32), false, uint8(32)),
+	Entry("no answer, the whole of one IPv6 address", uint16(2), "2001:db8::1", uint8(128), uint8(128), false, uint8(128)),
+)
+
+// RFC 7871 §7.3.1: "valid only to answer client queries that specify exactly the same SOURCE PREFIX-LENGTH"
+var _ = DescribeTable("SubnetAloneScope gives the scope of a reply that is for the queries with one subnet alone",
+	func(family uint16, address string, prefix, expected uint8) {
+		subnet := &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: family, Address: net.ParseIP(address), SourceNetmask: prefix}
+
+		Expect(SubnetAloneScope(subnet)).Should(Equal(expected))
+		// ReplyScope takes it for what it is, and the scope below it for that of a network
+		Expect(ReplyScope(withScope(subnet, expected), false)).Should(Equal(expected))
+		Expect(ReplyScope(withScope(subnet, max(expected, 1)-1), false)).Should(BeZero())
+	},
+	Entry("one above an IPv4 prefix", uint16(1), "192.0.2.0", uint8(24), uint8(25)),
+	Entry("one above an IPv6 prefix", uint16(2), "2001:db8::", uint8(56), uint8(57)),
+	Entry("its own of one IPv4 address", uint16(1), "192.0.2.1", uint8(32), uint8(32)),
+	Entry("its own of one IPv6 address", uint16(2), "2001:db8::1", uint8(128), uint8(128)),
+	Entry("none of a prefix of 0", uint16(1), "0.0.0.0", uint8(0), uint8(0)),
+)
+
 // The cache and the ECS resolver ask for the subnet of every query.
 var _ = Describe("upstreamOption", func() {
 	It("makes nothing of the client's address when no ECS setting is on", func() {

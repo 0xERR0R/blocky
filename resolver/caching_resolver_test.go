@@ -1893,6 +1893,62 @@ var _ = Describe("CachingResolver", func() {
 			Entry("a reply with a scope of 0", 0, dns.RcodeSuccess, 2),
 		)
 
+		// RFC 7871 §7.4: a reply without an answer is tied to no network. A scope above the prefix, or
+		// the whole of one address, names none: §7.3.1, "valid only to answer client queries that
+		// specify exactly the same SOURCE PREFIX-LENGTH". The answer to a query that was asked again
+		// with no address has it (§7.1.3), and the upstream never gave that answer for another subnet.
+		DescribeTable("keeps a reply without an answer for all clients, but one for its subnet alone for that subnet",
+			func(rcode int, ecs config.ECS, scope int, first, other string, again ResponseType) {
+				chain(ecs, scope, rcode)
+
+				noData = true
+
+				Expect(sut.Resolve(ctx, from(first))).
+					Should(SatisfyAll(HaveReturnCode(rcode), HaveNoAnswer(), HaveResponseType(ResponseTypeRESOLVED)))
+				Expect(sut.Resolve(ctx, from(first))).
+					Should(SatisfyAll(HaveReturnCode(rcode), HaveNoAnswer(), HaveResponseType(ResponseTypeCACHED)))
+
+				// another client, one whose option has a prefix of 0, and one with an IPv6 address
+				for _, request := range []*Request{from(other), withSubnet("0.0.0.0", 0), from("2001:db8::1")} {
+					Expect(sut.Resolve(ctx, request)).
+						Should(SatisfyAll(HaveReturnCode(rcode), HaveNoAnswer(), HaveResponseType(again)))
+				}
+			},
+			Entry("NODATA with the scope of the prefix, for all", dns.RcodeSuccess,
+				config.ECS{IPv4Mask: 24, IPv6Mask: 56}, 24, "192.0.2.1", "198.51.100.1", ResponseTypeCACHED),
+			Entry("NXDOMAIN with the scope of the prefix, for all", dns.RcodeNameError,
+				config.ECS{IPv4Mask: 24, IPv6Mask: 56}, 24, "192.0.2.1", "198.51.100.1", ResponseTypeCACHED),
+			Entry("NODATA with a shorter scope, for all", dns.RcodeSuccess,
+				config.ECS{IPv4Mask: 24, IPv6Mask: 56}, 16, "192.0.2.1", "198.51.100.1", ResponseTypeCACHED),
+			Entry("NODATA with a scope above the prefix, for that subnet", dns.RcodeSuccess,
+				config.ECS{IPv4Mask: 24, IPv6Mask: 56}, 25, "192.0.2.1", "198.51.100.1", ResponseTypeRESOLVED),
+			Entry("NXDOMAIN with a scope above the prefix, for that subnet", dns.RcodeNameError,
+				config.ECS{IPv4Mask: 24, IPv6Mask: 56}, 25, "192.0.2.1", "198.51.100.1", ResponseTypeRESOLVED),
+			Entry("NODATA with the whole of one address as its scope, for that address", dns.RcodeSuccess,
+				config.ECS{IPv4Mask: 32, IPv6Mask: 56}, 32, "192.0.2.1", "192.0.2.2", ResponseTypeRESOLVED),
+			Entry("NXDOMAIN with the whole of one address as its scope, for that address", dns.RcodeNameError,
+				config.ECS{IPv4Mask: 32, IPv6Mask: 56}, 32, "192.0.2.1", "192.0.2.2", ResponseTypeRESOLVED),
+		)
+
+		// RFC 7871 §7.2.2: the reply to the client has the scope that the answer is kept with
+		DescribeTable("tells the client the scope of a reply without an answer that is for its subnet alone",
+			func(rcode, scope int, told uint8) {
+				chain(config.ECS{Forward: true}, scope, rcode)
+
+				noData = true
+
+				for _, kept := range []ResponseType{ResponseTypeRESOLVED, ResponseTypeCACHED} {
+					response, err := sut.Resolve(ctx, withSubnet("192.0.2.0", 24))
+					Expect(err).Should(Succeed())
+					Expect(response).Should(HaveResponseType(kept))
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(HaveField("SourceScope", told))
+				}
+			},
+			Entry("NODATA with a scope above the prefix", dns.RcodeSuccess, 25, uint8(25)),
+			Entry("NXDOMAIN with a scope above the prefix", dns.RcodeNameError, 25, uint8(25)),
+			Entry("NODATA with the scope of the prefix, which is taken as 0", dns.RcodeSuccess, 24, uint8(0)),
+		)
+
 		// RFC 7871 §7.3: a reply without the option is "suitable for all client addresses". A reply
 		// to a query without a subnet is one for the address that the upstream saw.
 		It("gives a reply without the option to a query without a subnet too, and not the other way round", func() {

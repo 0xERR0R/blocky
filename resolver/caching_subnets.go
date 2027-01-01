@@ -22,7 +22,7 @@ const (
 	subnetsKept = 100
 
 	// noScope is the scope of a reply that is tied to no network, and so one for all clients: a
-	// reply without an ECS option (RFC 7871 §7.3), or without an answer (see scopeOf)
+	// reply without an ECS option (RFC 7871 §7.3), or without an answer for a network (see scopeOf)
 	noScope = -1
 )
 
@@ -249,16 +249,21 @@ func withScope(asked *dns.EDNS0_SUBNET, scope uint8) *dns.EDNS0_SUBNET {
 	return &option
 }
 
-// scopeOf returns the scope that the reply res has for the cache: that of its ECS option, or
-// noScope without one. A reply with no record in its Answer section has noScope too: what its
-// other sections hold "MUST NOT be tied to a network" (RFC 7871 §7.3.1, and §7.4).
+// scopeOf returns the scope that the reply res has for the cache: that of its ECS option (see
+// ReplyScope), or noScope without one. A reply with no record in its Answer section has noScope
+// too, unless its option says that it is for the queries with that very subnet alone.
 func scopeOf(res *dns.Msg) int {
 	answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](res)
-	if answered == nil || len(res.Answer) == 0 {
+	if answered == nil {
 		return noScope
 	}
 
-	return int(answered.SourceScope)
+	hasAnswer := len(res.Answer) > 0
+	if scope := ReplyScope(answered, hasAnswer); hasAnswer || scope > 0 {
+		return int(scope)
+	}
+
+	return noScope
 }
 
 // told returns the ECS option of the reply to a query with the option asked that was answered
@@ -299,18 +304,17 @@ func ToldAddress(asked, answered *dns.EDNS0_SUBNET) net.IP {
 
 // replyOption returns the ECS option that the answer res to a query with the option asked is
 // kept with (see told), or none if res has none or the query had no subnet. The scope of a
-// reply without an answer is taken "as though it were zero" (RFC 7871 §7.4): its address stays.
+// network in a reply without an answer is taken as 0 (see ReplyScope): its address stays.
 func replyOption(asked *dns.EDNS0_SUBNET, res *dns.Msg) *dns.EDNS0_SUBNET {
 	answered := util.GetEdns0Option[*dns.EDNS0_SUBNET](res)
 	if asked == nil || answered == nil {
 		return nil
 	}
 
-	if len(res.Answer) == 0 {
-		return withScope(told(asked, answered), 0)
-	}
+	kept := told(asked, answered)
+	kept.SourceScope = ReplyScope(kept, len(res.Answer) > 0)
 
-	return told(asked, answered)
+	return kept
 }
 
 // withoutScope gives res, if it is a reply without an answer to a query with the option asked,

@@ -1823,9 +1823,11 @@ for, which the scope of its reply says ([RFC 7871 §7.3.1](https://www.rfc-edito
 - With a scope of 0 it is for every subnet of the address family, and without an ECS option in the reply for all
   clients, also for those whose query goes without the option
   ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)).
-- A reply that has no record in its answer section (NXDOMAIN, or no data of the type) is tied to no network, whatever
-  scope it has: it is for all clients too ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1),
-  [§7.4](https://www.rfc-editor.org/rfc/rfc7871#section-7.4)).
+- A reply that has no record in its answer section (NXDOMAIN, or no data of the type) is tied to no network: with the
+  scope of one it is for all clients too ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1),
+  [§7.4](https://www.rfc-editor.org/rfc/rfc7871#section-7.4)). A scope that is longer than the prefix of the subnet, or
+  the full prefix of a subnet that is one address, names no network: such a reply is for the queries with that very
+  subnet, as an answer is.
 - The answer to a query with a prefix length of 0 is one for such queries only, and so is the answer to a query
   without the option, or with one that is not sent on, for the queries without it.
 - A subnet that has a prefix and no address bits names no network: the upstream answers such a query for one that it
@@ -1844,8 +1846,8 @@ counts the queries that each subnet's answer is given to on their own (`caching.
 An upstream can refuse a query for its client subnet (REFUSED), for example for a prefix that is longer than it takes.
 Blocky then asks that upstream again with an ECS option that has no address, a prefix length of 0
 ([RFC 7871 §7.1.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.1.3)), so that the upstream adds no subnet of
-Blocky's own address either. The answer is one for the queries with that very subnet: for another subnet the upstream
-is asked with it.
+Blocky's own address either. The answer is one for the queries with that very subnet, also when it is NXDOMAIN or has
+no data: for another subnet the upstream is asked with it.
 
 A reply of an upstream whose ECS option names another subnet than its query had is not taken
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)), and neither is one with more than one ECS
@@ -1867,8 +1869,10 @@ of the option is never wider than the network within which blocky gives the same
   ([RFC 7871 §10](https://www.rfc-editor.org/rfc/rfc7871#section-10)), so the scope is 8 for `10.1.2.0/24`. It is an
   answer for that block, and what follows holds for it as for an upstream's;
 - 0, which says every address of the family, only where the answer is tied to no network: no subnet went to the
-  upstream for another reason, the upstream's answer has a scope of 0, or the reply has no answer, as a failure to any
-  other client;
+  upstream for another reason, the upstream's answer has a scope of 0, or the reply has no answer and is for all
+  clients, as a failure to any other client;
+- one bit more than the prefix of the option, or its whole prefix if that is one address, when the reply has no
+  answer and is for the queries with one subnet alone: it is then for those with this option alone;
 - that of the upstream's answer, when that was made for the network of the option, a part of it or one around it:
   with `ecs.forward`, or with a mask and an option for the client's own network, also when the answer comes from
   the cache;
@@ -1877,7 +1881,7 @@ of the option is never wider than the network within which blocky gives the same
   none of the option's address bits left, and for an option of the other address family its whole prefix.
 
 An option that names a prefix and no address is told the address that its answer was made for, within its prefix,
-with the scope of that answer, or scope 0 for a reply without an answer
+with the scope of that answer, or the scope that a reply without an answer has
 ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)): the subnet that a mask sent, with
 `ecs.forward` the address in the upstream's reply, or the block of an unroutable address. A failure reply tells it
 no address.
