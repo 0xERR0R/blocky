@@ -81,6 +81,11 @@ type Response struct {
 // RequestProtocol represents the server protocol ENUM(
 // TCP // is the TCP protocol
 // UDP // is the UDP protocol
+// TLS // is DNS over TLS (DoT)
+// HTTP // is DNS over HTTP (DoH) without TLS
+// HTTPS // is DNS over HTTP (DoH) with TLS
+// HTTP3 // is DNS over HTTP (DoH) over HTTP/3 (QUIC)
+// API // is a synthetic query issued through the local API/UI
 // )
 type RequestProtocol uint8
 
@@ -107,4 +112,8 @@ type Request struct {
 	HasLocalRecords bool
 	// FromHTTP says that the query came over HTTP, by DoH or the API, and not to a DNS listener
 	FromHTTP bool
+	// UpstreamGroup is the upstream group that the request goes to where there are several. The
+	// resolver of the groups writes it when it is first asked for the group of the request, and
+	// the cache names the group of a reload with it, which has no client.
+	UpstreamGroup string
 }
