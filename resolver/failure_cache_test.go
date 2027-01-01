@@ -384,9 +384,9 @@ var _ = Describe("A resolution failure", func() {
 
 			// a validation failure and the failure of a lookup of the validator are kept in the same
 			// cache, and go with it
-			failures.keep(failureKey(failureOfValidation, "", query().Req, nil), nil,
+			failures.keep(failureKey(failureOfValidation, "", query().Req, nil), failures.asking(), nil,
 				&resolutionFailure{err: errors.New("bogus")}, time.Time{})
-			failures.keep(failureKey(failureOfLookups, "", query().Req, nil), nil,
+			failures.keep(failureKey(failureOfLookups, "", query().Req, nil), failures.asking(), nil,
 				&resolutionFailure{err: errors.New("no keys")}, time.Time{})
 			Expect(keptFailures(failures)).Should(Equal(3))
 
@@ -410,10 +410,11 @@ var _ = Describe("A resolution failure", func() {
 		Entry("with the cache of answers off", false),
 	)
 
-	// After a flush nothing that was decided before it shapes a reply: the failures that were kept
-	// are gone, and none of them is one that a later failure follows
-	It("is a first one after a flush, also for a query that was on its way when the cache was emptied",
-		func(ctx context.Context) {
+	// After a flush nothing that was decided or asked before it shapes a reply: the failures that
+	// were kept are gone, a query that was on its way leaves none, and none of them is one that a
+	// later failure follows. That is so for a query of a client and for a lookup of the validator.
+	DescribeTable("is not kept for a query that was on its way when the cache was emptied, and is a first one after it",
+		func(ctx context.Context, kind failureKind) {
 			var waits atomic.Bool
 
 			asking, answered := make(chan struct{}), make(chan struct{})
@@ -421,7 +422,7 @@ var _ = Describe("A resolution failure", func() {
 			next := &mockResolver{}
 			next.On("Resolve", mock.Anything)
 			next.ResolveFn = func(context.Context, *Request) (*Response, error) {
-				if waits.Load() {
+				if waits.Swap(false) {
 					close(asking)
 					<-answered
 				}
@@ -429,13 +430,19 @@ var _ = Describe("A resolution failure", func() {
 				return nil, errors.New("no reply")
 			}
 
-			sut, failures := keeping(ctx, false, next)
+			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+			sut := newFailureCacheResolver(kind, failures, next)
+			sut.Next(next)
 
+			key := failureKey(kind, "", query().Req, nil)
+
+			// the failure after the two before it would be kept for four seconds
 			for range 2 {
 				_, err := sut.Resolve(ctx, query())
 				Expect(err).Should(HaveOccurred())
 
-				later(failures, false)
+				failure, _ := failures.entries[kind].Get(key)
+				failures.entries[kind].Put(key, failure, failureMemory)
 			}
 
 			waits.Store(true)
@@ -452,9 +459,62 @@ var _ = Describe("A resolution failure", func() {
 			close(answered)
 			Eventually(failed).Should(Receive(HaveOccurred()))
 
-			failure, _ := failures.entries[failureOfUpstreams].Get(keyOf(false))
-			Expect(failure.refused).Should(Equal(time.Second), "the third failure follows none")
-		})
+			Expect(failures.holdsNone(kind)).Should(BeTrue(), "the query was asked before the flush")
+
+			// the next query is asked, and its failure follows none
+			_, err := sut.Resolve(ctx, query())
+			Expect(err).Should(HaveOccurred())
+			next.AssertNumberOfCalls(GinkgoT(), "Resolve", 4)
+
+			failure, _ := failures.entries[kind].Get(key)
+			Expect(failure.refused).Should(Equal(time.Second))
+		},
+		Entry("a query of a client", failureOfUpstreams),
+		Entry("a DS or DNSKEY lookup of the validator", failureOfLookups),
+	)
+
+	// A query leaves nothing of either end after a flush: its answer does not end a failure that
+	// was kept after the flush, as its failure is not kept
+	It("is not ended by the answer to a query that was on its way when the cache was emptied", func(ctx context.Context) {
+		var calls atomic.Int32
+
+		asking, answered := make(chan struct{}), make(chan struct{})
+
+		next := &mockResolver{}
+		next.On("Resolve", mock.Anything)
+		next.ResolveFn = func(_ context.Context, request *Request) (*Response, error) {
+			if calls.Add(1) > 1 {
+				return nil, errors.New("no reply")
+			}
+
+			close(asking)
+			<-answered
+
+			return &Response{Res: new(dns.Msg).SetReply(request.Req), RType: ResponseTypeRESOLVED}, nil
+		}
+
+		sut, failures := keeping(ctx, false, next)
+
+		answer := make(chan error)
+
+		go func() {
+			_, err := sut.Resolve(ctx, query())
+			answer <- err
+		}()
+
+		Eventually(asking).Should(BeClosed())
+		failures.Clear()
+
+		// the same query fails after the flush, and is kept
+		_, err := sut.Resolve(ctx, query())
+		Expect(err).Should(HaveOccurred())
+
+		close(answered)
+		Eventually(answer).Should(Receive(Succeed()))
+
+		refused, _ := failures.lookup(keyOf(false))
+		Expect(refused).ShouldNot(BeNil())
+	})
 
 	// Two requests for one query are asked at the same time, and one fails while the other is
 	// answered. With a useful response it "is not considered a resolution failure" (RFC 9520
@@ -908,7 +968,7 @@ var _ = Describe("A resolution failure", func() {
 			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
 			held, other, sent := query().Req, util.NewMsgWithQuestion("other.example.", A), subnet("192.0.2.0")
 
-			failures.keep(failureKey(failureOfUpstreams, "", held, nil), nil,
+			failures.keep(failureKey(failureOfUpstreams, "", held, nil), failures.asking(), nil,
 				&resolutionFailure{err: errors.New("no reply")}, time.Time{})
 
 			for _, asked := range []*dns.Msg{held, other} {
@@ -1247,11 +1307,11 @@ var _ = Describe("The cache of resolution failures", func() {
 			failure := func() *resolutionFailure { return &resolutionFailure{err: errors.New("no reply")} }
 
 			validation := failureKey(failureOfValidation, "", query("bogus.example."), nil)
-			failures.keep(validation, nil, failure(), time.Time{})
+			failures.keep(validation, failures.asking(), nil, failure(), time.Time{})
 
 			for i := range failureCacheSize + 1 {
 				name := fmt.Sprintf("n%d.example.", i)
-				failures.keep(failureKey(failureOfUpstreams, "", query(name), nil), nil, failure(), time.Time{})
+				failures.keep(failureKey(failureOfUpstreams, "", query(name), nil), failures.asking(), nil, failure(), time.Time{})
 			}
 
 			Expect(failures.entries[failureOfUpstreams].held.Len()).Should(Equal(failureCacheSize))
@@ -1259,6 +1319,82 @@ var _ = Describe("The cache of resolution failures", func() {
 			refused, _ := failures.lookup(validation)
 			Expect(refused).ShouldNot(BeNil())
 		})
+
+	// One rule for every kind of failure, and for both ends of a query (see asking): a failure says
+	// how things were when its query was asked, and a flush is the order to ask again
+	It("keeps nothing of a query that was asked before it was emptied, and ends nothing for it, whatever the kind of failure",
+		func() {
+			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+			failure := &resolutionFailure{err: errors.New("no reply")}
+
+			for kind := range failures.entries {
+				key := failureKey(kind, "", util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA)), nil)
+
+				// nothing is kept for a query that took nothing of the cache, also before a first flush
+				failures.keep(key, asked{}, nil, failure, time.Time{})
+				Expect(failures.entries[kind].held.Len()).Should(BeZero())
+
+				before := failures.asking()
+				failures.Clear()
+
+				failures.keep(key, before, nil, failure, time.Time{})
+				Expect(failures.holdsNone(kind)).Should(BeTrue())
+
+				// the failure of a query that was asked after the flush is kept, and the answer to one
+				// from before it does not end it
+				failures.keep(key, failures.asking(), nil, failure, time.Time{})
+				failures.resolved(key, before)
+
+				refused, _ := failures.lookup(key)
+				Expect(refused).Should(BeIdenticalTo(failure))
+
+				failures.resolved(key, failures.asking())
+				Expect(failures.entries[kind].held.Len()).Should(BeZero())
+			}
+		})
+
+	// A flush takes a moment, in which the lists are emptied one after another. A query that is
+	// asked in that moment is of before the flush too, and nothing is kept while it lasts.
+	It("keeps nothing of a query that is asked, or ends, while it is emptied", func() {
+		failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
+		key := failureKey(failureOfValidation, "", util.NewMsgWithQuestion("example.com.", dns.Type(dns.TypeA)), nil)
+
+		// the flush waits at one of the lists
+		held := failures.entries[failureOfUpstreams]
+		held.lock.Lock()
+
+		flushed := make(chan struct{})
+
+		go func() {
+			failures.Clear()
+			close(flushed)
+		}()
+
+		Eventually(func() bool {
+			if !failures.flushing.TryRLock() {
+				return true
+			}
+
+			failures.flushing.RUnlock()
+
+			return false
+		}).Should(BeTrue())
+
+		during := failures.asking()
+		kept := make(chan struct{})
+
+		go func() {
+			failures.keep(key, during, nil, &resolutionFailure{err: errors.New("no reply")}, time.Time{})
+			close(kept)
+		}()
+
+		Consistently(kept).ShouldNot(BeClosed())
+		held.lock.Unlock()
+		Eventually(flushed).Should(BeClosed())
+		Eventually(kept).Should(BeClosed())
+
+		Expect(failures.entries[failureOfValidation].held.Len()).Should(BeZero())
+	})
 
 	It("lets an entry go whose time is over when it is asked for: it does not stay as one that was asked for last",
 		func() {
@@ -1279,13 +1415,13 @@ var _ = Describe("The cache of resolution failures", func() {
 		key := failureKey(failureOfUpstreams, "", util.NewMsgWithQuestion("example.com.", A), nil)
 
 		first := &resolutionFailure{err: errors.New("no reply")}
-		failures.keep(key, nil, first, time.Time{})
+		failures.keep(key, failures.asking(), nil, first, time.Time{})
 
 		// its query was asked while the cache remembered the failure, and fails when that time is over
 		failures.entries[failureOfUpstreams].Put(key, first, -time.Second)
 
 		next := &resolutionFailure{err: errors.New("no reply")}
-		failures.keep(key, first, next, time.Time{})
+		failures.keep(key, failures.asking(), first, next, time.Time{})
 		Expect(next.refused).Should(Equal(time.Second))
 	})
 
@@ -1309,7 +1445,7 @@ var _ = Describe("The cache of resolution failures", func() {
 
 		// a failure that rests on it is a first one of its query, and ends with it
 		failure := &resolutionFailure{err: errors.New("no keys")}
-		failures.keep(query, nil, failure, until)
+		failures.keep(query, failures.asking(), nil, failure, until)
 		Expect(failure.refused).Should(Equal(time.Second))
 
 		refused, _ := failures.lookup(query)
@@ -1318,7 +1454,7 @@ var _ = Describe("The cache of resolution failures", func() {
 
 		// the next failure of the query follows it in the query's own row
 		next := &resolutionFailure{err: errors.New("no keys")}
-		failures.keep(query, failure, next, until)
+		failures.keep(query, failures.asking(), failure, next, until)
 		Expect(next.refused).Should(Equal(2 * time.Second))
 
 		// when the refusal of the lookup is over, the cache remembers the failure and refuses nothing
@@ -1336,7 +1472,7 @@ var _ = Describe("The cache of resolution failures", func() {
 
 			Expect(failures.holdsNone(failureOfUpstreams)).Should(BeTrue())
 
-			failures.keep(key, nil, &resolutionFailure{err: errors.New("no reply")}, time.Time{})
+			failures.keep(key, failures.asking(), nil, &resolutionFailure{err: errors.New("no reply")}, time.Time{})
 			Expect(failures.holdsNone(failureOfUpstreams)).Should(BeFalse())
 			Expect(failures.holdsNone(failureOfValidation)).Should(BeTrue())
 

@@ -125,7 +125,7 @@ func (r *DNSSECResolver) Resolve(ctx context.Context, request *model.Request) (*
 		q.subnet = upstreamOption(&r.failures.ecs, request)
 	}
 
-	return r.answer(ctx, logger, request, q)
+	return r.answer(ctx, logger, request, q, r.failures.asking())
 }
 
 // askedQuery is a client's query as this resolver handles it: view is its upstream group,
@@ -154,9 +154,10 @@ func (q *askedQuery) validationKey(request *model.Request) failureID {
 // as its validation leaves it. A reply that fails validation is asked for once more before the
 // client gets SERVFAIL (see askAgain), and what validation says of the second reply stands,
 // whatever that is. A query for which the cache of resolution failures holds a validation
-// failure is refused for a while without being asked (see refused).
+// failure is refused for a while without being asked (see refused). when is what the query
+// takes of that cache before this reply is asked for (see FailureCache.asking).
 func (r *DNSSECResolver) answer(
-	ctx context.Context, logger *logrus.Entry, request *model.Request, q *askedQuery,
+	ctx context.Context, logger *logrus.Entry, request *model.Request, q *askedQuery, when asked,
 ) (*model.Response, error) {
 	validates := r.validator != nil && len(request.Req.Question) > 0
 
@@ -202,10 +203,10 @@ func (r *DNSSECResolver) answer(
 
 		switch result {
 		case dnssec.ValidationResultBogus:
-			return r.failed(validationCtx, logger, request, q, verdict)
+			return r.failed(validationCtx, logger, request, q, when, verdict)
 
 		case dnssec.ValidationResultSecure:
-			r.validated(request, q)
+			r.validated(request, q, when)
 
 			// Valid DNSSEC - set AD flag. The server clears it again for clients that asked for
 			// neither DO nor AD, per RFC 6840 §5.8 (see clientQuery.normalizeResponse).
@@ -214,7 +215,7 @@ func (r *DNSSECResolver) answer(
 				request.Req.Question[0].Name)
 
 		case dnssec.ValidationResultInsecure, dnssec.ValidationResultIndeterminate:
-			r.validated(request, q)
+			r.validated(request, q, when)
 
 			// No DNSSEC, or no trust anchor above the name - clear AD flag
 			response.Res.AuthenticatedData = false
@@ -227,7 +228,8 @@ func (r *DNSSECResolver) answer(
 }
 
 // failed returns what the client gets for request, the query q, when verdict says that the reply
-// to it failed validation. ctx is the context that the reply was validated in. A first reply is
+// to it failed validation. ctx is the context that the reply was validated in, and when what the
+// query took of the cache of failures before that reply was asked for. A first reply is
 // asked for once more, and what its validation leaves of the second reply is what the client gets
 // (see askAgain). Otherwise the client gets the SERVFAIL that tells of the failure: when the
 // reply is the second, and when no second reply comes. The query has then failed twice, and goes
@@ -254,11 +256,12 @@ func (r *DNSSECResolver) answer(
 // that. With any other verdict the query goes to the cache as one that failed twice does: the
 // threshold of two (RFC 4035 §4.7) is for replies that are asked for again.
 //
-// Nothing is kept of a validation that began before the cache was emptied (see
-// FailureCache.Clear): a flush is for everything that is kept, and so for what its verdict may
-// rest on. No later query is refused for what it found.
+// Nothing is kept for a reply that was asked for before the cache was emptied (see
+// FailureCache.asking), and so nothing of a validation that began before: a flush is for
+// everything that is kept, and so for what a verdict may rest on.
 func (r *DNSSECResolver) failed(
-	ctx context.Context, logger *logrus.Entry, request *model.Request, q *askedQuery, verdict dnssec.Verdict,
+	ctx context.Context, logger *logrus.Entry, request *model.Request, q *askedQuery, when asked,
+	verdict dnssec.Verdict,
 ) (*model.Response, error) {
 	name := request.Req.Question[0].Name
 	failure := createServFailResponseDNSSEC(request, verdict.EDE, "DNSSEC validation failed: "+verdict.Text)
@@ -276,9 +279,7 @@ func (r *DNSSECResolver) failed(
 	}
 
 	if !verdict.RanOut && (!verdict.NoReply || !verdict.Until.IsZero()) {
-		r.validator.UnlessCleared(verdict, func() {
-			r.failures.keep(q.validationKey(request), q.last, newResolutionFailure(request, failure, nil), verdict.Until)
-		})
+		r.failures.keep(q.validationKey(request), when, q.last, newResolutionFailure(request, failure, nil), verdict.Until)
 	}
 
 	// Invalid DNSSEC, or validation that could not be completed - return SERVFAIL
@@ -306,10 +307,11 @@ func (r *DNSSECResolver) refused(request *model.Request, q *askedQuery) *resolut
 
 // validated ends the row of failures of q, the query of request, with a reply that validation
 // did not refuse (see FailureCache.resolved): also a failure that came while it was asked. The
-// cache is touched only if it holds a validation failure at all.
-func (r *DNSSECResolver) validated(request *model.Request, q *askedQuery) {
+// cache is touched only if it holds a validation failure at all. when is what the query took of
+// the cache before that reply was asked for.
+func (r *DNSSECResolver) validated(request *model.Request, q *askedQuery, when asked) {
 	if !r.failures.holdsNone(failureOfValidation) {
-		r.failures.resolved(q.validationKey(request))
+		r.failures.resolved(q.validationKey(request), when)
 	}
 }
 
@@ -338,7 +340,7 @@ func (r *DNSSECResolver) askAgain(
 	again := *request
 	again.AskedAgain = true
 
-	return r.answer(dnssec.Again(ctx), logger, &again, q)
+	return r.answer(dnssec.Again(ctx), logger, &again, q, r.failures.asking())
 }
 
 // markAuthentic sets the AD flag of msg, a reply that validation found Secure, removes from it

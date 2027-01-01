@@ -1293,7 +1293,8 @@ synchronized through [Redis](#redis). A flush of the cache ([`/api/cache/flush`]
 removes them with the answers, and with them what [DNSSEC validation](#dnssec-validation) has found about the zones,
 on the instance that is asked and on the instances that share its cache of answers through Redis; an instance with the
 cache of answers off shares none, and is flushed only when it is asked itself. After a flush the DS and DNSKEY records
-of each zone are looked up once more.
+of each zone are looked up once more. A query or a lookup that was asked before a flush leaves nothing after it: its
+failure is not kept, and its answer ends no kept failure.
 
 ## Redis
 

@@ -62,7 +62,8 @@ const (
 // and a validation failure. A query that matches an entry is answered with the failure again,
 // and nothing is sent for it, for the time of refusalAfter, or of the kept failure that its own
 // rests on (see keep); the entry stays for failureMemory after that. It is not the cache of
-// answers, and none of that cache's settings is about it.
+// answers, and none of that cache's settings is about it. A query that was asked before the
+// cache was emptied leaves nothing in it (see asking).
 type FailureCache struct {
 	// entries has a cache of failureCacheSize for each kind: failures of the upstreams, which a
 	// client can cause in any number, do not push out validation failures (RFC 4035 §4.7)
@@ -76,6 +77,16 @@ type FailureCache struct {
 	// validator is the validator of the DNSSEC resolver, if that validates: what it knows of the
 	// zones is what validation failures came of, and is emptied with them (see Clear)
 	validator atomic.Pointer[dnssec.Validator]
+	// flushing is held by Clear, and shared by what changes an entry for a query (see keep,
+	// resolved). flushes counts the calls of Clear that have ended, from one on.
+	flushing sync.RWMutex
+	flushes  atomic.Uint64
+}
+
+// asked says when a query was asked, as the cache counts: after how many flushes (see
+// FailureCache.asking). The zero value is of no time: nothing is kept for it.
+type asked struct {
+	flushes uint64
 }
 
 // failureEntries holds the failures of one kind, failureCacheSize of them at most: of more, the
@@ -180,7 +191,7 @@ func (e *failureEntries) over() bool {
 func NewFailureCache(cfg config.Caching, ecsCfg config.ECS) *FailureCache {
 	first := cfg.CacheTimeFailure.ToDuration()
 
-	return &FailureCache{
+	c := &FailureCache{
 		entries: map[failureKind]*failureEntries{
 			failureOfUpstreams:  newFailureEntries(),
 			failureOfValidation: newFailureEntries(),
@@ -190,6 +201,17 @@ func NewFailureCache(cfg config.Caching, ecsCfg config.ECS) *FailureCache {
 		longest: max(first, failureMemory),
 		ecs:     ecsCfg,
 	}
+	c.flushes.Store(1)
+
+	return c
+}
+
+// asking returns what a query takes of the cache before it is asked, and hands back with what
+// it ends with (see keep, resolved). A query that was asked before the end of a flush leaves
+// nothing in the cache after it, of whatever kind its failure is: a failure says how things
+// were when its query was asked, and a flush is the order to ask again.
+func (c *FailureCache) asking() asked {
+	return asked{flushes: c.flushes.Load()}
 }
 
 // holdsNone says that no failure of kind is kept: no query needs its key then
@@ -218,8 +240,10 @@ func (c *FailureCache) lookup(key failureID) (refused, last *resolutionFailure) 
 }
 
 // keep puts failure into the cache for the query that key names, for the time that refusalAfter
-// gives and failureMemory beyond that. last is what lookup returned when the query was asked.
-// The name of the entry is a copy: that of a query may be a part of a longer text.
+// gives and failureMemory beyond that. when is what the query took before it was asked (see
+// asking): nothing is kept for a query from before the last flush. last is what lookup returned
+// when the query was asked. The name of the entry is a copy: that of a query may be a part of a
+// longer text.
 //
 // What the cache holds for the query now says which failure this one is: the one after last if
 // that is still held, and a first one if nothing is, as an answer (see resolved), a flush or the
@@ -228,8 +252,15 @@ func (c *FailureCache) lookup(key failureID) (refused, last *resolutionFailure) 
 // A failure that rests on another one that is kept has no time of its own: until is the time at
 // which the refusal of that one ends (see refusedUntil), and this query is refused until then.
 // It is the zero time for any other failure.
-func (c *FailureCache) keep(key failureID, last, failure *resolutionFailure, until time.Time) {
+func (c *FailureCache) keep(key failureID, when asked, last, failure *resolutionFailure, until time.Time) {
 	if key.none() {
+		return
+	}
+
+	c.flushing.RLock()
+	defer c.flushing.RUnlock()
+
+	if when.flushes != c.flushes.Load() {
 		return
 	}
 
@@ -285,21 +316,28 @@ func (c *FailureCache) refusalAfter(last *resolutionFailure) time.Duration {
 
 // resolved ends the row of failures of the query that key names: it has an answer. What is kept
 // for it goes, also a failure that came while this query was asked: with a useful response it
-// "is not considered a resolution failure" (RFC 9520 §2). Its next failure is a first one.
-func (c *FailureCache) resolved(key failureID) {
-	if !key.none() {
+// "is not considered a resolution failure" (RFC 9520 §2). Its next failure is a first one. when
+// is what the query took before it was asked (see asking): one from before the last flush ends
+// nothing.
+func (c *FailureCache) resolved(key failureID, when asked) {
+	c.flushing.RLock()
+	defer c.flushing.RUnlock()
+
+	if !key.none() && when.flushes == c.flushes.Load() {
 		c.entries[key.kind].Remove(key)
 	}
 }
 
-// Clear empties the cache, of every kind of failure: a flush of the cache of answers is one of
-// everything that is kept, so that the next query for a name is asked (see NewCachingResolver).
-// What a failure may rest on goes before it: the failures of the lookups, then what the
-// validator knows of the zones, then the failures of the queries. Left for later, the failure
-// of a lookup or the status of a zone whose keys failed would fail the next query for each name
-// of the zone again, and that failure would be kept. A validation that began before the
-// validator was emptied keeps nothing (see dnssec.Validator.UnlessCleared).
+// Clear empties the cache, of every kind of failure, and with it what the validator knows of
+// the zones, which validation failures came of: a flush of the cache of answers is one of
+// everything that is kept, so that the next query for a name is asked, and the next lookup for
+// a zone made (see NewCachingResolver). Nothing is kept or ended meanwhile, and the count moves
+// last: what a query that was asked before the end of it ends with leaves nothing (see asking).
+// So no failure that is kept after a flush rests on what was kept, known or asked before it.
 func (c *FailureCache) Clear() {
+	c.flushing.Lock()
+	defer c.flushing.Unlock()
+
 	c.entries[failureOfLookups].Clear()
 
 	if validator := c.validator.Load(); validator != nil {
@@ -308,6 +346,8 @@ func (c *FailureCache) Clear() {
 
 	c.entries[failureOfValidation].Clear()
 	c.entries[failureOfUpstreams].Clear()
+
+	c.flushes.Add(1)
 }
 
 // resolutionFailure is a failure as the cache keeps it: reply is what the client of its query
@@ -627,13 +667,16 @@ func (r *FailureCacheResolver) LogConfig(logger *logrus.Entry) {
 
 // Resolve answers request with the failure that the cache keeps for its query, and otherwise
 // with what the next resolver returns, which it keeps if it is a failure (RFC 9520 §2). Not
-// kept: a query that was given up before it was resolved.
+// kept: a query that was given up before it was resolved, and one that was asked before the
+// cache was emptied (see FailureCache.asking).
 func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	var (
 		key   failureID
 		keyed bool
 		last  *resolutionFailure
 	)
+
+	when := r.failures.asking()
 
 	if !r.failures.holdsNone(r.kind) {
 		var refused *resolutionFailure
@@ -654,7 +697,7 @@ func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Reque
 				key = r.key(ctx, request)
 			}
 
-			r.failures.resolved(key)
+			r.failures.resolved(key, when)
 		}
 	case errors.Is(err, context.Canceled):
 		// not kept
@@ -663,7 +706,7 @@ func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Reque
 			key = r.key(ctx, request)
 		}
 
-		r.failures.keep(key, last, newResolutionFailure(request, response, err), time.Time{})
+		r.failures.keep(key, when, last, newResolutionFailure(request, response, err), time.Time{})
 	}
 
 	return response, err

@@ -1113,7 +1113,7 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(asked[dns.TypeDNSKEY]).Should(Equal(3))
 			})
 
-			It("is a first one after the cache of failures was emptied, also for a query that was on its way then", func() {
+			It("is not kept for a reply that was asked for before the cache of failures was emptied, and is a first one after it", func() {
 				// every reply to the question comes without its RRSIG
 				replies = []*dns.Msg{{Answer: []dns.RR{a}}}
 
@@ -1158,8 +1158,38 @@ var _ = Describe("DNSSECResolver", func() {
 				Eventually(got).Should(Receive(&resp))
 				told(resp)
 
+				// the reply that failed was asked for before the flush: nothing is kept of it
+				Expect(sut.failures.holdsNone(failureOfValidation)).Should(BeTrue())
+
+				// the name is asked again, twice, and its failure follows none
+				told(resolve())
+				Expect(asked[dns.TypeA]).Should(Equal(8))
+
 				failure, _ = kept()
-				Expect(failure.refused).Should(Equal(time.Second), "the third failure follows none")
+				Expect(failure.refused).Should(Equal(time.Second))
+			})
+
+			// What counts is when the reply that failed was asked for: the second one here, after a
+			// flush that came while the first was validated
+			It("is kept for a second reply that was asked for after the cache of failures was emptied", func() {
+				// every reply to the question comes without its RRSIG
+				replies = []*dns.Msg{{Answer: []dns.RR{a}}}
+
+				answer := mockUpstream.ResolveFn
+				mockUpstream.ResolveFn = func(ctx context.Context, req *model.Request) (*model.Response, error) {
+					if req.Req.Question[0].Qtype == dns.TypeDNSKEY && asked[dns.TypeDNSKEY] == 0 {
+						sut.failures.Clear()
+					}
+
+					return answer(ctx, req)
+				}
+
+				told(resolve())
+				Expect(asked[dns.TypeA]).Should(Equal(2))
+
+				failure, _ := kept()
+				Expect(failure).ShouldNot(BeNil())
+				Expect(failure.refused).Should(Equal(time.Second))
 			})
 
 			// The verdict of a validation that began before a flush may rest on what the flush ended,
@@ -1205,31 +1235,6 @@ var _ = Describe("DNSSECResolver", func() {
 				Entry("a reply that fails by itself", false),
 				Entry("a reply that fails by the status of its zone, which is kept as Bogus", true),
 			)
-
-			// A flush empties what a failure may rest on first. The validator is not emptied while the
-			// failure of a query is kept (see dnssec.Validator.UnlessCleared): a flush that has begun
-			// has emptied the failures of the lookups by then, and those of the queries follow.
-			It("is emptied after what it may rest on, the failures of the lookups and what the validator knows", func() {
-				for _, kind := range []failureKind{failureOfLookups, failureOfValidation} {
-					sut.failures.keep(failureKey(kind, "", request.Req, nil), nil,
-						&resolutionFailure{err: errors.New("failed")}, time.Time{})
-				}
-
-				flushed := make(chan struct{})
-
-				sut.validator.UnlessCleared(dnssec.Verdict{}, func() {
-					go func() {
-						sut.failures.Clear()
-						close(flushed)
-					}()
-
-					Eventually(func() bool { return sut.failures.holdsNone(failureOfLookups) }).Should(BeTrue())
-					Consistently(func() bool { return sut.failures.holdsNone(failureOfValidation) }).Should(BeFalse())
-				})
-
-				Eventually(flushed).Should(BeClosed())
-				Expect(sut.failures.holdsNone(failureOfValidation)).Should(BeTrue())
-			})
 
 			// What is the same query to the upstream is the same query here (RFC 9520 section 3.2: no
 			// "corresponding outgoing queries" for a query that matches a kept failure)
@@ -1614,7 +1619,7 @@ var _ = Describe("DNSSECResolver", func() {
 					for _, until := range []time.Time{{}, time.Now().Add(time.Minute / 2)} {
 						verdict.Until = until
 
-						resp, err := sut.failed(ctx, logger, request, new(askedQuery), verdict)
+						resp, err := sut.failed(ctx, logger, request, new(askedQuery), sut.failures.asking(), verdict)
 						Expect(err).Should(Succeed())
 						told(resp)
 
@@ -1680,6 +1685,34 @@ var _ = Describe("DNSSECResolver", func() {
 				sut.failures.Clear()
 
 				// another name of the zone, of which no validation failure was kept
+				request = &model.Request{Req: util.NewMsgWithQuestion("www.example.com.", A)}
+
+				Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 2}))
+			})
+
+			// A flush is the order to look the keys up again. A lookup that was on its way then says
+			// how things were before it: its failure is not kept, as that of its query is not.
+			It("makes a lookup again that was on its way when the cache of failures was emptied, and failed after that", func() {
+				other := newRR("www.example.com. 300 IN A 192.0.2.2")
+				replies = []*dns.Msg{{Answer: signed(a)}, {Answer: signed(other)}}
+				keys = []*dns.Msg{nil, {Answer: signed(key)}}
+
+				// the cache is emptied while the upstream is asked for the keys, and gives no reply
+				answer := mockUpstream.ResolveFn
+				mockUpstream.ResolveFn = func(ctx context.Context, req *model.Request) (*model.Response, error) {
+					if req.Req.Question[0].Qtype == dns.TypeDNSKEY && asked[dns.TypeDNSKEY] == 0 {
+						sut.failures.Clear()
+					}
+
+					return answer(ctx, req)
+				}
+
+				Expect(told(resolve()).InfoCode).Should(Equal(dns.ExtendedErrorCodeNoReachableAuthority))
+				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 1, dns.TypeDNSKEY: 1}))
+				Expect(keptFailures(sut.failures)).Should(BeZero())
+
+				// another name of the zone: the keys are asked for again, and come
 				request = &model.Request{Req: util.NewMsgWithQuestion("www.example.com.", A)}
 
 				Expect(resolve().Res.AuthenticatedData).Should(BeTrue())
@@ -2016,7 +2049,7 @@ var _ = Describe("DNSSECResolver", func() {
 					validates := func() *askedQuery {
 						q := new(askedQuery)
 
-						resp, err := sut.answer(ctx, logger, request, q)
+						resp, err := sut.answer(ctx, logger, request, q, sut.failures.asking())
 						Expect(err).Should(Succeed())
 						Expect(resp.Res.Rcode).Should(Equal(dns.RcodeSuccess))
 
@@ -2122,7 +2155,7 @@ var _ = Describe("DNSSECResolver", func() {
 				replies = []*dns.Msg{{Answer: signed(a)}}
 				valid := new(askedQuery)
 
-				resp, err := sut.answer(ctx, logger, request, valid)
+				resp, err := sut.answer(ctx, logger, request, valid, sut.failures.asking())
 				Expect(err).Should(Succeed())
 				Expect(resp.Res.AuthenticatedData).Should(BeTrue())
 				Expect(valid.keyed).Should(BeFalse())
@@ -2131,7 +2164,7 @@ var _ = Describe("DNSSECResolver", func() {
 				replies = []*dns.Msg{{Answer: []dns.RR{a}}}
 				failing := new(askedQuery)
 
-				resp, err = sut.answer(ctx, logger, request, failing)
+				resp, err = sut.answer(ctx, logger, request, failing, sut.failures.asking())
 				Expect(err).Should(Succeed())
 				told(resp)
 				Expect(failing.keyed).Should(BeTrue())
@@ -2142,7 +2175,7 @@ var _ = Describe("DNSSECResolver", func() {
 				// While the cache holds an entry, a query is looked up by its key
 				next := new(askedQuery)
 
-				resp, err = sut.answer(ctx, logger, request, next)
+				resp, err = sut.answer(ctx, logger, request, next, sut.failures.asking())
 				Expect(err).Should(Succeed())
 				told(resp)
 				Expect(next.key).Should(Equal(failing.key))

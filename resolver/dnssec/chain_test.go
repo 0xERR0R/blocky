@@ -1563,18 +1563,10 @@ var _ = Describe("Chain of trust validation", func() {
 			Expect(v.cachedZoneStatus(ctx, c.child)).Should(BeNil())
 			Expect(v.cachedZoneStatus(ctx, c.parent)).Should(BeNil())
 
-			// nor does its caller keep anything for its verdict
-			kept := 0
-			v.UnlessCleared(verdict, func() { kept++ })
-			Expect(kept).Should(BeZero())
-
 			verdict = v.Validate(ctx, answer, question)
 			Expect(verdict.Result).Should(Equal(ValidationResultSecure))
 			Expect(v.cachedZoneStatus(ctx, c.child)).ShouldNot(BeNil())
 			Expect(v.cachedZoneStatus(ctx, c.parent)).ShouldNot(BeNil())
-
-			v.UnlessCleared(verdict, func() { kept++ })
-			Expect(kept).Should(Equal(1))
 		})
 
 		It("a DS RRset that the zone at its owner name signs is not authentic", func() {
