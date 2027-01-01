@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"os"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -22,8 +23,12 @@ var _ = Describe("Exit on unhealthy", Label("e2e"), func() {
 			"    default:",
 			"      - 192.0.2.1",
 		)
+		Expect(os.Chmod(confFile, modeWorldReadable)).Should(Succeed())
 
 		req := buildBlockyContainerRequest(confFile)
+		// Docker can't copy files into a container with a read-only root filesystem,
+		// so the config is mounted instead.
+		req.Files = nil
 		req.Env = map[string]string{"BLOCKY_EXIT_ON_UNHEALTHY": "2"}
 
 		baseConfigModifier := req.ConfigModifier
@@ -37,6 +42,7 @@ var _ = Describe("Exit on unhealthy", Label("e2e"), func() {
 		baseHostConfigModifier := req.HostConfigModifier
 		req.HostConfigModifier = func(hc *container.HostConfig) {
 			baseHostConfigModifier(hc)
+			hc.Binds = append(hc.Binds, confFile+":/app/config.yml:ro")
 			hc.ReadonlyRootfs = true
 			hc.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyUnlessStopped}
 		}
