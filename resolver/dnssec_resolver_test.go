@@ -1719,9 +1719,10 @@ var _ = Describe("DNSSECResolver", func() {
 				Expect(asked).Should(Equal(map[uint16]int{dns.TypeA: 2, dns.TypeDNSKEY: 2}))
 			})
 
-			// What a flush ends is what was asked before it. A lookup that is made after it was asked
-			// after it, also by the validation of a reply from before: its failure says how things
-			// are now, and is kept as that of any lookup. That of the query is not: its reply is old.
+			// What a flush ends is the failures of what was asked before it. A lookup that is made after
+			// it was asked after it, also by the validation of a reply from before: its failure says how
+			// things are now, and is kept as that of any lookup. That of the query is not: its reply is
+			// old.
 			It("keeps the failure of a lookup that is made after the cache of failures was emptied, for a reply from before that", func() {
 				other := newRR("www.example.com. 300 IN A 192.0.2.2")
 				replies = []*dns.Msg{{Answer: signed(a)}, {Answer: signed(other)}}

@@ -829,7 +829,7 @@ func incompleteReply(query, reply *dns.Msg) string {
 }
 
 // exchange sends msg to the upstream at upstreamURL, padded if the transport is encrypted. What
-// came for it is returned as it came: isReplyTo is asked of that, before takenFor takes a record out.
+// came for it is returned as it came: isCompleteReplyTo is asked of that, before takenFor takes a record out.
 func (r *UpstreamResolver) exchange(
 	ctx context.Context, msg *dns.Msg, upstreamURL string,
 ) (*dns.Msg, time.Duration, error) {

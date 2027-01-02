@@ -62,8 +62,8 @@ const (
 // and a validation failure. A query that matches an entry is answered with the failure again,
 // and nothing is sent for it, for the time of refusalAfter, or of the kept failure that its own
 // rests on (see keep); the entry stays for failureMemory after that. It is not the cache of
-// answers, and none of that cache's settings is about it. A query that was asked before the
-// cache was emptied leaves nothing in it (see asking).
+// answers, and none of that cache's settings is about it. No failure of a query that was asked
+// before the cache was emptied is kept in it (see asking).
 type FailureCache struct {
 	// entries has a cache of failureCacheSize for each kind: failures of the upstreams, which a
 	// client can cause in any number, do not push out validation failures (RFC 4035 §4.7)
@@ -198,10 +198,10 @@ func NewFailureCache(cfg config.Caching, ecsCfg config.ECS) *FailureCache {
 	return c
 }
 
-// asking returns what a query takes of the cache before it is asked, and hands back with what
-// the failure that it ends with (see keep). A query that was asked before the end of a flush leaves
-// no failure in the cache after it, of whatever kind that is: a failure says how things
-// were when its query was asked, and a flush is the order to ask again.
+// asking returns what a query takes of the cache before it is asked, and hands back with the
+// failure that it ends with (see keep). A query that was asked before the end of a flush leaves
+// no failure in the cache after it, of whatever kind that is: a failure says how things were
+// when its query was asked, and a flush is the order to ask again.
 func (c *FailureCache) asking() asked {
 	return asked{flushes: c.flushes.Load()}
 }
@@ -319,9 +319,9 @@ func (c *FailureCache) resolved(key failureID) {
 // Clear empties the cache, of every kind of failure, and with it what the validator knows of
 // the zones, which validation failures came of: a flush of the cache of answers is one of
 // everything that is kept, so that the next query for a name is asked, and the next lookup for
-// a zone made (see NewCachingResolver). Nothing is kept or ended meanwhile, and the count moves
-// last: what a query that was asked before the end of it ends with leaves nothing (see asking).
-// So no failure that is kept after a flush rests on what was kept, known or asked before it.
+// a zone made (see NewCachingResolver). Nothing is kept meanwhile, and the count moves last: no
+// failure of a query that was asked before the end of it is kept (see asking). So no failure
+// that is kept after a flush rests on what was kept, known or asked before it.
 func (c *FailureCache) Clear() {
 	c.flushing.Lock()
 	defer c.flushing.Unlock()

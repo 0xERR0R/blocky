@@ -1476,8 +1476,8 @@ var _ = Describe("The cache of resolution failures", func() {
 			Expect(refused).ShouldNot(BeNil())
 		})
 
-	// One rule for every kind of failure, and for both ends of a query (see asking): a failure says
-	// how things were when its query was asked, and a flush is the order to ask again
+	// One rule for every kind of failure (see asking): a failure says how things were when its
+	// query was asked, and a flush is the order to ask again
 	It("keeps nothing of a query that was asked before it was emptied, whatever the kind of failure",
 		func() {
 			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
