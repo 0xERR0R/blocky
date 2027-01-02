@@ -77,8 +77,8 @@ type FailureCache struct {
 	// validator is the validator of the DNSSEC resolver, if that validates: what it knows of the
 	// zones is what validation failures came of, and is emptied with them (see Clear)
 	validator atomic.Pointer[dnssec.Validator]
-	// flushing is held by Clear, and shared by what changes an entry for a query (see keep,
-	// resolved). flushes counts the calls of Clear that have ended, from one on.
+	// flushing is held by Clear, and shared by what keeps a failure (see keep). flushes counts the
+	// calls of Clear that have ended, from one on.
 	flushing sync.RWMutex
 	flushes  atomic.Uint64
 }
@@ -207,8 +207,8 @@ func NewFailureCache(cfg config.Caching, ecsCfg config.ECS) *FailureCache {
 }
 
 // asking returns what a query takes of the cache before it is asked, and hands back with what
-// it ends with (see keep, resolved). A query that was asked before the end of a flush leaves
-// nothing in the cache after it, of whatever kind its failure is: a failure says how things
+// the failure that it ends with (see keep). A query that was asked before the end of a flush leaves
+// no failure in the cache after it, of whatever kind that is: a failure says how things
 // were when its query was asked, and a flush is the order to ask again.
 func (c *FailureCache) asking() asked {
 	return asked{flushes: c.flushes.Load()}
@@ -316,14 +316,10 @@ func (c *FailureCache) refusalAfter(last *resolutionFailure) time.Duration {
 
 // resolved ends the row of failures of the query that key names: it has an answer. What is kept
 // for it goes, also a failure that came while this query was asked: with a useful response it
-// "is not considered a resolution failure" (RFC 9520 §2). Its next failure is a first one. when
-// is what the query took before it was asked (see asking): one from before the last flush ends
-// nothing.
-func (c *FailureCache) resolved(key failureID, when asked) {
-	c.flushing.RLock()
-	defer c.flushing.RUnlock()
-
-	if !key.none() && when.flushes == c.flushes.Load() {
+// "is not considered a resolution failure" (RFC 9520 §2). Its next failure is a first one. That is
+// so for an answer from before a flush too: what it ends is asked again.
+func (c *FailureCache) resolved(key failureID) {
+	if !key.none() {
 		c.entries[key.kind].Remove(key)
 	}
 }
@@ -708,7 +704,7 @@ func (r *FailureCacheResolver) Resolve(ctx context.Context, request *model.Reque
 				key = r.key(ctx, request)
 			}
 
-			r.failures.resolved(key, when)
+			r.failures.resolved(key)
 		}
 	case errors.Is(err, context.Canceled):
 		// not kept

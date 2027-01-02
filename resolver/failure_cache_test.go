@@ -547,9 +547,9 @@ var _ = Describe("A resolution failure", func() {
 		Entry("a DS or DNSKEY lookup of the validator", failureOfLookups),
 	)
 
-	// A query leaves nothing of either end after a flush: its answer does not end a failure that
-	// was kept after the flush, as its failure is not kept
-	It("is not ended by the answer to a query that was on its way when the cache was emptied", func(ctx context.Context) {
+	// With a useful response it "is not considered a resolution failure" (RFC 9520 §2), also if that
+	// was on its way when the cache was emptied: the query is asked again
+	It("is ended by the answer to a query that was on its way when the cache was emptied", func(ctx context.Context) {
 		var calls atomic.Int32
 
 		asking, answered := make(chan struct{}), make(chan struct{})
@@ -586,8 +586,7 @@ var _ = Describe("A resolution failure", func() {
 		close(answered)
 		Eventually(answer).Should(Receive(Succeed()))
 
-		refused, _ := failures.lookup(keyOf(false))
-		Expect(refused).ShouldNot(BeNil())
+		Expect(keptFailures(failures)).Should(BeZero())
 	})
 
 	// Two requests for one query are asked at the same time, and one fails while the other is
@@ -1471,7 +1470,7 @@ var _ = Describe("The cache of resolution failures", func() {
 
 	// One rule for every kind of failure, and for both ends of a query (see asking): a failure says
 	// how things were when its query was asked, and a flush is the order to ask again
-	It("keeps nothing of a query that was asked before it was emptied, and ends nothing for it, whatever the kind of failure",
+	It("keeps nothing of a query that was asked before it was emptied, whatever the kind of failure",
 		func() {
 			failures := NewFailureCache(config.Caching{CacheTimeFailure: config.Duration(time.Second)}, config.ECS{})
 			failure := &resolutionFailure{err: errors.New("no reply")}
@@ -1489,15 +1488,13 @@ var _ = Describe("The cache of resolution failures", func() {
 				failures.keep(key, before, nil, failure, time.Time{})
 				Expect(failures.holdsNone(kind)).Should(BeTrue())
 
-				// the failure of a query that was asked after the flush is kept, and the answer to one
-				// from before it does not end it
+				// the failure of a query that was asked after the flush is kept, until an answer ends it
 				failures.keep(key, failures.asking(), nil, failure, time.Time{})
-				failures.resolved(key, before)
 
 				refused, _ := failures.lookup(key)
 				Expect(refused).Should(BeIdenticalTo(failure))
 
-				failures.resolved(key, failures.asking())
+				failures.resolved(key)
 				Expect(failures.entries[kind].held.Len()).Should(BeZero())
 			}
 		})

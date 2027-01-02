@@ -209,7 +209,7 @@ func (r *DNSSECResolver) answer(
 			return r.failed(validationCtx, logger, request, q, when, verdict)
 
 		case dnssec.ValidationResultSecure:
-			r.validated(request, q, when)
+			r.validated(request, q)
 
 			// Valid DNSSEC - set AD flag. The server clears it again for clients that asked for
 			// neither DO nor AD, per RFC 6840 §5.8 (see clientQuery.normalizeResponse).
@@ -218,7 +218,7 @@ func (r *DNSSECResolver) answer(
 				request.Req.Question[0].Name)
 
 		case dnssec.ValidationResultInsecure, dnssec.ValidationResultIndeterminate:
-			r.validated(request, q, when)
+			r.validated(request, q)
 
 			// No DNSSEC, or no trust anchor above the name - clear AD flag
 			response.Res.AuthenticatedData = false
@@ -310,11 +310,10 @@ func (r *DNSSECResolver) refused(request *model.Request, q *askedQuery) *resolut
 
 // validated ends the row of failures of q, the query of request, with a reply that validation
 // did not refuse (see FailureCache.resolved): also a failure that came while it was asked. The
-// cache is touched only if it holds a validation failure at all. when is what the query took of
-// the cache before that reply was asked for.
-func (r *DNSSECResolver) validated(request *model.Request, q *askedQuery, when asked) {
+// cache is touched only if it holds a validation failure at all.
+func (r *DNSSECResolver) validated(request *model.Request, q *askedQuery) {
 	if !r.failures.holdsNone(failureOfValidation) && !r.conditional.mapsForClient(request) {
-		r.failures.resolved(q.validationKey(request), when)
+		r.failures.resolved(q.validationKey(request))
 	}
 }
 
