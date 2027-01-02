@@ -48,6 +48,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/0xERR0R/blocky/cache"
@@ -106,6 +107,9 @@ func unsupported(format string, args ...any) *extendedError {
 // Resolver is the interface for DNS resolution (minimal interface to avoid import cycles)
 type Resolver interface {
 	Resolve(ctx context.Context, request *model.Request) (*model.Response, error)
+	// KeptUntil returns the time until which the resolver keeps the failure of the query of
+	// request, and gives it again without asking (RFC 9520 §3.2): the zero time if it keeps none
+	KeptUntil(ctx context.Context, request *model.Request) time.Time
 }
 
 // ValidationResult represents the result of DNSSEC validation. The results are ordered from worst
@@ -132,6 +136,8 @@ type Validator struct {
 	logger                *logrus.Entry
 	upstream              Resolver // Used to query for DNSKEY and DS records
 	validationCache       cache.ExpiringCache[zoneStatus]
+	clearing              sync.RWMutex // Held by Clear, and shared by what stores the status of a zone
+	clears                uint64       // The calls of Clear so far
 	cacheExpiration       time.Duration
 	maxChainDepth         uint // Maximum number of zones in a chain of trust below its trust anchor
 	maxNSEC3Iterations    uint // Maximum NSEC3 iterations (RFC 5155 §10.3)
@@ -251,8 +257,14 @@ func NewValidator(
 // resolver returned an error, timed out or answered with a failure reply, such as SERVFAIL or
 // REFUSED, after its own tries, for the first try of the lookup or for its second (see lookup).
 // Whatever the verdict rests on, the same
-// question asked again makes that lookup again and waits for it again: a reply that is Bogus
-// with it is not asked for again.
+// question asked again meets the kept failure of that lookup: a reply that is Bogus with it is
+// not asked for again.
+//
+// Until says until when a Bogus reply stays so for what its validation met that is kept: such a
+// lookup, whose failure the upstream resolver keeps (see Resolver), or a zone that the cache
+// holds as Bogus (see cachedZoneStatus). It is the first end of these, and the zero time if the
+// validation met none, or a lookup without reply whose failure is not kept. It is what the
+// validation met, whichever of the things that are wrong with the reply EDE and Text tell of.
 type Verdict struct {
 	Result    ValidationResult
 	EDE       uint16    // The INFO-CODE, one of dns.ExtendedErrorCode*
@@ -260,6 +272,7 @@ type Verdict struct {
 	Lifetimes Lifetimes // Of the RRsets of the answer and authority sections
 	RanOut    bool      // The validation ran out of a budget
 	NoReply   bool      // A DS or DNSKEY lookup of the validation got no reply
+	Until     time.Time // What the validation of a Bogus reply met is kept until then
 }
 
 // newVerdict returns the verdict for a reply with the status result. err is why it is Bogus, if
@@ -327,6 +340,7 @@ func (v *Validator) verdict(ctx context.Context, response *dns.Msg, question dns
 	// Initialize query budget for this validation request (DoS protection); every sub-query of
 	// the validation draws from it
 	ctx = v.withBudget(ctx)
+	budgetFrom(ctx).clears = v.clearsSoFar()
 
 	verdict := v.responseStatus(ctx, response, question)
 
@@ -344,6 +358,10 @@ func (v *Validator) verdict(ctx context.Context, response *dns.Msg, question dns
 
 	verdict.RanOut = verdict.Result == ValidationResultBogus && b.overdrawn()
 	verdict.NoReply = b.unanswered()
+
+	if verdict.Result == ValidationResultBogus {
+		verdict.Until = b.keptUntil()
+	}
 
 	v.recordMetrics(start, verdict.Result)
 

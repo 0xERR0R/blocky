@@ -55,6 +55,37 @@ var _ = Describe("CachingConfig", func() {
 		})
 	})
 
+	Describe("validate", func() {
+		DescribeTable("keeps a time for a failed query that is within 1s and 5m",
+			func(configured time.Duration) {
+				cfg.CacheTimeFailure = Duration(configured)
+
+				Expect(cfg.validate(logger)).Should(Succeed())
+
+				Expect(cfg.CacheTimeFailure).Should(Equal(Duration(configured)))
+				Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring("cacheTimeFailure")))
+			},
+			Entry("1s, the least", time.Second),
+			Entry("30s", 30*time.Second),
+			Entry("5m, the most", 5*time.Minute),
+		)
+
+		DescribeTable("sets a time for a failed query that is not valid to the default, with a warning",
+			func(configured time.Duration) {
+				cfg.CacheTimeFailure = Duration(configured)
+
+				Expect(cfg.validate(logger)).Should(Succeed())
+
+				Expect(cfg.CacheTimeFailure).Should(Equal(Duration(time.Second)))
+				Expect(hook.Messages).Should(ContainElement(ContainSubstring("caching.cacheTimeFailure is not between 1 second and 5 minutes")))
+			},
+			Entry("0, which turns nothing off", time.Duration(0)),
+			Entry("-1", -time.Minute),
+			Entry("less than a second", 500*time.Millisecond),
+			Entry("more than five minutes", time.Hour),
+		)
+	})
+
 	Describe("LogConfig", func() {
 		When("prefetching is enabled", func() {
 			BeforeEach(func() {
@@ -144,7 +175,7 @@ var _ = Describe("CachingConfig", func() {
 				compiled, err := cfg.CompileExclude()
 				Expect(err).Should(Succeed())
 				Expect(compiled).Should(HaveLen(len(exclude)))
-				Expect(cfg.validate()).Should(Succeed())
+				Expect(cfg.validate(logger)).Should(Succeed())
 			},
 			Entry("no entries"),
 			Entry("several entries", "/lan$/", `/^.*\.host\.com$/`),
@@ -156,7 +187,7 @@ var _ = Describe("CachingConfig", func() {
 			func(entry, reason string) {
 				cfg.Exclude = []string{"/lan$/", entry}
 
-				Expect(cfg.validate()).Should(MatchError(SatisfyAll(
+				Expect(cfg.validate(logger)).Should(MatchError(SatisfyAll(
 					ContainSubstring("'"+entry+"'"),
 					ContainSubstring(reason),
 				)))
@@ -173,7 +204,7 @@ var _ = Describe("CachingConfig", func() {
 			cfg.Exclude = []string{"/[]/"}
 
 			Expect(cfg.IsEnabled()).Should(BeFalse())
-			Expect(cfg.validate()).Should(HaveOccurred())
+			Expect(cfg.validate(logger)).Should(HaveOccurred())
 		})
 	})
 })

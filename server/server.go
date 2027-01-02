@@ -614,13 +614,17 @@ func createQueryResolver(
 		decorator = nil
 	}
 
+	// One cache of resolution failures: the DNSSEC resolver keeps validation failures in it, the
+	// resolver above the upstreams their failures, and the cache of answers empties it with itself.
+	failures := resolver.NewFailureCache(cfg.Caching, cfg.ECS)
+
 	// cfg.DNSSEC gates the DO bit on prefetch reloads (they bypass the DNSSEC
 	// resolver above the cache).
 	cachingResolver, crErr := resolver.NewCachingResolver(
-		ctx, cfg.Caching, cfg.DNSSEC, cfg.ECS, cfg.Upstreams, upstreamTree, decorator,
+		ctx, cfg.Caching, cfg.DNSSEC, cfg.ECS, cfg.Upstreams, upstreamTree, failures, decorator,
 	)
 	// Pass upstreamTree to DNSSEC resolver so it can query for DNSKEY/DS records
-	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, cfg.ECS, upstreamTree)
+	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, failures, upstreamTree)
 
 	multiErr := multierror.Append(
 		multierror.Prefix(utErr, "upstream tree resolver: "),
@@ -689,6 +693,9 @@ func createQueryResolver(
 		dnssecResolver,
 		cachingResolver,
 		resolver.NewECSResolver(cfg.ECS),
+		// below the cache and the ECS resolver, above every resolver that asks an upstream: a kept
+		// failure stands in for the query that would go out
+		resolver.NewFailureCacheResolver(failures, upstreamTree),
 		condUpstream,
 		resolver.NewSpecialUseDomainNamesResolver(cfg.SUDN),
 		upstreamTree,

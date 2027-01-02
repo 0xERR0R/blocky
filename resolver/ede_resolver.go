@@ -102,6 +102,13 @@ func (r *EDEResolver) addExtraReasoning(res *model.Response) {
 		return
 	}
 
+	// A kept failure reply that is given again keeps its extended errors too. A kept SERVFAIL
+	// also gets "Cached Error" (RFC 8914 §4.14), a kept reply with another RCODE none.
+	kept := isFailure(res) && res.RType == model.ResponseTypeCACHED
+	if kept && res.Res.Rcode != dns.RcodeServerFailure {
+		return
+	}
+
 	edeOption := new(dns.EDNS0_EDE)
 	edeOption.InfoCode = infocode
 	edeOption.ExtraText = truncateText(res.Reason, maxEDETextLength)

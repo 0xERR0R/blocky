@@ -211,7 +211,7 @@ var _ = Describe("ConditionalUpstreamResolver clientMapping", Label("conditional
 			cachingCfg, err := config.WithDefaults[config.Caching]()
 			Expect(err).Should(Succeed())
 
-			caching, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, config.Upstreams{}, nil, nil)
+			caching, err := NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{}, config.Upstreams{}, nil, nil, nil)
 			Expect(err).Should(Succeed())
 
 			chain := Chain(caching, sut, m)
@@ -313,7 +313,7 @@ var _ = Describe("ConditionalUpstreamResolver clientMapping", Label("conditional
 
 			ecsCfg := config.ECS{IPv4Mask: 24}
 
-			caching, err = NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, ecsCfg, upstreamsCfg, tree, nil)
+			caching, err = NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, ecsCfg, upstreamsCfg, tree, nil, nil)
 			Expect(err).Should(Succeed())
 
 			chain := Chain(caching, sut, NewECSResolver(ecsCfg), tree)
@@ -356,6 +356,49 @@ var _ = Describe("ConditionalUpstreamResolver clientMapping", Label("conditional
 		})
 	})
 
+	Describe("below the cache of resolution failures", func() {
+		const client = "192.168.69.1"
+
+		JustBeforeEach(func() {
+			chain := Chain(NewFailureCacheResolver(newFailures(), m), sut, m)
+			sut.ShareClientMapping(chain)
+			first = chain
+		})
+
+		It("doesn't refuse a client's query for a failure of the upstream that others ask", func() {
+			m.ResolveFn = func(_ context.Context, request *Request) (*Response, error) {
+				return &Response{Res: new(dns.Msg).SetRcode(request.Req, dns.RcodeServerFailure), RType: ResponseTypeRESOLVED}, nil
+			}
+
+			Expect(resolve("nas.home.example.", other)).Should(HaveReturnCode(dns.RcodeServerFailure))
+			// refused from the cache of failures
+			Expect(resolve("nas.home.example.", other)).Should(HaveResponseType(ResponseTypeCACHED))
+			m.AssertNumberOfCalls(GinkgoT(), "Resolve", 1)
+
+			Expect(resolve("nas.home.example.", client)).Should(conditional("nas.home.example.", subnetIP))
+		})
+
+		When("the client's upstream fails", func() {
+			var failing *MockUDPUpstreamServer
+
+			BeforeEach(func() {
+				failing = NewMockUDPUpstreamServer().WithAnswerFn(func(request *dns.Msg) *dns.Msg {
+					return new(dns.Msg).SetRcode(request, dns.RcodeServerFailure)
+				})
+				cfg.ClientMapping["192.168.68.0/22"].Upstreams["Home.example"] = []config.Upstream{failing.Start()}
+			})
+
+			It("doesn't refuse the query of others for the failure, nor the client's own next one", func() {
+				Expect(resolve("nas.home.example.", client)).Should(HaveReturnCode(dns.RcodeServerFailure))
+				Expect(resolve("nas.home.example.", other)).Should(fromUpstream("nas.home.example.", ResponseTypeRESOLVED))
+
+				asked := failing.GetCallCount()
+				Expect(resolve("nas.home.example.", client)).Should(HaveReturnCode(dns.RcodeServerFailure))
+				Expect(failing.GetCallCount()).Should(BeNumerically(">", asked))
+			})
+		})
+	})
+
 	Describe("below DNSSEC validation", func() {
 		JustBeforeEach(func() {
 			// the root is signed with another key: every answer of the general upstream is bogus
@@ -363,7 +406,7 @@ var _ = Describe("ConditionalUpstreamResolver clientMapping", Label("conditional
 				Validate:           true,
 				MaxChainDepth:      10,
 				MaxUpstreamQueries: 30,
-			}, config.ECS{}, m)
+			}, newFailures(), m)
 			Expect(err).Should(Succeed())
 
 			chain := Chain(dnssecResolver, sut, m)

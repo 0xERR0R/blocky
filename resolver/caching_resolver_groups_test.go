@@ -98,7 +98,7 @@ var _ = Describe("CachingResolver with upstream groups", func() {
 		below := NewECSResolver(sutECS)
 		below.Next(tree)
 
-		sut, err := NewCachingResolver(ctx, sutConfig, config.DNSSEC{}, sutECS, upstreams, tree, decorator)
+		sut, err := NewCachingResolver(ctx, sutConfig, config.DNSSEC{}, sutECS, upstreams, tree, nil, decorator)
 		Expect(err).Should(Succeed())
 		sut.Next(below)
 

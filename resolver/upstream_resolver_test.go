@@ -325,7 +325,9 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 				Expect(mockUpstream.TCPCallCount()).Should(Equal(1))
 			})
 
-			It("returns the truncated UDP answer when TCP is unreachable", func() {
+			// A truncated reply is one to ignore and ask again for (RFC 2181 §9): what it holds of an
+			// answer is not returned
+			It("returns an error, and not the truncated UDP answer, when TCP is unreachable", func() {
 				mockUpstream := newMockTCPUDPUpstreamServer(
 					func(req *dns.Msg) *dns.Msg {
 						resp := replyWithRR(req, "example.com. 123 IN A 1.2.3.4")
@@ -340,9 +342,8 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 				sut := newUpstreamResolverUnchecked(sutConfig, nil)
 
 				resp, err := sut.Resolve(ctx, newRequest("example.com.", A))
-				Expect(err).Should(Succeed())
-				Expect(resp).Should(BeDNSRecord("example.com.", A, "1.2.3.4"))
-				Expect(resp.Res.Truncated).Should(BeTrue())
+				Expect(err).Should(MatchError(ContainSubstring("UDP response is truncated and TCP fallback failed")))
+				Expect(resp).Should(BeNil())
 
 				Expect(mockUpstream.UDPCallCount()).Should(Equal(1))
 			})
@@ -597,6 +598,79 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 			sutConfig.Timeout = config.Duration(time.Second)
 		})
 
+		// over returns the resolver of an upstream that sends what reply returns over transport
+		over := func(transport string, reply func(request *dns.Msg) *dns.Msg) *UpstreamResolver {
+			switch transport {
+			case "DoT":
+				sutConfig.Upstream = NewMockDoTUpstreamServer().WithAnswerFn(reply).Start()
+				sut := newUpstreamResolverUnchecked(sutConfig, nil)
+				sut.upstreamClient.(*dnsUpstreamClient).tcpClient.TLSConfig.InsecureSkipVerify = true
+				DeferCleanup(sut.upstreamClient.Close)
+
+				return sut
+			case "DoH":
+				sutConfig.Upstream = newTestDOHUpstreamReplying(reply)
+				sut := newUpstreamResolverUnchecked(sutConfig, nil)
+				sut.upstreamClient.(*httpUpstreamClient).client.Transport.(*http.Transport).
+					TLSClientConfig.InsecureSkipVerify = true
+
+				return sut
+			case "DoQ":
+				sutConfig.Upstream = NewMockDoQUpstreamServer().WithReply(reply).Start()
+				sut := newUpstreamResolverUnchecked(sutConfig, nil)
+				sut.upstreamClient.(*quicUpstreamClient).tlsConfig.InsecureSkipVerify = true
+
+				return sut
+			}
+
+			// over UDP, and over TCP then: a message over UDP that is no reply is asked for again
+			sutConfig.Upstream = newMockTCPUDPUpstreamServer(reply, reply).Start()
+
+			return newUpstreamResolverUnchecked(sutConfig, nil)
+		}
+
+		// "When a DNS client receives a reply with TC set, it should ignore that response, and query
+		// again, using a mechanism, such as a TCP connection, that will permit larger replies"
+		// (RFC 2181 §9). Where there is no such mechanism, the upstream has given no reply: what a
+		// truncated one holds is not its answer.
+		DescribeTable("a truncated reply that cannot be asked again for is no reply",
+			func(transport string) {
+				sut := over(transport, replyWith(func(reply *dns.Msg) { reply.Truncated = true }))
+
+				_, err := sut.Resolve(ctx, newRequest("example.com.", A))
+				Expect(err).Should(MatchError(ContainSubstring("sent a truncated reply")))
+			},
+			Entry("over TCP, after a truncated reply over UDP", "UDP"),
+			Entry("over DoT", "DoT"),
+			Entry("over DoH", "DoH"),
+			Entry("over DoQ", "DoQ"),
+		)
+
+		It("over TCP, after no reply over UDP, a truncated reply is no reply", func() {
+			mockUpstream := newMockTCPUDPUpstreamServer(nil, replyWith(func(reply *dns.Msg) { reply.Truncated = true }))
+			sutConfig.Upstream = mockUpstream.StartTCPOnly()
+			sut := newUpstreamResolverUnchecked(sutConfig, nil)
+
+			_, err := sut.Resolve(ctx, newRequest("example.com.", A))
+			Expect(err).Should(MatchError(ContainSubstring("sent a truncated reply")))
+			Expect(mockUpstream.TCPCallCount()).Should(Equal(1))
+		})
+
+		It("keeps the SERVFAIL of the UDP reply when the reply over TCP is truncated", func() {
+			mockUpstream := newMockTCPUDPUpstreamServer(
+				func(request *dns.Msg) *dns.Msg { return new(dns.Msg).SetRcode(request, dns.RcodeServerFailure) },
+				replyWith(func(reply *dns.Msg) { reply.Truncated = true }),
+			)
+			sutConfig.Upstream = mockUpstream.Start()
+			sut := newUpstreamResolverUnchecked(sutConfig, nil)
+
+			response, err := sut.Resolve(ctx, newRequest("example.com.", A))
+			Expect(err).Should(Succeed())
+			Expect(response.Res.Rcode).Should(Equal(dns.RcodeServerFailure))
+			Expect(response.Res.Answer).Should(BeEmpty())
+			Expect(mockUpstream.TCPCallCount()).Should(Equal(1))
+		})
+
 		DescribeTable("over DoH, a message that does not fit the query is no reply",
 			func(change func(reply *dns.Msg)) {
 				sutConfig.Upstream = newTestDOHUpstreamReplying(replyWith(change))
@@ -806,37 +880,6 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 				}}
 
 				return opt
-			}
-
-			// over returns the resolver of an upstream that sends what reply returns over transport
-			over := func(transport string, reply func(request *dns.Msg) *dns.Msg) *UpstreamResolver {
-				switch transport {
-				case "DoT":
-					sutConfig.Upstream = NewMockDoTUpstreamServer().WithAnswerFn(reply).Start()
-					sut := newUpstreamResolverUnchecked(sutConfig, nil)
-					sut.upstreamClient.(*dnsUpstreamClient).tcpClient.TLSConfig.InsecureSkipVerify = true
-					DeferCleanup(sut.upstreamClient.Close)
-
-					return sut
-				case "DoH":
-					sutConfig.Upstream = newTestDOHUpstreamReplying(reply)
-					sut := newUpstreamResolverUnchecked(sutConfig, nil)
-					sut.upstreamClient.(*httpUpstreamClient).client.Transport.(*http.Transport).
-						TLSClientConfig.InsecureSkipVerify = true
-
-					return sut
-				case "DoQ":
-					sutConfig.Upstream = NewMockDoQUpstreamServer().WithReply(reply).Start()
-					sut := newUpstreamResolverUnchecked(sutConfig, nil)
-					sut.upstreamClient.(*quicUpstreamClient).tlsConfig.InsecureSkipVerify = true
-
-					return sut
-				}
-
-				// over UDP, and over TCP then: a message over UDP that is no reply is asked for again
-				sutConfig.Upstream = newMockTCPUDPUpstreamServer(reply, reply).Start()
-
-				return newUpstreamResolverUnchecked(sutConfig, nil)
 			}
 
 			DescribeTable("a message with two is no reply, whichever of them has the client subnet of the query",
@@ -1063,16 +1106,14 @@ var _ = Describe("UpstreamResolver", Label("upstreamResolver"), func() {
 			Expect(mockUpstream.TCPCallCount()).Should(Equal(1))
 		})
 
-		It("keeps a truncated UDP answer when the message over TCP is not the reply to the query", func() {
+		It("over TCP, after a truncated UDP answer, such a message is no reply, and neither is that answer", func() {
 			mockUpstream := newMockTCPUDPUpstreamServer(
 				replyWith(func(reply *dns.Msg) { reply.Truncated = true }), replyWith(otherName))
 			sutConfig.Upstream = mockUpstream.Start()
 			sut := newUpstreamResolverUnchecked(sutConfig, nil)
 
-			response, err := sut.Resolve(ctx, newRequest("example.com.", A))
-			Expect(err).Should(Succeed())
-			Expect(response).Should(BeDNSRecord("example.com.", A, "1.2.3.4"))
-			Expect(response.Res.Truncated).Should(BeTrue())
+			_, err := sut.Resolve(ctx, newRequest("example.com.", A))
+			Expect(err).Should(notTheReply)
 			Expect(mockUpstream.TCPCallCount()).Should(Equal(1))
 		})
 

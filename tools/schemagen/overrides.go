@@ -229,7 +229,8 @@ func makeMapper() func(reflect.Type) *jsonschema.Schema {
 }
 
 // applyDefaults walks the schema and the Go type in parallel, copying each
-// field's `default:"..."` tag into the schema property's Default.
+// field's `default:"..."` tag into the schema property's Default and the
+// values of an `examples:"a,b"` tag into its Examples.
 func applyDefaults(s *jsonschema.Schema, t reflect.Type) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -257,6 +258,14 @@ func applyDefaults(s *jsonschema.Schema, t reflect.Type) {
 
 		if def, hasDef := f.Tag.Lookup("default"); hasDef {
 			prop.Default = typedDefault(def, prop.Type)
+		}
+
+		// the examples of a field that takes only some of the values of its type
+		if examples, hasExamples := f.Tag.Lookup("examples"); hasExamples {
+			prop.Examples = nil
+			for example := range strings.SplitSeq(examples, ",") {
+				prop.Examples = append(prop.Examples, example)
+			}
 		}
 
 		applyDefaults(prop, f.Type) // recurse into nested structs

@@ -26,6 +26,8 @@ type mockResolver struct {
 
 	ResolveFn  func(ctx context.Context, req *model.Request) (*model.Response, error)
 	ResponseFn func(req *dns.Msg) *dns.Msg
+	// KeptUntilFn says until when the failure of a query is kept. Without it none is.
+	KeptUntilFn func(req *model.Request) time.Time
 }
 
 func (m *mockResolver) Resolve(ctx context.Context, req *model.Request) (*model.Response, error) {
@@ -39,6 +41,14 @@ func (m *mockResolver) Resolve(ctx context.Context, req *model.Request) (*model.
 	}
 
 	return args.Get(0).(*model.Response), args.Error(1)
+}
+
+func (m *mockResolver) KeptUntil(_ context.Context, req *model.Request) time.Time {
+	if m.KeptUntilFn != nil {
+		return m.KeptUntilFn(req)
+	}
+
+	return time.Time{}
 }
 
 var _ Resolver = (*mockResolver)(nil) // Ensure mockResolver implements Resolver

@@ -100,27 +100,45 @@ func NewECSResolver(cfg config.ECS) ChainedResolver {
 // (ecs.useAsClient) is handled separately by the ECSClientResolver, which runs above the
 // client-name lookup and the cache.
 func (r *ECSResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
-	so := util.GetEdns0Option[*dns.EDNS0_SUBNET](request.Req)
+	subnet := upstreamOption(r.cfg, request)
 
-	if subnet := upstreamOption(r.cfg, request); subnet != so {
+	if query := withSubnet(request.Req, subnet); query != request.Req {
 		_, logger := r.log(ctx)
+
+		if subnet == nil {
+			logger.Debug("remove edns0 subnet option")
+		} else {
+			logger.Debugf("set edns0 subnet option address: %s", subnet.Address)
+		}
 
 		// The query goes on as a copy. The request stays as the client sent it: a resolver above
 		// that asks again with it (DNSSEC, DNS64) then gets the same subnet for its query.
 		sent := *request
-		sent.Req = util.CopyMsg(request.Req)
+		sent.Req = query
 		request = &sent
-
-		if subnet == nil {
-			logger.Debug("remove edns0 subnet option")
-			util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](request.Req)
-		} else {
-			logger.Debugf("set edns0 subnet option address: %s", subnet.Address)
-			util.SetEdns0Option(request.Req, subnet)
-		}
 	}
 
 	return r.next.Resolve(ctx, request)
+}
+
+// withSubnet returns query as it goes to the upstream with subnet, the option that
+// upstreamOption gives for it: query itself if that is the option that it has, and else a copy
+// without a client subnet, or with subnet in the place of one. It is the one place that makes
+// the query so: what names the query in the cache of resolution failures is made here too.
+func withSubnet(query *dns.Msg, subnet *dns.EDNS0_SUBNET) *dns.Msg {
+	if subnet == util.GetEdns0Option[*dns.EDNS0_SUBNET](query) {
+		return query
+	}
+
+	sent := util.CopyMsg(query)
+
+	if subnet == nil {
+		util.RemoveEdns0OptionKeepRecord[*dns.EDNS0_SUBNET](sent)
+	} else {
+		util.SetEdns0Option(sent, subnet)
+	}
+
+	return sent
 }
 
 // upstreamOption returns the EDNS Client Subnet option with which the query of request goes to

@@ -946,8 +946,9 @@ Clients are identified as in [`customDNS.clientMapping`](#per-client-mapping), a
 client: the most specific one that matches it. `mapping` applies to every client in addition to its entry. The most
 specific domain found in either of them wins, and on the same domain the client's entry wins.
 
-`rewrite` and `fallbackUpstream` apply to every client. What a client's entry redirects bypasses the [cache](#caching),
-so clients with different entries never get each other's answers.
+`rewrite` and `fallbackUpstream` apply to every client. What a client's entry redirects bypasses the [cache](#caching)
+and the kept [failures](#failed-queries), so clients with different entries never get each other's answers or
+failures.
 
 ## Client name lookup
 
@@ -1285,6 +1286,7 @@ With following parameters you can tune the caching behavior:
 | caching.prefetchThreshold     | int             | no        | 5             | Name queries threshold for prefetch                                                                                                                                                                                                                                                                                                                                                                            |
 | caching.prefetchMaxItemsCount | int             | no        | 0 (unlimited) | Max number of domains to be kept in cache for prefetching (soft limit). Default (0): unlimited. Useful on systems with limited amount of RAM.                                                                                                                                                                                                                                                                  |
 | caching.cacheTimeNegative     | duration format | no        | 30m           | Time how long negative results (NXDOMAIN response or empty result) are cached. A value of -1 will disable caching for negative results. The limit that `caching.minTime` describes for a response with DNSSEC signatures applies to a negative result too                                                                                                                                                                                                                                                                        |
+| caching.cacheTimeFailure      | duration format | no        | 1s            | Time for which a query whose resolution failed is not asked again, from 1s to 5m (see [Failed queries](#failed-queries)). |
 | caching.exclude               | Regex list      | no        |               | Exclusions rules as regex expressions of domains that won't be cached at all. Such as: /lan$/ or /^.*\.host\.com$/                                                                                                                                                                                                                                                                                                 |
 
 !!! example
@@ -1299,6 +1301,57 @@ With following parameters you can tune the caching behavior:
         - /.*\.local$/
         - /.*\.host\.com\.(jp|fr)$/
     ```
+
+### Failed queries
+
+A query whose resolution failed is not asked again at once
+([RFC 9520 §3.2](https://www.rfc-editor.org/rfc/rfc9520#section-3.2)). A resolution fails when none of the upstreams
+that were asked has an answer: they sent no reply (a timeout or an error), or a reply that reports a failure, such as
+SERVFAIL or REFUSED; or, with [DNSSEC validation](#dnssec-validation), when the answer failed validation. A truncated
+reply is no answer ([RFC 2181 §9](https://www.rfc-editor.org/rfc/rfc2181#section-9)): one that comes over UDP is asked
+for again over TCP, and one that comes over TCP, DoT, DoH or DoQ, where it cannot be asked for again, counts as no
+reply of its upstream. Nothing of it is passed on. For the time
+of `caching.cacheTimeFailure` the same query gets what the failed one got, its RCODE and its extended DNS errors, and no
+upstream is asked. (With [DNSSEC validation](#dnssec-validation), a query that failed for want of a DNSKEY or DS lookup,
+or in a zone that is Bogus for a minute, is kept until that is over, and not for a time of its own.) A failure reply
+that is longer than 512 octets with its extended DNS errors is kept without them: the
+same query then gets its RCODE alone. Each time the query fails again within a minute after that, with no answer in
+between, the time doubles, up to a minute, or up to `caching.cacheTimeFailure` if that is longer. So a name that fails
+costs the upstreams few queries, and a name that failed stays failed for up to that time after its upstream has
+recovered. An answer ends the kept failure of its query, also the answer to a query that was asked before the failure
+and is answered after it: of a failure and an answer of one query, the later stands.
+
+`caching.cacheTimeFailure` is from 1s to 5m, the bounds of RFC 9520. A value outside of the bounds is not valid: Blocky
+logs a warning and uses the default. Failures are kept in every configuration, also with the cache of answers off
+(`caching.maxTime: -1`): RFC 9520 requires this of a resolver, and no setting turns it off. A query that got no reply
+in time is kept too, and gets Blocky's SERVFAIL at once while it is. Up to 1000 failures of the upstreams, up to 1000
+validation failures and up to 1000 failures of the DNSKEY and DS lookups of validation are kept, each kind with a bound
+of its own.
+
+The same query is one of a client of the same upstream group, for the same name, type and class, with the same RD, CD
+and DO flags, with EDNS or without it as the query that failed, and with the same client subnet if one goes to the
+upstream with it (see [EDNS Client Subnet options](#edns-client-subnet-options)). The letter case of the name makes no
+other query, and neither does the AD flag of a query in the form that the clients of a resolver send. The EDNS payload
+size makes another query from 1232 octets on (a smaller size, and a query without EDNS, go to an upstream with 1232
+over UDP): what fits into a reply depends on it. A query without EDNS is one of its own because an upstream answers it
+without extended DNS errors; with [DNSSEC validation](#dnssec-validation) Blocky asks for every query with EDNS, and it
+is none. A query that goes to the upstream in another form than the clients of a resolver send (with a record besides
+its OPT record, or with an EDNS option that [`edns.forwardOptions`](#edns-options) names) is kept apart from the
+ordinary query for its name, and from every query in another form that is not the same message to the upstream.
+
+A failure of the upstreams stands in for the query that would go to them: a query that the cache has an answer for
+gets that answer. A reply that is given again from a kept failure of the upstreams is no reply of an upstream: it has
+the response type `CACHED` and the reason `CACHED FAILURE` in the query log, the metrics and the statistics, and with
+`ede.enable` a SERVFAIL gets the extended error "Cached Error" (13) next to its own. A query that got no reply ends in
+an error again. A kept validation failure is given again as it was: with the response type `BOGUS`, its reason and its
+extended error. Kept failures are not part of the cache of answers: `caching.maxTime`, `caching.cacheTimeNegative`,
+`caching.maxItemsCount` and `caching.exclude` do not apply to them, and each instance keeps its own: they are not
+synchronized through [Redis](#redis). A flush of the cache ([`/api/cache/flush`](interfaces.md#common-endpoints))
+removes them with the answers, and with them what [DNSSEC validation](#dnssec-validation) has found about the zones,
+on the instance that is asked and on the instances that share its cache of answers through Redis; an instance with the
+cache of answers off shares none, and is flushed only when it is asked itself. After a flush the DS and DNSKEY records
+of each zone are looked up once more. The failure of a query or a lookup that was asked before a flush is not kept
+after it.
 
 ## Redis
 
@@ -2070,19 +2123,24 @@ the client gets:
   whose validation ran out of one of them is not asked for again.
 - A response is not asked for again either when a DNSKEY or DS lookup of its validation ended without a reply or
   with a reply that reports a failure, such as SERVFAIL or REFUSED, whatever else is wrong with the response:
-  asking again would make that lookup again and wait for it again. The upstream made its own tries for it (RFC 9520
-  §3.1), and the client gets its SERVFAIL after one wait for them.
+  that lookup is not made again while its failure is kept (see [Failed queries](#failed-queries)), so a second
+  response would fail the same way. The upstream made its own tries for it (RFC 9520 §3.1), and the client gets its
+  SERVFAIL after one wait for them.
 - The cache holds the second response in the place of the first, if it is one that can be cached.
-- A query that fails validation twice, because its second response failed too or did not come, or once because a
-  lookup got no reply (or one that reports a failure), is answered SERVFAIL for the next second, with the EDE code
-  of that failure, without further upstream queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2
-  and §3.4). Each time it fails so again within a minute after that, with no response that validated in between,
-  the time doubles, up to a minute: a failure that passes costs a second, and one that stays is asked once a
-  minute. The two times are not configurable. Blocky keeps up to 1000 such queries, each for the upstream group of
-  its client and in the form in which it was sent: a query for the same name and type with other flags, another
-  class or other EDNS data is asked as usual, and so is one of a client that sets the CD bit. A validation that ran
-  out of its limits (see [DoS Protection](#dos-protection)) is not kept. Other names of a zone that fails
-  validation cost two upstream queries and two validations each.
+- A query that fails validation twice, because its second response failed too or did not come, is answered
+  SERVFAIL for the time of `caching.cacheTimeFailure` (a second by default), with the EDE code of that failure,
+  without further upstream queries and without validating again (RFC 4035 §4.7, RFC 9520 §3.2 and §3.4). Each time
+  it fails so again within a minute after that, with no response that validated in between, the time doubles, up
+  to a minute or to `caching.cacheTimeFailure` if that is longer; with the default, a failure that passes costs a
+  second, and one that stays is asked once a minute. These are the times of every failed query (see
+  [Failed queries](#failed-queries)). Blocky keeps up to 1000 validation failures, each for the upstream group of
+  its client and for its name, type and class: a query for another class, without the RD flag or in a form that
+  the clients of a resolver do not send is asked as usual, and so is one of a client that sets the CD bit, for
+  which nothing is validated. A validation that ran out of its limits (see [DoS Protection](#dos-protection)) is
+  not kept. A query that fails because a lookup got no reply, or one that reports a failure, is kept in the same
+  way, without further upstream queries and without validating again, but has no time of its own: it is answered
+  SERVFAIL until the kept failure of that lookup is over, and then it is asked and the lookup made again. Other
+  names of a zone that fails validation cost two upstream queries and two validations each.
 - With [DNS64](#dns64), the AAAA response and the A response that AAAA records are synthesized from are validated
   one after the other, each as a response of its own, with a second ask and limits of its own (see
   [DoS Protection](#dos-protection)). When one of the two fails validation, the client gets its SERVFAIL, and
@@ -2093,21 +2151,30 @@ Validation needs an upstream resolver that passes on every DNSSEC record of an a
 of a proof out of both responses, the query is answered SERVFAIL although the zone is signed correctly, and nothing
 that Blocky could ask differently changes that.
 
-A DNSKEY or DS lookup fails when it gets no reply, or a reply that does not answer it: a truncated one, one without the
-DNSKEY records of the zone, or, for DS records, one with neither the records nor NSEC/NSEC3 records that deny them. A
-reply that reports a failure, with SERVFAIL, REFUSED or any other code than NOERROR, NXDOMAIN and YXDOMAIN, counts as no
-reply: with it the upstream says that it failed, after its own tries. Blocky asks once more for a reply that came and
-did not answer, within `maxUpstreamQueries`. A lookup whose two tries both got such a reply is followed by the second
-ask for the response, as any validation failure is; a lookup whose first or second try got no reply is not. Blocky
-caches nothing of a zone for a lookup that failed: only the query that needed it gets SERVFAIL, and the next query,
-after the refusal described above, validates again. Records that came and do not verify are different: when the last
-validation for a query finds them so, their zone is Bogus for a minute. The EDE code of the SERVFAIL tells the reason,
-for the response that was validated last:
+A DNSKEY or DS lookup fails when it gets no reply, or a reply that does not answer it: one without the DNSKEY records
+of the zone, or, for DS records, one with neither the records nor NSEC/NSEC3 records that deny them. A reply that
+reports a failure, with SERVFAIL, REFUSED or any other code than NOERROR, NXDOMAIN and YXDOMAIN, counts as no reply:
+with it the upstream says that it failed, after its own tries. So does a truncated reply (see
+[Failed queries](#failed-queries)).
+Blocky asks once more for a reply that came and did not answer, within `maxUpstreamQueries`. A lookup whose two tries
+both got such a reply is followed by the second ask for the response, as any validation failure is; a lookup whose first
+or second try got no reply is not. Blocky caches nothing of a zone for a lookup that failed. A lookup that got no reply,
+or a reply that reports a failure, is a failed query of its own (see [Failed queries](#failed-queries)): for the time of
+`caching.cacheTimeFailure` it is not made again for the clients of its upstream group, and a query for any name that
+needs it gets SERVFAIL without it. Such a failure is kept apart from that of a client's own query for the DNSKEY or DS
+records, which may go to another upstream (see [Conditional DNS resolution](#conditional-dns-resolution)). A lookup
+whose reply came and did not answer is not kept as a failed query: it is made again for the next name that needs it.
+The query that failed for it is kept as any query is whose replies failed validation, and gets its SERVFAIL without
+the lookup for that time. Records that came and do not verify
+are different: when the last validation for a query finds them so, their zone is Bogus for a minute. A query that then
+fails because the zone is Bogus is answered SERVFAIL until the minute is over, without further upstream queries and
+without validating again, and has no time of its own. The EDE code of the SERVFAIL tells the reason, for the response
+that was validated last:
 
 | EDE code                           | Reason                                                                                         |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `22 (No Reachable Authority)`      | A DNSKEY or DS lookup got no reply from the upstream (an error or a timeout), or one that reports a failure, such as SERVFAIL or REFUSED |
-| `23 (Network Error)`               | The reply to a DNSKEY or DS lookup came truncated, or the reply to a DS lookup had the code YXDOMAIN |
+| `22 (No Reachable Authority)`      | A DNSKEY or DS lookup got no reply from the upstream (an error, a timeout or a truncated reply), or one that reports a failure, such as SERVFAIL or REFUSED |
+| `23 (Network Error)`               | The reply to a DS lookup had the code YXDOMAIN                                                 |
 | `9 (DNSKEY Missing)`               | The reply to a DNSKEY lookup had the code YXDOMAIN, or did not hold the DNSKEY records of the zone |
 | `12 (NSEC Missing)`                | The reply to a DS lookup held neither the DS records nor NSEC/NSEC3 records that deny them     |
 | `10 (RRSIGs Missing)`              | A record set of a signed zone came without signature                                           |

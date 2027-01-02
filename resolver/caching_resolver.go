@@ -84,16 +84,19 @@ type CachingResolver struct {
 }
 
 // NewCachingResolver creates a new resolver instance. upstream is the resolver of the upstream
-// groups of upstreamsCfg (see NewUpstreamTreeResolver).
+// groups of upstreamsCfg (see NewUpstreamTreeResolver). failures, if it is not nil, is the cache
+// of resolution failures: it is emptied wherever the cache of answers is, by FlushCaches and when
+// another instance that shares the cache through decorator has flushed its own.
 func NewCachingResolver(ctx context.Context,
 	cfg config.Caching,
 	dnssecCfg config.DNSSEC,
 	ecsCfg config.ECS,
 	upstreamsCfg config.Upstreams,
 	upstream Resolver,
+	failures *FailureCache,
 	decorator CacheDecorator,
 ) (*CachingResolver, error) {
-	return newCachingResolver(ctx, cfg, dnssecCfg, ecsCfg, upstreamsCfg, upstream, decorator, true)
+	return newCachingResolver(ctx, cfg, dnssecCfg, ecsCfg, upstreamsCfg, upstream, failures, decorator, true)
 }
 
 func newCachingResolver(ctx context.Context,
@@ -102,6 +105,7 @@ func newCachingResolver(ctx context.Context,
 	ecsCfg config.ECS,
 	upstreamsCfg config.Upstreams,
 	upstream Resolver,
+	failures *FailureCache,
 	decorator CacheDecorator,
 	emitMetricEvents bool,
 ) (*CachingResolver, error) {
@@ -126,6 +130,11 @@ func newCachingResolver(ctx context.Context,
 		ExpiringCache: c.resultCache,
 		onClear: func(newSize int) {
 			c.publishMetricsIfEnabled(evt.CachingResultCacheChanged, newSize)
+
+			// one flush is for everything that is kept: the failures go with the answers
+			if failures != nil {
+				failures.Clear()
+			}
 		},
 	}
 	c.resultCache = c.subnets

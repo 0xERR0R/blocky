@@ -187,7 +187,7 @@ var _ = Describe("The key of a cache entry", func() {
 
 		It("fails for a group with an upstream that cannot be written", func(ctx context.Context) {
 			_, err := NewCachingResolver(ctx, config.Caching{}, config.DNSSEC{}, config.ECS{},
-				config.Upstreams{Groups: config.UpstreamGroups{"laptop": {{IPs: []net.IP{{1}}}}}}, nil, nil)
+				config.Upstreams{Groups: config.UpstreamGroups{"laptop": {{IPs: []net.IP{{1}}}}}}, nil, nil, nil)
 			Expect(err).Should(MatchError(ContainSubstring("upstream group 'laptop'")))
 		})
 	})

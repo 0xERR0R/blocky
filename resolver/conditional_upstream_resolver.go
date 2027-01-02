@@ -194,6 +194,8 @@ func (r *ConditionalUpstreamResolver) ShareClientMapping(chain ChainedResolver) 
 			res.conditional = r
 		case *DNSSECResolver:
 			res.conditional = r
+		case *FailureCacheResolver:
+			res.conditional = r
 		}
 	})
 }

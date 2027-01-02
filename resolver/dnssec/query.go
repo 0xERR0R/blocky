@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/util"
@@ -220,12 +221,15 @@ type budget struct {
 	hashes        atomic.Int64 // The NSEC3 hashes computed
 	exhausted     atomic.Bool  // A try at a verification or a hash was asked for and refused
 	noQueryLeft   atomic.Bool  // An upstream query was asked for and refused (see consumeQueryBudget)
+	clears        uint64       // The calls of Validator.Clear when the validation began
 
 	mu          sync.Mutex
 	nsec3Hashes map[nsec3HashKey]string // The NSEC3 hashes computed so far
 	keyTags     map[*dns.DNSKEY]uint16  // The key tags computed so far
 	signers     map[string]signerZone   // The signer zones walked to so far, by canonical name
 	lookups     map[lookupKey]error     // The lookups that could not be completed so far, and why
+	met         bool                    // The validation met something that is kept (see restsOn)
+	until       time.Time               // The first end of what it met, or the zero time
 }
 
 // nsec3HashKey identifies an NSEC3 hash: a name in lower case and the parameters it is hashed
@@ -278,13 +282,42 @@ func (b *budget) overdrawn() bool {
 	return b.ranOut() || b != nil && b.noQueryLeft.Load()
 }
 
-// forget drops what the validation found for signer zones and which lookups it could not
-// complete, for a validation that goes on with the budget (see withBudget)
+// forget drops what the validation found for signer zones, which lookups it could not complete
+// and what it met that is kept, for a validation that goes on with the budget (see withBudget)
 func (b *budget) forget() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	b.signers, b.lookups = nil, nil
+	b.met, b.until = false, time.Time{}
+}
+
+// restsOn notes that the validation met something that is kept until a time, and that ends the
+// same way for every validation until then: a lookup that got no reply, whose failure the
+// upstream resolver keeps, or a zone that the cache holds as Bogus. until is the zero time for a
+// lookup without reply whose failure is not kept: the next validation makes it.
+func (b *budget) restsOn(until time.Time) {
+	if b == nil {
+		return
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if !b.met || until.IsZero() || !b.until.IsZero() && until.Before(b.until) {
+		b.met, b.until = true, until
+	}
+}
+
+// keptUntil returns the time until which a reply that is Bogus stays so for what its validation
+// met (see restsOn): the first end of it, as another validation ends no other way before. It is
+// the zero time if the validation met nothing that is kept, and if it met a lookup without
+// reply whose failure is not kept.
+func (b *budget) keptUntil() time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.until
 }
 
 // tryLeft reports whether an RRSIG of the RRset of r may still be tried: the RRset has had fewer
@@ -457,8 +490,9 @@ func (b *budget) lookupFailed(key lookupKey, err error) {
 // lookup asks upstream for the DS or DNSKEY RRset of name, for the chain of trust walk, and
 // returns the reply. It returns an error if the lookup could not be completed: upstream gave no
 // reply, or one that does not answer the query (see incomplete). What such a lookup leaves open
-// is for classifyUndetermined to say. Nothing of it is cached, so the next validation asks again
-// (issue #2120).
+// is for classifyUndetermined to say. Nothing of the zone is cached for it (issue #2120). A lookup
+// without a reply is not made again while the resolver that is asked keeps its failure; after any
+// other the next validation asks again.
 //
 // A reply that came and does not answer is asked for once more, which gives a resolver that
 // failed for a moment, or another one of the upstream group, the chance to answer. A query
@@ -585,22 +619,30 @@ func (v *Validator) queryRecords(ctx context.Context, domain string, qtype uint1
 	// Query upstream
 	response, err := v.upstream.Resolve(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errNoReply, err)
+		return nil, v.kept(ctx, req, fmt.Errorf("%w: %w", errNoReply, err))
 	}
 
 	// With a failure reply the upstream says that it failed, after its own tries, as it does
 	// with an error. Asking again would make those tries again.
 	if util.IsFailureRcode(response.Res.Rcode) {
-		return nil, &failureReplyError{rcode: response.Res.Rcode, domain: domain}
+		return nil, v.kept(ctx, req, &failureReplyError{rcode: response.Res.Rcode, domain: domain})
 	}
 
-	// The upstream keeps a truncated UDP reply when its TCP retry fails. Records may be missing
-	// from it, so it counts as a failed query, not as an answer without them.
+	// Records may be missing from a truncated reply, which an upstream can send over any
+	// transport: it counts as a failed query, not as an answer without them.
 	if response.Res.Truncated {
 		return nil, fmt.Errorf("upstream query failed: %w for %s", errTruncated, domain)
 	}
 
 	return response.Res, nil
+}
+
+// kept returns failed, why the query of req got no reply, and notes for the validation until
+// when upstream keeps that failure (see budget.restsOn)
+func (v *Validator) kept(ctx context.Context, req *model.Request, failed error) error {
+	budgetFrom(ctx).restsOn(v.upstream.KeptUntil(ctx, req))
+
+	return failed
 }
 
 // answerRRset returns the RRset of name and rrType that reply, the reply to a query about name,

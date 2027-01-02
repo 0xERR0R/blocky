@@ -102,7 +102,7 @@ func NewBootstrap(ctx context.Context, cfg *config.Config) (b *Bootstrap, err er
 	b.bootstraped = bootstraped
 	// its cache keeps what the bootstrap upstreams answer, not those of an upstream group
 	cachingResolver, _ := newCachingResolver(ctx, cachingCfg, config.DNSSEC{}, config.ECS{},
-		config.Upstreams{}, nil, nil, false)
+		config.Upstreams{}, nil, nil, nil, false)
 
 	b.resolver = Chain(
 		NewFilteringResolver(cfg.Filtering),

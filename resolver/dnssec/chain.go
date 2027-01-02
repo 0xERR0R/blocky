@@ -32,7 +32,8 @@ const BogusTTL = time.Minute
 // proved it are authentic (see verifiedLifetime). These are the DS and DNSKEY RRsets of a Secure
 // zone, the denial of the DS RRset of an Insecure one, or its DS RRset if that names no key to
 // verify with, and the denial or the CNAME RRset that shows a name to be no zone cut. depth is the
-// number of zones of the chain of trust from its trust anchor down to a zone.
+// number of zones of the chain of trust from its trust anchor down to a zone. until is the time
+// at which the cache entry of a Bogus status ends, for a status that comes from the cache.
 type zoneStatus struct {
 	result    ValidationResult
 	keys      []*dns.DNSKEY
@@ -40,6 +41,7 @@ type zoneStatus struct {
 	lifetime  uint32
 	depth     uint
 	err       error
+	until     time.Time
 }
 
 // startsWalk reports whether a walk to a name below may start at the name of the status: at a
@@ -62,8 +64,8 @@ func validationCacheKey(ctx context.Context, domain string) string {
 }
 
 // cachedZoneStatus returns the unexpired cache entry for domain within the originating client's
-// view (see validationCacheKey), or nil. A walk records a cache hit for an entry that it uses: it
-// may look at one that it cannot use.
+// view (see validationCacheKey), or nil. A walk says which entry it uses (see uses): it may look
+// at one that it cannot use. A Bogus status comes with the time at which its entry ends.
 func (v *Validator) cachedZoneStatus(ctx context.Context, domain string) *zoneStatus {
 	status, ttl := v.validationCache.Get(validationCacheKey(ctx, domain))
 	// The cache returns expired entries until its cleanup runs; keys must not outlive their TTL.
@@ -71,7 +73,45 @@ func (v *Validator) cachedZoneStatus(ctx context.Context, domain string) *zoneSt
 		return nil
 	}
 
-	return status
+	if status.result != ValidationResultBogus {
+		return status
+	}
+
+	kept := *status
+	kept.until = time.Now().Add(ttl)
+
+	return &kept
+}
+
+// uses records that the walk of ctx uses status, an entry of the cache: a cache hit. What a walk
+// finds by a Bogus status it finds until the entry ends, whichever validation walks (see
+// budget.restsOn).
+func (v *Validator) uses(ctx context.Context, status *zoneStatus) {
+	v.cacheHitMetrics.Inc()
+
+	if status.result == ValidationResultBogus {
+		budgetFrom(ctx).restsOn(status.until)
+	}
+}
+
+// Clear empties the cache of what the walks found: the next validation walks to each zone again,
+// and asks for its DS and DNSKEY RRsets once more. A validation that began before it stores
+// nothing of what it finds (see setCachedZoneStatus).
+func (v *Validator) Clear() {
+	v.clearing.Lock()
+	defer v.clearing.Unlock()
+
+	v.clears++
+	v.validationCache.Clear()
+}
+
+// clearsSoFar returns how often the cache was emptied. A validation that begins takes it, when
+// no Clear is on its way: what it then reads from the cache is from after the last one.
+func (v *Validator) clearsSoFar() uint64 {
+	v.clearing.RLock()
+	defer v.clearing.RUnlock()
+
+	return v.clears
 }
 
 // setCachedZoneStatus stores what the walk found at domain in the cache, scoped to the originating
@@ -94,8 +134,12 @@ func (v *Validator) cachedZoneStatus(ctx context.Context, domain string) *zoneSt
 // Neither is a Bogus result of the validation of a first reply, after which the question is asked
 // once more: the fault may be that of one reply to a lookup, and the validation of the second
 // reply walks again and stores what it finds (see FirstAsk).
+//
+// Nor is what a validation finds that began before the cache was emptied (see Clear): it may
+// rest on what was known or asked before, and a flush is for all of that.
 func (v *Validator) setCachedZoneStatus(ctx context.Context, domain string, status zoneStatus) {
-	if status.result == ValidationResultIndeterminate || budgetFrom(ctx).ranOut() ||
+	work := budgetFrom(ctx)
+	if status.result == ValidationResultIndeterminate || work.ranOut() ||
 		status.result == ValidationResultBogus && asksAgain(ctx) {
 		return
 	}
@@ -105,7 +149,12 @@ func (v *Validator) setCachedZoneStatus(ctx context.Context, domain string, stat
 		ttl = min(v.cacheExpiration, BogusTTL)
 	}
 
-	v.validationCache.Put(validationCacheKey(ctx, domain), &status, ttl)
+	v.clearing.RLock()
+	defer v.clearing.RUnlock()
+
+	if work.clears == v.clears {
+		v.validationCache.Put(validationCacheKey(ctx, domain), &status, ttl)
+	}
 }
 
 // signerKeys is the walk to the zone that an RRSIG names as its signer, with the keys of a Secure
@@ -150,7 +199,7 @@ func (v *Validator) walk(ctx context.Context, domain string, mustBeZone bool) zo
 	// zone, which the walk finds in the cache too.
 	if status := v.cachedZoneStatus(ctx, domain); status != nil && !status.noZoneCut {
 		v.logger.Debugf("Using cached validation result for %s: %s", domain, status.result.String())
-		v.cacheHitMetrics.Inc()
+		v.uses(ctx, status)
 
 		return *status
 	}
@@ -179,7 +228,7 @@ func (v *Validator) walk(ctx context.Context, domain string, mustBeZone bool) zo
 
 	for cut := len(zones) - 2; cut > start; cut-- {
 		if zone := v.cachedZoneStatus(ctx, zones[cut]); zone != nil && zone.startsWalk() {
-			v.cacheHitMetrics.Inc()
+			v.uses(ctx, zone)
 
 			return v.walkDown(ctx, *zone, zones[cut+1:], mustBeZone)
 		}
@@ -233,7 +282,7 @@ func (v *Validator) walkDown(ctx context.Context, zone zoneStatus, names []strin
 // walk passes: the upstream queries of the validation bound them.
 func (v *Validator) walkLevel(ctx context.Context, name string, above *zoneStatus) zoneStatus {
 	if status := v.cachedZoneStatus(ctx, name); status != nil {
-		v.cacheHitMetrics.Inc()
+		v.uses(ctx, status)
 
 		return *status
 	}

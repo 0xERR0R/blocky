@@ -66,7 +66,7 @@ var _ = Describe("Log entries of a query", func() {
 		cfg := config.Caching{}
 		Expect(defaults.Set(&cfg)).Should(Succeed())
 
-		sut, err := NewCachingResolver(ctx, cfg, config.DNSSEC{}, config.ECS{}, config.Upstreams{}, nil, nil)
+		sut, err := NewCachingResolver(ctx, cfg, config.DNSSEC{}, config.ECS{}, config.Upstreams{}, nil, nil, nil)
 		Expect(err).Should(Succeed())
 
 		sut.Next(next)
