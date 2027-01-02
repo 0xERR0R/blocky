@@ -1900,7 +1900,8 @@ Warning! You should only disable this if your upstream DNS server is local, as i
 This also covers [RFC 9462 (Discovery of Designated Resolvers)](https://www.rfc-editor.org/rfc/rfc9462): queries
 for any name in `resolver.arpa.` (e.g. `_dns.resolver.arpa.`) are answered locally with NODATA and never
 forwarded upstream. Without this, stub resolvers (notably recent iOS/Android) can pick up a DDR answer from the
-upstream and silently upgrade to that upstream, bypassing blocky.
+upstream and silently upgrade to that upstream, bypassing blocky. Blocky can answer with its own encrypted service
+instead, see [below](#designated-resolver).
 
 The following zones from the [IANA Locally-Served DNS Zones
 registry](https://www.iana.org/assignments/locally-served-dns-zones/) are answered locally as empty zones ([RFC
@@ -1938,6 +1939,7 @@ Configuration parameters:
 | ----------------------------------- | ---- | --------- | ------------- | --------------------------------------------------------------------------------------------- |
 | specialUseDomains.rfc6762-appendixG | bool | no        | true          | Block TLDs listed in [RFC 6762 Appendix G](https://www.rfc-editor.org/rfc/rfc6762#appendix-G) |
 | enable                              | bool | no        | true          | completely disable or enable SUDN blocking                                                    |
+| designatedResolver                  |      | no        |               | Announce Blocky's own DoT and DoH service, see [below](#designated-resolver)                  |
 
 !!! example
 
@@ -1951,6 +1953,47 @@ Configuration parameters:
     ```yaml
     specialUseDomains:
       enable: false
+    ```
+
+### Announce Blocky's own DoT and DoH service {#designated-resolver}
+
+Clients that support [RFC 9462](https://www.rfc-editor.org/rfc/rfc9462) ask their DNS server for the SVCB records of
+`_dns.resolver.arpa.` and can switch to the encrypted service that the answer names. With `designatedResolver.name`,
+Blocky answers with one record for DoT and one for DoH. A [custom DNS](#custom-dns) or
+[conditional](#conditional-dns-resolution) entry for that name takes precedence.
+
+| Parameter                                    | Type        | Mandatory | Default value               | Description                                             |
+| -------------------------------------------- | ----------- | --------- | --------------------------- | ------------------------------------------------------- |
+| specialUseDomains.designatedResolver.name    | string      | no        |                             | Host name of the service, nothing is announced if empty |
+| specialUseDomains.designatedResolver.ips     | list of IPs | no        |                             | Addresses at which clients reach the service            |
+| specialUseDomains.designatedResolver.dotPort | int         | no        | first port of `ports.tls`   | DoT port that clients use                               |
+| specialUseDomains.designatedResolver.dohPort | int         | no        | first port of `ports.https` | DoH port that clients use                               |
+
+- A service is announced if its listener or its port is configured, and HTTP/3 if it is [enabled](#http3).
+  Set the ports if clients use others than Blocky listens on, for example with a container's published ports or a
+  reverse proxy.
+- Blocky does not know the address that clients reach it at, for example in a container, so `ips` has to name it.
+  Every client gets all of `ips`. If Blocky has different addresses in several networks, leave `ips` out: clients then
+  look up `name`, which a custom DNS `clientMapping` can answer per client.
+- Clients check that the certificate (`certFile`) covers the IP address of the DNS server that they asked. It should
+  cover `name` too. For a private IP address, which no public CA certifies, RFC 9462 lets clients skip this check if the
+  encrypted service has the same address, but not every client does.
+- For DoH, clients use the IP address of the DNS server that they asked as the host in the URL, not `name`. A reverse
+  proxy in front of Blocky has to accept that host.
+
+!!! example
+
+    ```yaml
+    ports:
+      tls: 853
+      https: 443
+    certFile: /etc/blocky/server.crt
+    keyFile: /etc/blocky/server.key
+    specialUseDomains:
+      designatedResolver:
+        name: dns.example.com
+        ips:
+          - 192.168.178.3
     ```
 
 ## DNSSEC validation

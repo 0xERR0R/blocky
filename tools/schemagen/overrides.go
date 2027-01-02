@@ -135,6 +135,9 @@ func stringForms() map[reflect.Type]stringSpec {
 		reflect.TypeFor[netip.Prefix](): {
 			"CIDR network prefix.", []string{"64:ff9b::/96"},
 		},
+		reflect.TypeFor[netip.Addr](): {
+			"IP address.", []string{"192.168.178.3", "fd00::3"},
+		},
 		reflect.TypeFor[config.ZoneFileDNS](): {
 			"Inline DNS zone file content.", nil,
 		},
