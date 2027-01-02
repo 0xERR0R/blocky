@@ -1048,6 +1048,19 @@ var _ = Describe("Running DNS server", func() {
 			DeferCleanup(resp.Body.Close)
 			Expect(resp).Should(HaveHTTPStatus(http.StatusOK))
 		})
+
+		It("serves HTTP/2 over HTTPS", func() {
+			client := &http.Client{Transport: &http.Transport{
+				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+				ForceAttemptHTTP2: true,
+			}}
+
+			resp, err := client.Get(fmt.Sprintf("https://%s/docs/config.schema.json", GetHostPort("localhost", httpsBasePort)))
+			Expect(err).Should(Succeed())
+			DeferCleanup(resp.Body.Close)
+			Expect(resp).Should(HaveHTTPStatus(http.StatusOK))
+			Expect(resp.ProtoMajor).Should(Equal(2))
+		})
 	})
 
 	Describe("Server create", func() {

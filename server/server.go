@@ -320,7 +320,13 @@ func createHTTPListeners(
 		return nil, nil, nil, fmt.Errorf("failed to create HTTP listeners: %w", err)
 	}
 
-	httpsListeners, err = newTLSListeners(ctx, "https", cfg.Ports.HTTPS, tlsCfg,
+	// net/http serves HTTP/2 only if the TLS config of the listener offers it
+	httpsTLSCfg := tlsCfg.Clone()
+	if httpsTLSCfg != nil {
+		httpsTLSCfg.NextProtos = []string{"h2", "http/1.1"}
+	}
+
+	httpsListeners, err = newTLSListeners(ctx, "https", cfg.Ports.HTTPS, httpsTLSCfg,
 		cfg.Ports.ProxyProtocol.Has(config.ProxyProtocolTypeHttps))
 	if err != nil {
 		closeAll(httpListeners)
