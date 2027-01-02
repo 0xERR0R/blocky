@@ -26,6 +26,14 @@ import (
 	"github.com/stretchr/testify/mock"
 )
 
+// Put holds failure for key until ttl is over
+func (e *failureEntries) Put(key failureID, failure *resolutionFailure, ttl time.Duration) {
+	e.lock.Lock()
+	defer e.lock.Unlock()
+
+	e.put(key, failure, time.Now().Add(ttl))
+}
+
 // A query whose resolution failed is not asked again at once (RFC 9520 §3.2): the failure of the
 // upstreams is kept where the query would go out, whatever protocol the upstream is asked over,
 // and with and without validation.

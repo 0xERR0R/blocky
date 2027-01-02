@@ -136,14 +136,6 @@ func (e *failureEntries) Get(key failureID) (failure *resolutionFailure, left ti
 	return entry.failure, left
 }
 
-// Put holds failure for key until ttl is over
-func (e *failureEntries) Put(key failureID, failure *resolutionFailure, ttl time.Duration) {
-	e.lock.Lock()
-	defer e.lock.Unlock()
-
-	e.put(key, failure, time.Now().Add(ttl))
-}
-
 // put holds failure for key until the time that is given, for a caller that holds the lock
 func (e *failureEntries) put(key failureID, failure *resolutionFailure, until time.Time) {
 	e.held.Add(key, heldFailure{failure: failure, until: until})
