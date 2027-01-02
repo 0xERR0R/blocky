@@ -268,6 +268,10 @@ See [https://truecharts.org/charts/stable/blocky/](https://truecharts.org/charts
 
 [Blocky lists updater](https://github.com/shizunge/blocky-lists-updater) updates list related configuration without restarting blocky DNS.
 
+### Newly registered domains
+
+[NRD Lookup Table](https://github.com/domainkits/nrd-lookup-table/tree/main/blocky) runs as the upstream of blocky and blocks newly registered domains. Includes a Docker Compose example. ([Table downloads](https://domainkits.com/download/nrd-lookup-table))
+
 ### Web UIs
 
 - [Blocky Frontend](https://github.com/Mozart409/blocky-frontend) provides a Web UI to control blocky.
