@@ -517,6 +517,18 @@ specialUseDomains:
   # default: true
   rfc6762-appendixG: true
   enable: true
+  # optional: announce Blocky's own DoT and DoH service to clients that support discovery (RFC 9462)
+  designatedResolver:
+    # host name of the service
+    # default: empty (no announcement)
+    name: dns.example.com
+    # optional: addresses at which clients reach the service
+    ips:
+      - 192.168.178.3
+      - fd00::3
+    # optional: ports that clients use, if they differ from ports.tls and ports.https
+    dotPort: 853
+    dohPort: 443
 
 # optional: configure extended client subnet (ECS) support
 ecs:

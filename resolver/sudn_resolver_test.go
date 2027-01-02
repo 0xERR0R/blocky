@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -448,6 +449,77 @@ var _ = Describe("SudnResolver", Label("sudnResolver"), func() {
 			Entry("HTTPS for an arbitrary subdomain", HTTPS, "foo.bar.resolver.arpa."),
 			Entry("DS for the zone apex (no forwarding)", DS, "resolver.arpa."),
 		)
+
+		When("a designated resolver is configured", func() {
+			const (
+				dot = `1 dns.example.com. alpn="dot" port="853" ipv4hint="192.168.178.3" ipv6hint="fd00::3"`
+				doh = `1 dns.example.com. alpn="h2,h3" port="443" ipv4hint="192.168.178.3" ipv6hint="fd00::3" ` +
+					`dohpath="/dns-query{?dns}"`
+			)
+
+			BeforeEach(func() {
+				sutConfig.DesignatedResolver = config.DesignatedResolver{
+					Name:    "dns.example.com",
+					IPs:     []netip.Addr{netip.MustParseAddr("192.168.178.3"), netip.MustParseAddr("fd00::3")},
+					DoTPort: 853,
+					DoHPort: 443,
+					DoHPath: "/dns-query",
+					DoHALPN: []string{"h2", "h3"},
+				}
+			})
+
+			DescribeTable("should announce DoT and DoH",
+				func(qName string) {
+					resp, err := sut.Resolve(ctx, newRequest(qName, SVCB))
+					Expect(err).Should(Succeed())
+					Expect(resp).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeSPECIAL),
+						HaveReturnCode(dns.RcodeSuccess),
+						HaveTTL(BeNumerically("==", designatedResolverTTL)),
+					))
+					Expect(resp.Res.Answer).Should(HaveExactElements(
+						BeDNSRecord(qName, SVCB, dot), BeDNSRecord(qName, SVCB, doh)))
+					Expect(resp.Res.Extra).Should(HaveExactElements(
+						BeDNSRecord("dns.example.com.", A, "192.168.178.3"),
+						BeDNSRecord("dns.example.com.", AAAA, "fd00::3"),
+					))
+
+					_, err = resp.Res.Pack()
+					Expect(err).Should(Succeed())
+				},
+				Entry("lower case", "_dns.resolver.arpa."),
+				Entry("mixed case", "_DNS.Resolver.Arpa."),
+			)
+
+			DescribeTable("should answer everything else in the zone with NODATA",
+				func(qType dns.Type, qName string) {
+					resp, err := sut.Resolve(ctx, newRequest(qName, qType))
+					Expect(err).Should(Succeed())
+					Expect(resp).Should(SatisfyAll(
+						HaveResponseType(ResponseTypeSPECIAL), HaveReturnCode(dns.RcodeSuccess), HaveNoAnswer(),
+					))
+					Expect(resp.Res.Extra).Should(BeEmpty())
+				},
+				Entry("A for _dns.resolver.arpa.", A, "_dns.resolver.arpa."),
+				Entry("ANY for _dns.resolver.arpa. (RFC 9462 Section 6.4)", dns.Type(dns.TypeANY), "_dns.resolver.arpa."),
+				Entry("SVCB for the apex", SVCB, "resolver.arpa."),
+				Entry("SVCB for a name below", SVCB, "x._dns.resolver.arpa."),
+			)
+
+			When("only DoT without addresses is configured", func() {
+				BeforeEach(func() {
+					sutConfig.DesignatedResolver = config.DesignatedResolver{Name: "dns.example.com", DoTPort: 853}
+				})
+
+				It("should announce DoT without hints", func() {
+					resp, err := sut.Resolve(ctx, newRequest("_dns.resolver.arpa.", SVCB))
+					Expect(err).Should(Succeed())
+					Expect(resp.Res.Answer).Should(HaveExactElements(
+						BeDNSRecord("_dns.resolver.arpa.", SVCB, `1 dns.example.com. alpn="dot" port="853"`)))
+					Expect(resp.Res.Extra).Should(BeEmpty())
+				})
+			})
+		})
 	})
 })
 

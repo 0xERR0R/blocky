@@ -20,6 +20,11 @@ const exampleDomain = "example.com."
 // zones takes effect downstream within minutes.
 const sudnNegativeTTL = 300
 
+// designatedResolverTTL is the TTL of the records that announce blocky's own
+// encrypted DNS service, short enough that a changed port or address is picked
+// up within minutes.
+const designatedResolverTTL = 300
+
 // sudnHandler answers a query for a name in zone, the sudnHandlers key that
 // matched it. A nil response forwards the query to the next resolver.
 type sudnHandler = func(request *model.Request, cfg *config.SUDN, zone string) *model.Response
@@ -198,11 +203,12 @@ var (
 		// RFC 9462 (Discovery of Designated Resolvers)
 		// https://www.rfc-editor.org/rfc/rfc9462
 		//
-		// Sections 4, 6.1 and 6.4: blocky advertises no Designated Resolvers,
-		// so reply NODATA across the whole zone and never forward upstream
+		// Sections 4, 6.1 and 6.4: blocky advertises itself as the Designated
+		// Resolver if configured. Otherwise, and for every other name and type
+		// (ANY included), reply NODATA across the whole zone and never forward upstream
 		// (forwarded answers would fail the client's cert SAN check anyway
 		// and let stub resolvers bypass blocky).
-		"resolver.arpa.": sudnNoData,
+		"resolver.arpa.": sudnResolverArpa,
 	}
 )
 
@@ -262,8 +268,64 @@ func sudnNXDomain(request *model.Request, _ *config.SUDN, _ string) *model.Respo
 	return newSUDNResponse(request, dns.RcodeNameError)
 }
 
-func sudnNoData(request *model.Request, _ *config.SUDN, _ string) *model.Response {
-	return newSUDNResponse(request, dns.RcodeSuccess)
+// sudnResolverArpa answers SVCB queries for `_dns.resolver.arpa.` with
+// the configured Designated Resolver, one record for DoT and one for DoH (RFC
+// 9462 Section 4, parameters of RFC 9461). The rest of the zone is NODATA.
+func sudnResolverArpa(request *model.Request, cfg *config.SUDN, _ string) *model.Response {
+	q := request.Req.Question[0]
+	designated := &cfg.DesignatedResolver
+	response := newSUDNResponse(request, dns.RcodeSuccess)
+
+	if designated.Name == "" || q.Qtype != dns.TypeSVCB || !strings.EqualFold(q.Name, "_dns.resolver.arpa.") {
+		return response
+	}
+
+	target := dns.Fqdn(designated.Name)
+	header := func(name string, rrtype uint16) dns.RR_Header {
+		return dns.RR_Header{Name: name, Rrtype: rrtype, Class: dns.ClassINET, Ttl: designatedResolverTTL}
+	}
+
+	var v4, v6 []net.IP
+
+	// The addresses go into the additional section, so that the client needs no
+	// second query, and into the records as hints for clients that don't read it.
+	for _, addr := range designated.IPs {
+		ip := net.IP(addr.AsSlice())
+		if ip.To4() != nil {
+			v4 = append(v4, ip)
+			response.Res.Extra = append(response.Res.Extra, &dns.A{Hdr: header(target, dns.TypeA), A: ip})
+		} else {
+			v6 = append(v6, ip)
+			response.Res.Extra = append(response.Res.Extra, &dns.AAAA{Hdr: header(target, dns.TypeAAAA), AAAA: ip})
+		}
+	}
+
+	announce := func(port uint16, alpn []string, extra ...dns.SVCBKeyValue) {
+		params := []dns.SVCBKeyValue{&dns.SVCBAlpn{Alpn: alpn}, &dns.SVCBPort{Port: port}}
+
+		if len(v4) > 0 {
+			params = append(params, &dns.SVCBIPv4Hint{Hint: v4})
+		}
+
+		if len(v6) > 0 {
+			params = append(params, &dns.SVCBIPv6Hint{Hint: v6})
+		}
+
+		// The same priority for all: the client chooses the protocol.
+		response.Res.Answer = append(response.Res.Answer, &dns.SVCB{
+			Hdr: header(q.Name, dns.TypeSVCB), Priority: 1, Target: target, Value: append(params, extra...),
+		})
+	}
+
+	if designated.DoTPort != 0 {
+		announce(designated.DoTPort, []string{"dot"})
+	}
+
+	if designated.DoHPort != 0 {
+		announce(designated.DoHPort, designated.DoHALPN, &dns.SVCBDoHPath{Template: designated.DoHPath + "{?dns}"})
+	}
+
+	return response
 }
 
 func sudnLocalhost(request *model.Request, cfg *config.SUDN, zone string) *model.Response {

@@ -1066,6 +1066,10 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 		return err
 	}
 
+	if err := cfg.SUDN.validate(logger, &cfg.Ports, &cfg.HTTP3); err != nil {
+		return err
+	}
+
 	return cfg.RebindingProtection.validate()
 }
 

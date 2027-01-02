@@ -1625,6 +1625,37 @@
           "type": "boolean",
           "description": "Set to false to completely disable Special Use Domain Name blocking (not recommended for remote upstreams).",
           "default": true
+        },
+        "designatedResolver": {
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Host name of the service, nothing is announced if empty."
+            },
+            "ips": {
+              "items": {
+                "type": "string",
+                "description": "IP address.",
+                "examples": [
+                  "192.168.178.3",
+                  "fd00::3"
+                ]
+              },
+              "type": "array",
+              "description": "IP addresses at which clients reach the service; if empty, clients look up the name."
+            },
+            "dotPort": {
+              "type": "integer",
+              "description": "Port that clients use for DoT, if it is not the first port of ports.tls."
+            },
+            "dohPort": {
+              "type": "integer",
+              "description": "Port that clients use for DoH, if it is not the first port of ports.https."
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "description": "Announce Blocky's own DoT and DoH service to clients that ask for `_dns.resolver.arpa.` (RFC 9462)."
         }
       },
       "additionalProperties": false,
