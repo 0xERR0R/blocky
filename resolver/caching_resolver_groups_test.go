@@ -195,7 +195,7 @@ var _ = Describe("CachingResolver with upstream groups", func() {
 	})
 
 	It("keeps the answers for client subnets for each group", func() {
-		sutECS = config.ECS{Forward: true}
+		sutECS = config.ECS{Forward: true, SendUnroutable: true}
 		sut := instance(ctx, config.UpstreamGroups{
 			upstreamDefaultCfgName: answering("192.0.2.1"),
 			"laptop":               answering("192.0.2.2"),

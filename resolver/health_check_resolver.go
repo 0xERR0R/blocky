@@ -24,6 +24,10 @@ type HealthCheckResolver struct {
 	// the allowlist
 	probeOnly bool
 	allowlist []*net.IPNet
+
+	// ecs says which client subnet option is not used (see unusedOption): a query with one is
+	// refused below
+	ecs config.ECS
 }
 
 // NewHealthCheckResolver returns the resolver that answers the name for every client.
@@ -34,9 +38,9 @@ func NewHealthCheckResolver() *HealthCheckResolver {
 // NewProbeResolver returns the resolver for the head of the chain. Without a rate limit it
 // answers the name for every client. With one it answers a probe alone: a query to a DNS listener
 // from a loopback address (this host's, RFC 1122 §3.2.1.3) or from one that the rate limit exempts.
-func NewProbeResolver(cfg config.RateLimit) *HealthCheckResolver {
+func NewProbeResolver(cfg config.RateLimit, ecs config.ECS) *HealthCheckResolver {
 	return &HealthCheckResolver{
-		typed: withType("health_check_probe"), probeOnly: cfg.IsEnabled(), allowlist: cfg.ParsedAllowlist(),
+		typed: withType("health_check_probe"), probeOnly: cfg.IsEnabled(), allowlist: cfg.ParsedAllowlist(), ecs: ecs,
 	}
 }
 
@@ -56,7 +60,7 @@ func (r *HealthCheckResolver) LogConfig(logger *logrus.Entry) {
 
 func (r *HealthCheckResolver) Resolve(ctx context.Context, request *model.Request) (*model.Response, error) {
 	// a query that blocky does not serve is no probe, whatever it names: it is refused below
-	if _, refused := RefusalRcode(request.Req); !refused && r.answers(request) &&
+	if _, refused := RefusalRcode(request.Req); !refused && !unusedOption(&r.ecs, request) && r.answers(request) &&
 		dns.IsSubDomain(healthCheckName, request.Req.Question[0].Name) {
 		return model.NewResponseWithRcode(request, dns.RcodeSuccess, model.ResponseTypeSPECIAL, "HEALTH CHECK"), nil
 	}

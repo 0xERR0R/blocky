@@ -42,7 +42,7 @@ You can also browse the interactive API documentation (RapiDoc) documentation [o
     | Field      | Response types                                        |
     | ---------- | ----------------------------------------------------- |
     | `blocked`  | `BLOCKED` + `REBIND`                                  |
-    | `filtered` | `FILTERED` + `NOTFQDN` + `REJECTED`                   |
+    | `filtered` | `FILTERED` + `NOTFQDN` + `REJECTED` + `ECSREFUSED`    |
     | `forwarded`| `RESOLVED` + `CONDITIONAL`                            |
     | `cached`   | `CACHED`                                              |
     | `local`    | `CUSTOMDNS` + `HOSTSFILE` + `SPECIAL` + `SYNTHESIZED` |
@@ -61,7 +61,9 @@ You can also browse the interactive API documentation (RapiDoc) documentation [o
 
     `REJECTED` is a query that Blocky does not serve and
     [refuses](configuration.md#queries-that-blocky-refuses) with the RCODE that says why, such as BADVERS
-    for an EDNS version above 0. It is no block either, and is counted as `filtered`.
+    for an EDNS version above 0. It is no block either, and is counted as `filtered`. So is
+    `ECSREFUSED`, a query that is refused as its
+    [ECS option](configuration.md#edns-client-subnet-options) is not used.
 
     A reply with which an upstream reports a failure, such as SERVFAIL or REFUSED, is a response: it
     counts under the category of its response type, not `errors`.

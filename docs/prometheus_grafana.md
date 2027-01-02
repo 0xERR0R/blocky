@@ -91,8 +91,8 @@ Following metrics will be exported:
     responses. Requests that produced no response at all are recorded as `response_type="err"`, which
     is not one of the regular response types.
 
-    `FILTERED`, `NOTFQDN` and `REJECTED` never appear: the `filtering` and `fqdnOnly` resolvers, and
-    the one that refuses a query that Blocky does not serve, answer those
+    `FILTERED`, `NOTFQDN`, `REJECTED` and `ECSREFUSED` never appear: the `filtering` and `fqdnOnly`
+    resolvers, and the ones that refuse a query that Blocky does not serve, answer those
     queries above the metrics resolver in the chain, so they are missing from `blocky_query_total`,
     `blocky_response_total` and `blocky_request_duration_seconds` as well. The query log sits below
     them in the chain too, so those queries are only visible in the [statistics](configuration.md#statistics).

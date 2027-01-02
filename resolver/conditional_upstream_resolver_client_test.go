@@ -311,7 +311,7 @@ var _ = Describe("ConditionalUpstreamResolver clientMapping", Label("conditional
 			cachingCfg, err := config.WithDefaults[config.Caching]()
 			Expect(err).Should(Succeed())
 
-			ecsCfg := config.ECS{IPv4Mask: 24}
+			ecsCfg := config.ECS{IPv4Mask: 24, SendUnroutable: true}
 
 			caching, err = NewCachingResolver(ctx, cachingCfg, config.DNSSEC{}, ecsCfg, upstreamsCfg, tree, nil)
 			Expect(err).Should(Succeed())

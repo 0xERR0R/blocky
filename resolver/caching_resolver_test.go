@@ -1433,9 +1433,11 @@ var _ = Describe("CachingResolver", func() {
 			over net.IP
 			// noData has the upstream answer NOERROR without an answer
 			noData bool
+			// asItself has unroutable addresses asked for as blocky itself, which is the default
+			asItself bool
 		)
 
-		BeforeEach(func() { scopeOf, lifetime, noData, used, over = nil, 300, false, nil, nil })
+		BeforeEach(func() { scopeOf, lifetime, noData, used, over, asItself = nil, 300, false, nil, nil, false })
 
 		// withSubnet returns a request that has the client subnet address/prefix as its ECS option
 		withSubnet := func(address string, prefix uint8) *Request {
@@ -1460,6 +1462,9 @@ var _ = Describe("CachingResolver", func() {
 		// query if that is IPv4, 192.0.2.6 if it is IPv6 and 203.0.113.1 without one. Its reply to a
 		// query with a subnet has the ECS option of the query with scope, or none for noOption.
 		chain := func(ecs config.ECS, scope, rcode int) {
+			// these specs have addresses of the documentation blocks, which go upstream only with this
+			ecs.SendUnroutable = !asItself
+
 			m = &mockResolver{ResolveFn: func(_ context.Context, req *Request) (*Response, error) {
 				address := "203.0.113.1"
 
@@ -1537,9 +1542,6 @@ var _ = Describe("CachingResolver", func() {
 			Entry("the subnet of the client's own option, with ecs.forward", config.ECS{Forward: true},
 				func() *Request { return withSubnet("192.0.2.0", 24) },
 				func() *Request { return withSubnet("198.51.100.0", 24) }, "192.0.2.0", "198.51.100.0"),
-			Entry("the subnet of the client's own option, without any ECS setting", config.ECS{},
-				func() *Request { return withSubnet("192.0.2.0", 24) },
-				func() *Request { return withSubnet("198.51.100.0", 24) }, "192.0.2.0", "198.51.100.0"),
 			Entry("the subnet that a mask sets from the client's address", config.ECS{IPv4Mask: 24},
 				func() *Request { return from("192.0.2.1") },
 				func() *Request { return from("198.51.100.1") }, "192.0.2.0", "198.51.100.0"),
@@ -1547,7 +1549,75 @@ var _ = Describe("CachingResolver", func() {
 				config.ECS{Forward: true, IPv4Mask: 24},
 				func() *Request { return withSubnet("192.0.2.1", 32) },
 				func() *Request { return withSubnet("198.51.100.1", 32) }, "192.0.2.0", "198.51.100.0"),
+			Entry("the 24 bits that are sent on of the client's own option of 32, with ecs.forward and no mask",
+				config.ECS{Forward: true},
+				func() *Request { return withSubnet("192.0.2.1", 32) },
+				func() *Request { return withSubnet("198.51.100.1", 32) }, "192.0.2.0", "198.51.100.0"),
 		)
+
+		// withSubnetFrom returns such a request of the client at the address client
+		withSubnetFrom := func(client, address string, prefix uint8) *Request {
+			request := withSubnet(address, prefix)
+			request.ClientIP = net.ParseIP(client)
+
+			return request
+		}
+
+		// The specs of this group have addresses of the documentation blocks, and so the setting.
+		// These have routable addresses and the default: second is cached or asked for, as again says.
+		DescribeTable("keeps an answer by its subnet for a routable address, with the default that sends no unroutable one",
+			func(ecs config.ECS, scope int, first, second func() *Request, address string, again types.GomegaMatcher) {
+				asItself = true
+
+				chain(ecs, scope, dns.RcodeSuccess)
+
+				Expect(sut.Resolve(ctx, first())).Should(answered(address))
+				Expect(sut.Resolve(ctx, first())).Should(cached(address))
+				Expect(sut.Resolve(ctx, second())).Should(again)
+			},
+			Entry("a mask's subnet, for another client of that subnet", config.ECS{IPv4Mask: 24}, 24,
+				func() *Request { return from("1.2.3.4") }, func() *Request { return from("1.2.3.200") },
+				"1.2.3.0", cached("1.2.3.0")),
+			Entry("a mask's subnet, not for a client of another subnet", config.ECS{IPv4Mask: 24}, 24,
+				func() *Request { return from("1.2.3.4") }, func() *Request { return from("4.3.2.1") },
+				"1.2.3.0", answered("4.3.2.0")),
+			Entry("with a shorter scope, for the network at that scope", config.ECS{IPv4Mask: 24}, 16,
+				func() *Request { return from("1.2.3.4") }, func() *Request { return from("1.2.9.9") },
+				"1.2.3.0", cached("1.2.3.0")),
+			Entry("with a scope above its prefix, as after a REFUSED, for that subnet alone",
+				config.ECS{Forward: true, IPv4Mask: 32}, 25,
+				func() *Request { return withSubnet("1.2.3.0", 24) }, func() *Request { return withSubnet("1.2.3.4", 32) },
+				"1.2.3.0", answered("1.2.3.4")),
+			Entry("a client's option with ecs.forward, not for another subnet", config.ECS{Forward: true}, 24,
+				func() *Request { return withSubnet("1.2.3.0", 24) }, func() *Request { return withSubnet("4.3.2.0", 24) },
+				"1.2.3.0", answered("4.3.2.0")),
+			Entry("the 24 bits that are sent on of a client's option of 32, for another address of them",
+				config.ECS{Forward: true}, 24,
+				func() *Request { return withSubnet("1.2.3.4", 32) }, func() *Request { return withSubnet("1.2.3.200", 32) },
+				"1.2.3.0", cached("1.2.3.0")),
+			Entry("no more of the client's address than its own option allows, for a client with that option",
+				config.ECS{IPv4Mask: 24}, 16,
+				func() *Request { return withSubnetFrom("1.2.3.4", "1.2.0.0", 16) },
+				func() *Request { return withSubnetFrom("1.2.9.9", "1.2.0.0", 16) },
+				"1.2.0.0", cached("1.2.0.0")),
+		)
+
+		// The kind in the key is the name of the subnet that the query goes upstream with, also when
+		// it goes with none: a mask makes no subnet of an unroutable address
+		It("keeps the answer of a client whose address gets no subnet as one to a query without one", func() {
+			asItself = true
+
+			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
+
+			request := from("192.0.2.1")
+			Expect(sut.Resolve(ctx, request)).Should(answered("203.0.113.1"))
+
+			key := ownKey(request.Req.Question[0], subnetName(upstreamOption(&sut.ecs, request)))
+			Expect(key).Should(Equal(ownKey(request.Req.Question[0], answerKind)))
+
+			kept, _ := sut.resultCache.Get(key)
+			Expect(kept).ShouldNot(BeNil())
+		})
 
 		// RFC 7871 §7.3: to a query "that specified only SOURCE PREFIX-LENGTH" the upstream answers
 		// for a network of its choice, which the zeros of the query do not name
@@ -1736,6 +1806,20 @@ var _ = Describe("CachingResolver", func() {
 			))
 		})
 
+		// RFC 7871 §11.3: unroutable addresses are "equivalent to the Recursive Resolver's own identity"
+		It("gives the clients with unroutable addresses the answer to a query without a subnet", func() {
+			asItself = true
+
+			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
+
+			Expect(sut.Resolve(ctx, from("192.168.1.7"))).Should(answered("203.0.113.1"))
+			Expect(sut.Resolve(ctx, from("10.9.8.7"))).Should(cached("203.0.113.1"))
+			Expect(sut.Resolve(ctx, from("100.64.3.9"))).Should(cached("203.0.113.1"))
+			Expect(sut.Resolve(ctx, from("1.2.3.4"))).Should(answered("1.2.3.0"))
+
+			Expect(m.Calls).Should(HaveLen(2))
+		})
+
 		// the index says when an answer ends as exactly as the cache below does
 		It("answers from the answer for a network until that answer ends", func() {
 			chain(config.ECS{IPv4Mask: 24}, 16, dns.RcodeSuccess)
@@ -1807,6 +1891,62 @@ var _ = Describe("CachingResolver", func() {
 			},
 			Entry("a reply without the ECS option", noOption, dns.RcodeSuccess, 1),
 			Entry("a reply with a scope of 0", 0, dns.RcodeSuccess, 2),
+		)
+
+		// RFC 7871 §7.4: a reply without an answer is tied to no network. A scope above the prefix, or
+		// the whole of one address, names none: §7.3.1, "valid only to answer client queries that
+		// specify exactly the same SOURCE PREFIX-LENGTH". The answer to a query that was asked again
+		// with no address has it (§7.1.3), and the upstream never gave that answer for another subnet.
+		DescribeTable("keeps a reply without an answer for all clients, but one for its subnet alone for that subnet",
+			func(rcode int, ecs config.ECS, scope int, first, other string, again ResponseType) {
+				chain(ecs, scope, rcode)
+
+				noData = true
+
+				Expect(sut.Resolve(ctx, from(first))).
+					Should(SatisfyAll(HaveReturnCode(rcode), HaveNoAnswer(), HaveResponseType(ResponseTypeRESOLVED)))
+				Expect(sut.Resolve(ctx, from(first))).
+					Should(SatisfyAll(HaveReturnCode(rcode), HaveNoAnswer(), HaveResponseType(ResponseTypeCACHED)))
+
+				// another client, one whose option has a prefix of 0, and one with an IPv6 address
+				for _, request := range []*Request{from(other), withSubnet("0.0.0.0", 0), from("2001:db8::1")} {
+					Expect(sut.Resolve(ctx, request)).
+						Should(SatisfyAll(HaveReturnCode(rcode), HaveNoAnswer(), HaveResponseType(again)))
+				}
+			},
+			Entry("NODATA with the scope of the prefix, for all", dns.RcodeSuccess,
+				config.ECS{IPv4Mask: 24, IPv6Mask: 56}, 24, "192.0.2.1", "198.51.100.1", ResponseTypeCACHED),
+			Entry("NXDOMAIN with the scope of the prefix, for all", dns.RcodeNameError,
+				config.ECS{IPv4Mask: 24, IPv6Mask: 56}, 24, "192.0.2.1", "198.51.100.1", ResponseTypeCACHED),
+			Entry("NODATA with a shorter scope, for all", dns.RcodeSuccess,
+				config.ECS{IPv4Mask: 24, IPv6Mask: 56}, 16, "192.0.2.1", "198.51.100.1", ResponseTypeCACHED),
+			Entry("NODATA with a scope above the prefix, for that subnet", dns.RcodeSuccess,
+				config.ECS{IPv4Mask: 24, IPv6Mask: 56}, 25, "192.0.2.1", "198.51.100.1", ResponseTypeRESOLVED),
+			Entry("NXDOMAIN with a scope above the prefix, for that subnet", dns.RcodeNameError,
+				config.ECS{IPv4Mask: 24, IPv6Mask: 56}, 25, "192.0.2.1", "198.51.100.1", ResponseTypeRESOLVED),
+			Entry("NODATA with the whole of one address as its scope, for that address", dns.RcodeSuccess,
+				config.ECS{IPv4Mask: 32, IPv6Mask: 56}, 32, "192.0.2.1", "192.0.2.2", ResponseTypeRESOLVED),
+			Entry("NXDOMAIN with the whole of one address as its scope, for that address", dns.RcodeNameError,
+				config.ECS{IPv4Mask: 32, IPv6Mask: 56}, 32, "192.0.2.1", "192.0.2.2", ResponseTypeRESOLVED),
+		)
+
+		// RFC 7871 §7.2.2: the reply to the client has the scope that the answer is kept with
+		DescribeTable("tells the client the scope of a reply without an answer that is for its subnet alone",
+			func(rcode, scope int, told uint8) {
+				chain(config.ECS{Forward: true}, scope, rcode)
+
+				noData = true
+
+				for _, kept := range []ResponseType{ResponseTypeRESOLVED, ResponseTypeCACHED} {
+					response, err := sut.Resolve(ctx, withSubnet("192.0.2.0", 24))
+					Expect(err).Should(Succeed())
+					Expect(response).Should(HaveResponseType(kept))
+					Expect(util.GetEdns0Option[*dns.EDNS0_SUBNET](response.Res)).Should(HaveField("SourceScope", told))
+				}
+			},
+			Entry("NODATA with a scope above the prefix", dns.RcodeSuccess, 25, uint8(25)),
+			Entry("NXDOMAIN with a scope above the prefix", dns.RcodeNameError, 25, uint8(25)),
+			Entry("NODATA with the scope of the prefix, which is taken as 0", dns.RcodeSuccess, 24, uint8(0)),
 		)
 
 		// RFC 7871 §7.3: a reply without the option is "suitable for all client addresses". A reply
@@ -1884,7 +2024,8 @@ var _ = Describe("CachingResolver", func() {
 		})
 
 		It("gives an answer from the cache with the ECS option of this query and the scope of its reply", func() {
-			chain(config.ECS{Forward: true}, 24, dns.RcodeSuccess)
+			// the mask has an option of 32 bits sent on whole
+			chain(config.ECS{Forward: true, IPv4Mask: 32}, 24, dns.RcodeSuccess)
 
 			Expect(sut.Resolve(ctx, withSubnet("192.0.2.1", 32))).Should(answered("192.0.2.1"))
 
@@ -1959,7 +2100,7 @@ var _ = Describe("CachingResolver", func() {
 			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
 
 			// another instance, with a cache above its own as the Redis cache is one
-			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24}, config.Upstreams{}, nil,
+			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24, SendUnroutable: true}, config.Upstreams{}, nil,
 				func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
 					return &putRecorder{ExpiringCache: inner, keys: &sent}, nil
 				})
@@ -1987,7 +2128,7 @@ var _ = Describe("CachingResolver", func() {
 
 			chain(config.ECS{IPv4Mask: 24}, 24, dns.RcodeSuccess)
 
-			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24}, config.Upstreams{}, nil,
+			other, err := NewCachingResolver(ctx, sutConfig, sutDNSSEC, config.ECS{IPv4Mask: 24, SendUnroutable: true}, config.Upstreams{}, nil,
 				func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
 					return &putRecorder{ExpiringCache: inner, keys: &sent}, nil
 				})
@@ -2009,6 +2150,7 @@ var _ = Describe("CachingResolver", func() {
 				Expect(sut.Resolve(ctx, withSubnet("192.0.2.1", 32))).Should(cached("203.0.113.1"))
 				Expect(sut.Resolve(ctx, withSubnet("192.0.2.0", 24))).Should(cached("203.0.113.1"))
 			},
+			Entry("without any ECS setting", config.ECS{}),
 			Entry("with ecs.useAsClient", config.ECS{UseAsClient: true}),
 			Entry("with a mask for the other address family", config.ECS{IPv6Mask: 56}),
 		)
@@ -2042,6 +2184,23 @@ var _ = Describe("CachingResolver", func() {
 				Entry("with a reply for every subnet of the family now", config.ECS{IPv4Mask: 24}, 0),
 				Entry("the subnet of a client's option that is sent on", config.ECS{Forward: true, IPv4Mask: 24}, 24),
 			)
+
+			// As after the second ask (see forSubnetAlone): without that scope the reload would give it to all
+			It("keeps a reply without an answer that is for its subnet alone for that subnet", func() {
+				chain(config.ECS{IPv4Mask: 24}, 25, dns.RcodeSuccess)
+
+				noData = true
+
+				key := ownKey(question, subnetName(subnet))
+
+				val, ttl := sut.reloadCacheEntry(ctx, key)
+				Expect(val).ShouldNot(BeNil())
+
+				sut.resultCache.Put(key, val, ttl)
+
+				Expect(sut.Resolve(ctx, from("192.0.2.1"))).Should(SatisfyAll(HaveNoAnswer(), HaveResponseType(ResponseTypeCACHED)))
+				Expect(sut.Resolve(ctx, from("198.51.100.1"))).Should(HaveResponseType(ResponseTypeRESOLVED))
+			})
 
 			It("asks with a prefix of no bits for the answer to such a query, of either address family", func() {
 				chain(config.ECS{Forward: true}, noOption, dns.RcodeSuccess)
@@ -2098,7 +2257,7 @@ var _ = Describe("CachingResolver", func() {
 				tree, err := NewUpstreamTreeResolver(ctx, upstreams, systemResolverBootstrap)
 				Expect(err).Should(Succeed())
 
-				ecs := config.ECS{Forward: true}
+				ecs := config.ECS{Forward: true, SendUnroutable: true}
 				below := NewECSResolver(ecs)
 				below.Next(tree)
 

@@ -53,6 +53,8 @@ var _ = Describe("A customDNS alias whose target an upstream resolves, with ecs.
 		// a client's option is sent on, and whole: the mask is the most bits of it that go out
 		cfg.ECS.Forward = true
 		cfg.ECS.IPv4Mask = 32
+		// these specs have addresses of the documentation blocks, which go upstream only with this
+		cfg.ECS.SendUnroutable = true
 		cfg.CustomDNS.Mapping = config.CustomDNSMapping{
 			"alias.example.org":  {&dns.CNAME{Target: target}},
 			"alias2.example.org": {&dns.CNAME{Target: "alias.example.org."}},

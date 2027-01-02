@@ -50,6 +50,12 @@ type clientQuery struct {
 	// option if the resolver chain took that for the client (ecs.useAsClient).
 	client netip.Addr
 
+	// identity is the ECS option of an answer for the address block that the query was answered
+	// for as for blocky itself, with no subnet for the upstream, if the address of its client or
+	// of its option is unroutable (see resolver.OwnIdentityBlock), and else nil. A query without
+	// a subnet option has none: no reply to it names a block.
+	identity *dns.EDNS0_SUBNET
+
 	// wantsDNSSEC is the state of the EDNS0 DO bit in the query.
 	wantsDNSSEC bool
 
@@ -241,6 +247,15 @@ func (q clientQuery) setSubnet(res *dns.Msg) {
 		return
 	}
 
+	// Blocky asked as itself, and the client's upstreams have one answer for every address of that
+	// block, to "cover all of the relevant private space" (RFC 7871 §10): it is an answer for the
+	// block with the block's prefix as its scope, 8 for 10.1.2.0/24, whatever option the reply came
+	// with. That there is no such name or data is an answer for the block too, with a scope of 0
+	// (see subnetScope). A failure reply answers nothing and names no network, as for any client.
+	if q.identity != nil && !util.IsFailureRcode(res.Rcode) {
+		answered = q.identity
+	}
+
 	own := *q.subnet
 	own.SourceScope = q.subnetScope(answered, len(res.Answer) > 0)
 
@@ -265,9 +280,15 @@ func (q clientQuery) subnetScope(answered *dns.EDNS0_SUBNET, hasAnswer bool) uin
 	case named.IsSingleIP() && named.Addr() == q.client:
 		// blocky answered for that very address of a client
 		return q.subnet.SourceNetmask
-	case answered == nil || answered.SourceScope == 0 || !hasAnswer:
-		// no subnet went upstream, its answer is for every address, or there is none (§7.3, §7.4)
+	case answered == nil || answered.SourceScope == 0:
+		// no subnet went upstream, or its answer is for every address (§7.3)
 		return 0
+	case !hasAnswer && (answered == q.identity || resolver.ReplyScope(answered, hasAnswer) == 0):
+		// there is no answer for the block, or for a network (§7.4)
+		return 0
+	case !hasAnswer:
+		// there is none for the queries of one subnet alone: so for those with this option alone
+		return resolver.SubnetAloneScope(q.subnet)
 	case answered.Family != q.subnet.Family:
 		// an answer for a subnet of the other address family names no network of this one
 		return q.subnet.SourceNetmask

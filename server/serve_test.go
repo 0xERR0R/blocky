@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -126,6 +129,42 @@ func serveUDP(ctx context.Context, cfg *config.Config) func(q *dns.Msg) *dns.Msg
 
 		return r
 	}
+}
+
+// asker asks a server for a query from an address, without a socket
+type asker = func(context.Context, *Server, net.IP, *dns.Msg) *dns.Msg
+
+// overDNS returns what a DNS listener hands a query from the address to, without the socket
+func overDNS(_ context.Context, srv *Server, from net.IP, q *dns.Msg) *dns.Msg {
+	w := &benchResponseWriter{client: &net.UDPAddr{IP: from, Port: 40000}}
+	srv.dnsServers[0].Handler.ServeDNS(w, q)
+
+	return w.response
+}
+
+// overDoH returns the reply to a query from the address over DoH, and nil for a response without
+// a DNS message
+func overDoH(ctx context.Context, srv *Server, from net.IP, q *dns.Msg) *dns.Msg {
+	GinkgoHelper()
+
+	raw, err := q.Pack()
+	Expect(err).Should(Succeed())
+
+	post := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", bytes.NewReader(raw))
+	post.Header.Set(contentTypeHeader, dnsContentType)
+	post.RemoteAddr = net.JoinHostPort(from.String(), "40000")
+
+	answer := httptest.NewRecorder()
+	srv.dohPostRequestHandler(answer, post)
+
+	if answer.Header().Get(contentTypeHeader) != dnsContentType {
+		return nil
+	}
+
+	r := new(dns.Msg)
+	Expect(r.Unpack(answer.Body.Bytes())).Should(Succeed())
+
+	return r
 }
 
 // recordingWriter keeps the reply that the server writes to a client of a DNS listener. With a

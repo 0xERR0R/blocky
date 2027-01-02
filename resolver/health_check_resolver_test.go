@@ -7,6 +7,7 @@ import (
 	. "github.com/0xERR0R/blocky/helpertest"
 	"github.com/0xERR0R/blocky/log"
 	. "github.com/0xERR0R/blocky/model"
+	"github.com/0xERR0R/blocky/util"
 	"github.com/miekg/dns"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -96,7 +97,7 @@ var _ = Describe("HealthCheckResolver", func() {
 	// There is no limit to keep, and the reply does not wait for what is below.
 	Describe("at the head of the chain without a rate limit", func() {
 		BeforeEach(func() {
-			sut = NewProbeResolver(config.RateLimit{})
+			sut = NewProbeResolver(config.RateLimit{}, config.ECS{})
 			sut.Next(m)
 		})
 
@@ -130,7 +131,7 @@ var _ = Describe("HealthCheckResolver", func() {
 			limit := config.RateLimit{Enable: true, Rate: 1, Allowlist: []string{"192.0.2.0/24", "2001:db8::53"}}
 			Expect(limit.ValidateForTest()).Should(Succeed())
 
-			sut = NewProbeResolver(limit)
+			sut = NewProbeResolver(limit, config.ECS{})
 			sut.Next(m)
 		})
 
@@ -212,4 +213,40 @@ var _ = Describe("HealthCheckResolver", func() {
 			query.Extra = append(query.Extra, dns.Copy(query.IsEdns0()))
 		}),
 	)
+
+	// RFC 7871 §7.5: a query whose client subnet option is not used is refused, by the resolver
+	// below that asks the same rule
+	Describe("at the head of the chain, with a mask and a query that has a client subnet option", func() {
+		limited := config.RateLimit{Enable: true, Rate: 1}
+
+		// resolve returns the response to a query for the name from client with the option of subnet
+		resolve := func(limit config.RateLimit, client, subnet string) (*Response, error) {
+			sut = NewProbeResolver(limit, config.ECS{IPv4Mask: 24})
+			sut.Next(m)
+
+			request := newRequestWithClient("healthcheck.blocky.", A, client)
+			util.SetEdns0Option(request.Req, subnetOption(subnet))
+
+			return sut.Resolve(ctx, request)
+		}
+
+		DescribeTable("passes the name on when the option is not used",
+			func(limit config.RateLimit, client string) {
+				Expect(resolve(limit, client, "198.51.100.0/24")).Should(HaveResponseType(ResponseTypeRESOLVED))
+				Expect(m.Calls).Should(HaveLen(1))
+			},
+			Entry("without a rate limit", config.RateLimit{}, "192.0.2.1"),
+			Entry("with one, for a probe from this host", limited, "127.0.0.1"),
+		)
+
+		DescribeTable("answers the name itself when the option is used",
+			func(limit config.RateLimit, client, subnet string) {
+				Expect(resolve(limit, client, subnet)).Should(HaveResponseType(ResponseTypeSPECIAL))
+				Expect(m.Calls).Should(BeZero())
+			},
+			Entry("the network of the client's address", config.RateLimit{}, "192.0.2.1", "192.0.2.0/24"),
+			Entry("a prefix of no bits", config.RateLimit{}, "192.0.2.1", "0.0.0.0/0"),
+			Entry("the network of this host, for a probe", limited, "127.0.0.1", "127.0.0.0/8"),
+		)
+	})
 })

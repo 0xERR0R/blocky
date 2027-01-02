@@ -65,6 +65,16 @@ var _ = Describe("ECS", func() {
 				Expect(c.IsEnabled()).Should(BeTrue())
 			})
 		})
+
+		When("only SendUnroutable is true", func() {
+			BeforeEach(func() {
+				c = ECS{SendUnroutable: true}
+			})
+
+			It("should be disabled: it sends no subnet by itself", func() {
+				Expect(c.IsEnabled()).Should(BeFalse())
+			})
+		})
 	})
 
 	Describe("LogConfig", func() {
@@ -75,12 +85,13 @@ var _ = Describe("ECS", func() {
 		It("should log configuration", func() {
 			c.LogConfig(logger)
 
-			Expect(hook.Calls).Should(HaveLen(4))
+			Expect(hook.Calls).Should(HaveLen(5))
 			Expect(hook.Messages).Should(ContainElements(
 				ContainSubstring("Use as client"),
 				ContainSubstring("Forward"),
 				ContainSubstring("IPv4 netmask"),
 				ContainSubstring("IPv6 netmask"),
+				ContainSubstring("Send unroutable"),
 			))
 		})
 	})

@@ -33,7 +33,7 @@ type ApiHourPoint struct {
 	// Cached Answers from the cache in this hour, same definition as summary.cached.
 	Cached int `json:"cached"`
 
-	// Filtered Query-type filtered / NOTFQDN / REJECTED responses in this hour, same definition as summary.filtered.
+	// Filtered Query-type filtered / NOTFQDN / REJECTED / ECSREFUSED responses in this hour, same definition as summary.filtered.
 	Filtered int `json:"filtered"`
 
 	// Hour Start of the hour bucket. UTC (RFC 3339).
@@ -123,7 +123,7 @@ type ApiStatsSummary struct {
 	// Errors Queries that did not resolve: a resolver returned an error, or the answer failed DNSSEC validation (BOGUS). Not blocks.
 	Errors int `json:"errors"`
 
-	// Filtered Query-type filtered (e.g. AAAA via filtering.queryTypes), NOTFQDN and REJECTED responses. These are not blocks.
+	// Filtered Query-type filtered (e.g. AAAA via filtering.queryTypes), NOTFQDN, REJECTED and ECSREFUSED responses. These are not blocks.
 	Filtered  int `json:"filtered"`
 	Forwarded int `json:"forwarded"`
 	Local     int `json:"local"`
