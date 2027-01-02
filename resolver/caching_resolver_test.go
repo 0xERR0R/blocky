@@ -2185,6 +2185,23 @@ var _ = Describe("CachingResolver", func() {
 				Entry("the subnet of a client's option that is sent on", config.ECS{Forward: true, IPv4Mask: 24}, 24),
 			)
 
+			// As after the second ask (see forSubnetAlone): without that scope the reload would give it to all
+			It("keeps a reply without an answer that is for its subnet alone for that subnet", func() {
+				chain(config.ECS{IPv4Mask: 24}, 25, dns.RcodeSuccess)
+
+				noData = true
+
+				key := ownKey(question, subnetName(subnet))
+
+				val, ttl := sut.reloadCacheEntry(ctx, key)
+				Expect(val).ShouldNot(BeNil())
+
+				sut.resultCache.Put(key, val, ttl)
+
+				Expect(sut.Resolve(ctx, from("192.0.2.1"))).Should(SatisfyAll(HaveNoAnswer(), HaveResponseType(ResponseTypeCACHED)))
+				Expect(sut.Resolve(ctx, from("198.51.100.1"))).Should(HaveResponseType(ResponseTypeRESOLVED))
+			})
+
 			It("asks with a prefix of no bits for the answer to such a query, of either address family", func() {
 				chain(config.ECS{Forward: true}, noOption, dns.RcodeSuccess)
 
