@@ -1825,10 +1825,10 @@ for, which the scope of its reply says ([RFC 7871 §7.3.1](https://www.rfc-edito
   clients, also for those whose query goes without the option
   ([RFC 7871 §7.3](https://www.rfc-editor.org/rfc/rfc7871#section-7.3)).
 - A reply that has no record in its answer section (NXDOMAIN, or no data of the type) is tied to no network: with the
-  scope of one it is for all clients too ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1),
+  scope of a network it is for all clients too
+  ([RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1),
   [§7.4](https://www.rfc-editor.org/rfc/rfc7871#section-7.4)). A scope that is longer than the prefix of the subnet, or
-  the full prefix of a subnet that is one address, names no network: such a reply is for the queries with that very
-  subnet, as an answer is.
+  the full prefix of a subnet that is one address, is for the queries with that very subnet alone, as with an answer.
 - The answer to a query with a prefix length of 0 is one for such queries only, and so is the answer to a query
   without the option, or with one that is not sent on, for the queries without it.
 - A subnet that has a prefix and no address bits names no network: the upstream answers such a query for one that it
@@ -1939,8 +1939,7 @@ itself, and an upstream that tells clients apart by the subnet has one client wh
 The setting is one for the instance: an instance sends the subnets of such clients to every upstream that it has, a
 [conditional](#conditional-dns-resolution) one included, or to none. It reaches no further than the upstreams of that
 instance, so which upstreams get these subnets is a matter of which instance has the setting. In the example above
-only the one behind gets them: its own upstreams get no subnet of a client with an unroutable address, as it has no
-such setting.
+only the one behind gets them: it has no mask and no `ecs.forward`, so its own upstreams get no client's subnet.
 
 !!! example
 
